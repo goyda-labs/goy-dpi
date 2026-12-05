@@ -67,7 +67,7 @@ internal static class SplitVmSetup
             bool started = false;
             try
             {
-                service = CreateService(manager, Name, "ZapretWidget WARP split tunnel",
+                service = CreateService(manager, Name, "GoyDPI WARP split tunnel",
                     0x00010010, 1, 3, 1, target, null, IntPtr.Zero, null, null, null);
                 if (service == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
                 if (!StartService(service, 0, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());

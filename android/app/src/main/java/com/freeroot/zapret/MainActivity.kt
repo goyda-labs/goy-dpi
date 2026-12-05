@@ -16,7 +16,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.freeroot.zapret.ui.navigation.MainNavigation
-import com.freeroot.zapret.ui.theme.ZapretTheme
+import com.freeroot.zapret.ui.theme.GoyDPITheme
 import com.freeroot.zapret.ui.viewmodel.DashboardViewModel
 import com.freeroot.zapret.ui.viewmodel.RoutesAndListsViewModel
 import com.freeroot.zapret.ui.viewmodel.SettingsViewModel
@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val themeMode by settingsViewModel.themeMode.collectAsState()
 
-            ZapretTheme(themeMode = themeMode) {
+            GoyDPITheme(themeMode = themeMode) {
                 MainNavigation(
                     dashboardViewModel = dashboardViewModel,
                     strategiesViewModel = strategiesViewModel,

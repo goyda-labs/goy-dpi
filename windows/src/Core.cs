@@ -24,12 +24,12 @@ using System.Reflection;
 using Microsoft.Win32;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.6.2")]
-[assembly: AssemblyTitle("Zapret Widget")]
-[assembly: AssemblyProduct("Zapret Widget")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyTitle("GoyDPI")]
+[assembly: AssemblyProduct("GoyDPI")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     public sealed class AppSettings
     {
@@ -597,7 +597,7 @@ namespace ZapretWidget
         public const string Zapret2Default = "zapret2 (TCP + UDP)";
         internal const string BundledZapret2Version = "1.0.6";
         public const string Zapret2WireGuard = "zapret2 (WireGuard)";
-        private const string Zapret2Payload = "ZapretWidget.Zapret2.zip";
+        private const string Zapret2Payload = "GoyDPI.Zapret2.zip";
 
         internal static List<StrategyInfo> Zapret2Strategies()
         {
@@ -751,7 +751,7 @@ namespace ZapretWidget
             }
         }
 
-        private const string PayloadName = "ZapretWidget.Payload.zip";
+        private const string PayloadName = "GoyDPI.Payload.zip";
 
         public static string DefaultBase
         {
@@ -1281,7 +1281,7 @@ namespace ZapretWidget
     {
         private const string Repo = "Flowseal/zapret-discord-youtube";
         private const string Zapret2Repo = "bol-van/zapret2";
-        private const string UserAgent = "ZapretWidget";
+        private const string UserAgent = "GoyDPI";
 
         private static WebClient NewClient()
         {

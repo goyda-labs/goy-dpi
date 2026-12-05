@@ -12,7 +12,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     internal static class DnsBenchmark
     {
@@ -94,7 +94,7 @@ namespace ZapretWidget
                 if (Regex.IsMatch(BuiltInResolvers[i, 0], @"^(GeoHide|Malw\.link|Mafioznik|Перевал|MagicDNS|Comss\.one)"))
                     SmartEndpoints.Add(BuiltInResolvers[i, 1]);
             }
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("ZapretWidget.DnsCatalog.tsv"))
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("GoyDPI.DnsCatalog.tsv"))
             using (var reader = new StreamReader(stream))
             {
                 string line;

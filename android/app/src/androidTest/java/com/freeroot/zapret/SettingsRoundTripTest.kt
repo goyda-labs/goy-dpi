@@ -2,7 +2,7 @@ package com.freeroot.zapret
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.freeroot.zapret.data.local.ZapretDatabase
+import com.freeroot.zapret.data.local.GoyDPIDatabase
 import com.freeroot.zapret.data.model.SplitTunnelMode
 import com.freeroot.zapret.data.repository.AmneziaWgRepositoryImpl
 import com.freeroot.zapret.data.repository.AppConfigRepositoryImpl
@@ -22,7 +22,7 @@ class SettingsRoundTripTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val state = ConnectionStateRepositoryImpl.getInstance()
         val config = AppConfigRepositoryImpl(context, state)
-        val profiles = AmneziaWgRepositoryImpl(ZapretDatabase.getInstance(context).amneziaWgDao(), context, state)
+        val profiles = AmneziaWgRepositoryImpl(GoyDPIDatabase.getInstance(context).amneziaWgDao(), context, state)
         val viewModel = SettingsViewModel(config, profiles)
         val previousSettings = viewModel.exportSettings()
         val previousSecret = config.tgWsSecret.first()

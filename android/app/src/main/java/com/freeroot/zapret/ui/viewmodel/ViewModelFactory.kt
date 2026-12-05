@@ -3,7 +3,7 @@ package com.freeroot.zapret.ui.viewmodel
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
-import com.freeroot.zapret.data.local.ZapretDatabase
+import com.freeroot.zapret.data.local.GoyDPIDatabase
 import com.freeroot.zapret.data.repository.AmneziaWgRepositoryImpl
 import com.freeroot.zapret.data.repository.AppConfigRepositoryImpl
 import com.freeroot.zapret.data.repository.ConnectionProfileRepositoryImpl
@@ -20,7 +20,7 @@ class ViewModelFactory(
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         val appContext = context.applicationContext
-        val db = ZapretDatabase.getInstance(appContext)
+        val db = GoyDPIDatabase.getInstance(appContext)
         val connStateRepo = ConnectionStateRepositoryImpl.getInstance()
         val appConfigRepo = AppConfigRepositoryImpl(appContext, connStateRepo)
         val profileRepo = ConnectionProfileRepositoryImpl(db.connectionProfileDao())

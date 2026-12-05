@@ -8,7 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     internal static class GeoHideDns
     {

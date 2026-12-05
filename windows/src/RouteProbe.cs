@@ -7,7 +7,7 @@ using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
 
-namespace ZapretWidgetDiagnostics
+namespace GoyDPIDiagnostics
 {
     internal static class RouteProbe
     {

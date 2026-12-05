@@ -34,7 +34,7 @@ import com.freeroot.zapret.data.local.entity.ZapretProfileEntity
     exportSchema = false
 )
 @TypeConverters(Converters::class)
-abstract class ZapretDatabase : RoomDatabase() {
+abstract class GoyDPIDatabase : RoomDatabase() {
 
     abstract fun amneziaWgDao(): AmneziaWgDao
     abstract fun zapretDao(): ZapretDao
@@ -52,13 +52,13 @@ abstract class ZapretDatabase : RoomDatabase() {
         }
 
         @Volatile
-        private var INSTANCE: ZapretDatabase? = null
+        private var INSTANCE: GoyDPIDatabase? = null
 
-        fun getInstance(context: Context): ZapretDatabase {
+        fun getInstance(context: Context): GoyDPIDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
-                    ZapretDatabase::class.java,
+                    GoyDPIDatabase::class.java,
                     "zapret_database.db"
                 )
                 .addMigrations(migration4To5)

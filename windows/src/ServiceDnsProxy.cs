@@ -9,7 +9,7 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     internal sealed class ServiceDnsProxy
     {
@@ -21,11 +21,11 @@ namespace ZapretWidget
         internal async Task<bool> Start(string[] chatGpt, string[] gemini, string general)
         {
             Stop();
-            directory = Path.Combine(Path.GetTempPath(), "ZapretWidget-dns-" + Guid.NewGuid().ToString("N"));
+            directory = Path.Combine(Path.GetTempPath(), "GoyDPI-dns-" + Guid.NewGuid().ToString("N"));
             try
             {
                 Directory.CreateDirectory(directory);
-                using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("ZapretWidget.DnsProxy.zip"))
+                using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("GoyDPI.DnsProxy.zip"))
                 using (var archive = new ZipArchive(resource, ZipArchiveMode.Read))
                 {
                     foreach (string file in new[] { "dnsproxy.exe", "LICENSE", "README.md" })

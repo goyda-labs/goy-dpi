@@ -290,7 +290,7 @@ class SettingsViewModel(
                 val json = exportSettings()
 
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val clip = ClipData.newPlainText("Zapret Settings", json.toString(2))
+                val clip = ClipData.newPlainText("GoyDPI Settings", json.toString(2))
                 clipboard.setPrimaryClip(clip)
                 Toast.makeText(context, "Настройки экспортированы в буфер обмена (без приватных ключей)", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {

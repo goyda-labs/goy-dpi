@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     public sealed partial class WidgetController
     {

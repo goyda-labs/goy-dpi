@@ -11,7 +11,7 @@ using System.Windows.Media;
 using IO = System.IO;
 using Shape = System.Windows.Shapes;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     public sealed partial class WidgetController
     {
@@ -485,7 +485,7 @@ namespace ZapretWidget
         {
             if (index == BundledTachyonSource)
             {
-                using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("ZapretWidget.Tachyon.zip"))
+                using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("GoyDPI.Tachyon.zip"))
                 using (var archive = new IO.Compression.ZipArchive(resource, IO.Compression.ZipArchiveMode.Read))
                 {
                     var entry = archive.GetEntry(file);
@@ -501,7 +501,7 @@ namespace ZapretWidget
             var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(string.Format(TachyonSources[index], file));
             if (index == 1)
             {
-                request.UserAgent = "ZapretWidget";
+                request.UserAgent = "GoyDPI";
                 request.Accept = "application/vnd.github.raw+json";
             }
             request.AllowAutoRedirect = false;
@@ -563,10 +563,10 @@ namespace ZapretWidget
             try
             {
                 var serializer = SharedSettingsSerializer();
-                const string filter = "Настройки Zapret Widget (*.json)|*.json";
+                const string filter = "Настройки GoyDPI (*.json)|*.json";
                 if (!importing)
                 {
-                    var save = new Microsoft.Win32.SaveFileDialog { FileName = "ZapretWidget-settings.json", Filter = filter };
+                    var save = new Microsoft.Win32.SaveFileDialog { FileName = "GoyDPI-settings.json", Filter = filter };
                     if (save.ShowDialog(win) != true) return;
                     string json = serializer.Serialize(CaptureSharedSettings());
                     if (System.Text.Encoding.UTF8.GetByteCount(json) > SharedSettingsLimit)

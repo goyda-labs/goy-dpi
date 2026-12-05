@@ -11,7 +11,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
-import com.freeroot.zapret.data.local.ZapretDatabase
+import com.freeroot.zapret.data.local.GoyDPIDatabase
 import com.freeroot.zapret.data.model.AmneziaWgProfile
 import com.freeroot.zapret.data.model.ConnectionMode
 import com.freeroot.zapret.data.model.ConnectionProfile
@@ -80,7 +80,7 @@ class ZapretVpnService : VpnService() {
     private var activeNetwork: android.net.Network? = null
 
     @Volatile
-    private var activeProfileName: String = "Zapret"
+    private var activeProfileName: String = "GoyDPI"
 
     @Volatile
     private var activeConnectionMode: ConnectionMode = ConnectionMode.VPN_WITH_ZAPRET
@@ -123,7 +123,7 @@ class ZapretVpnService : VpnService() {
         super.onCreate()
         instance = this
         Log.d(TAG, "ZapretVpnService создан. Инициализация уведомлений и регистрация сети...")
-        ZapretVpnNotificationHelper.createNotificationChannel(this)
+        GoyDPIVpnNotificationHelper.createNotificationChannel(this)
         registerNetworkCallback()
     }
 
@@ -211,7 +211,7 @@ class ZapretVpnService : VpnService() {
             try {
                 Log.d(TAG, "Hot reloading configuration...")
                 
-                val db = ZapretDatabase.getInstance(applicationContext)
+                val db = GoyDPIDatabase.getInstance(applicationContext)
                 val connStateRepo = ConnectionStateRepositoryImpl.getInstance()
                 val zapretRepo = ZapretRepositoryImpl(db.zapretDao(), applicationContext, connStateRepo)
                 val amneziaRepo = AmneziaWgRepositoryImpl(db.amneziaWgDao(), applicationContext, connStateRepo)
@@ -313,11 +313,11 @@ class ZapretVpnService : VpnService() {
             try {
                 updateConnectionState(ConnectionState.Connecting(activeProfileName, 0.1f))
                 startForeground(
-                    ZapretVpnNotificationHelper.NOTIFICATION_ID,
-                    ZapretVpnNotificationHelper.buildNotification(this@ZapretVpnService, "Подключение...", activeProfileName)
+                    GoyDPIVpnNotificationHelper.NOTIFICATION_ID,
+                    GoyDPIVpnNotificationHelper.buildNotification(this@ZapretVpnService, "Подключение...", activeProfileName)
                 )
 
-                val db = ZapretDatabase.getInstance(applicationContext)
+                val db = GoyDPIDatabase.getInstance(applicationContext)
                 val connStateRepo = ConnectionStateRepositoryImpl.getInstance()
                 val profileRepo = ConnectionProfileRepositoryImpl(db.connectionProfileDao())
                 val zapretRepo = ZapretRepositoryImpl(db.zapretDao(), applicationContext, connStateRepo)
@@ -549,8 +549,8 @@ class ZapretVpnService : VpnService() {
 
                 val modeTitle = getModeTitle(mode)
                 startForeground(
-                    ZapretVpnNotificationHelper.NOTIFICATION_ID,
-                    ZapretVpnNotificationHelper.buildNotification(this@ZapretVpnService, "Подключено ($modeTitle)", activeProfileName)
+                    GoyDPIVpnNotificationHelper.NOTIFICATION_ID,
+                    GoyDPIVpnNotificationHelper.buildNotification(this@ZapretVpnService, "Подключено ($modeTitle)", activeProfileName)
                 )
 
                 // --- 4. Запуск цикла обработки TUN пакетов ---
@@ -626,8 +626,8 @@ class ZapretVpnService : VpnService() {
             val modeTitle = getModeTitle(newMode)
             val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             notificationManager.notify(
-                ZapretVpnNotificationHelper.NOTIFICATION_ID,
-                ZapretVpnNotificationHelper.buildNotification(this@ZapretVpnService, "Подключено ($modeTitle)", activeProfileName)
+                GoyDPIVpnNotificationHelper.NOTIFICATION_ID,
+                GoyDPIVpnNotificationHelper.buildNotification(this@ZapretVpnService, "Подключено ($modeTitle)", activeProfileName)
             )
         }
     }

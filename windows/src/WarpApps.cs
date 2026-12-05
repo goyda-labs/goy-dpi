@@ -14,7 +14,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     internal static class WarpApps
     {
@@ -258,7 +258,7 @@ namespace ZapretWidget
         internal static void StartDriver(bool install)
         {
             if (install && !DriverPresent)
-                using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("ZapretWidget.WarpApps.sys"))
+                using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("GoyDPI.WarpApps.sys"))
                     SplitVmSetup.Install(resource);
             using (var file = File.OpenRead(DriverPath))
             using (var hash = SHA256.Create())
@@ -322,7 +322,7 @@ namespace ZapretWidget
                 // Replace only files previously extracted by this helper.
                 foreach (string old in Directory.GetFiles(directory, Executable + "-*.exe"))
                     try { File.Delete(old); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("ZapretWidget.WarpApps.exe"))
+                using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("GoyDPI.WarpApps.exe"))
                 using (var file = new FileStream(controller, FileMode.CreateNew, FileAccess.Write))
                     resource.CopyTo(file);
                 var options = new ProcessStartInfo(controller, (inverse ? "--watch-inverse " : "--watch-warp ") + tunnel + " " + physical + " " +

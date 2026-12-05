@@ -183,7 +183,7 @@ class TestsViewModel(
             _diagnosticReport.value = report
 
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clip = ClipData.newPlainText("Zapret Diagnostic Report", report)
+            val clip = ClipData.newPlainText("GoyDPI Diagnostic Report", report)
             clipboard.setPrimaryClip(clip)
             Toast.makeText(context, "Отчёт диагностики скопирован в буфер обмена", Toast.LENGTH_SHORT).show()
         }

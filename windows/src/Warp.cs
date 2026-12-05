@@ -22,7 +22,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     internal static class WarpTunnel
     {
@@ -56,7 +56,7 @@ namespace ZapretWidget
             {
                 Version = new Version(3, 1, 0, 0), Size = 3641344,
                 Digest = "a1b48ea8699cd347832a3691d832004574ef8ad65bcf887611ac8acb99b7de8b",
-                Resource = "ZapretWidget.AmneziaWG.msi", LocalPath = localPath
+                Resource = "GoyDPI.AmneziaWG.msi", LocalPath = localPath
             };
         }
 
@@ -70,7 +70,7 @@ namespace ZapretWidget
         internal static Package FindPackage()
         {
             var request = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/" + ReleaseRepo + "/releases/latest");
-            request.UserAgent = "ZapretWidget";
+            request.UserAgent = "GoyDPI";
             request.Timeout = request.ReadWriteTimeout = 20000;
             using (var deadline = new System.Threading.Timer(_ => request.Abort(), null, 25000, System.Threading.Timeout.Infinite))
             using (var response = request.GetResponse())
@@ -132,7 +132,7 @@ namespace ZapretWidget
                 return;
             }
             var request = (HttpWebRequest)WebRequest.Create(package.Url);
-            request.UserAgent = "ZapretWidget";
+            request.UserAgent = "GoyDPI";
             request.Timeout = 30000;
             request.ReadWriteTimeout = 30000;
             using (var deadline = new System.Threading.Timer(_ => request.Abort(), null, 120000, System.Threading.Timeout.Infinite))

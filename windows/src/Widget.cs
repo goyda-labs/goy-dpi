@@ -22,7 +22,7 @@ using IO = System.IO;
 using WF = System.Windows.Forms;
 using Shape = System.Windows.Shapes;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     public static class Program
     {
@@ -192,7 +192,7 @@ namespace ZapretWidget
             this.args = args;
             this.shotPath = shotPath;
             settings.ReadOnly = shotPath != null;
-            using (IO.Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("ZapretWidget.Main.xaml"))
+            using (IO.Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("GoyDPI.Main.xaml"))
                 win = (Window)XamlReader.Load(s);
         }
 
@@ -479,7 +479,7 @@ namespace ZapretWidget
 
         private void BuildTray()
         {
-            tray = new WF.NotifyIcon { Text = "Zapret Widget", Visible = true };
+            tray = new WF.NotifyIcon { Text = "GoyDPI", Visible = true };
             try { tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); }
             catch { tray.Icon = System.Drawing.SystemIcons.Application; }
             var menu = new WF.ContextMenuStrip();
@@ -1147,7 +1147,7 @@ namespace ZapretWidget
         private void Notify(string text)
         {
             Toast(text);
-            try { if (tray != null) tray.ShowBalloonTip(6000, "Zapret Widget", text, WF.ToolTipIcon.Info); } catch { }
+            try { if (tray != null) tray.ShowBalloonTip(6000, "GoyDPI", text, WF.ToolTipIcon.Info); } catch { }
         }
 
         private void Toast(string text)
@@ -1446,7 +1446,7 @@ namespace ZapretWidget
         private static string ProbeGitHubUrl(string url, bool range)
         {
             var request = (HttpWebRequest)WebRequest.Create(url);
-            request.UserAgent = "ZapretWidget";
+            request.UserAgent = "GoyDPI";
             request.Timeout = request.ReadWriteTimeout = 10000;
             if (range) request.AddRange(0, 0);
             var timer = Stopwatch.StartNew();

@@ -5,7 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
 #if TELEGRAM_WORKER
     internal static class TelegramRelayProcess
@@ -130,7 +130,7 @@ namespace ZapretWidget
                 string path = Path.Combine(dir, "ZapretTelegramRelay.exe");
                 using (var buffer = new MemoryStream())
                 {
-                    using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("ZapretWidget.TelegramRelay.exe"))
+                    using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("GoyDPI.TelegramRelay.exe"))
                         stream.CopyTo(buffer);
                     byte[] exe = buffer.ToArray();
                     if (File.Exists(path) && new FileInfo(path).Length == exe.Length && File.ReadAllBytes(path).SequenceEqual(exe))

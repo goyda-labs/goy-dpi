@@ -1,7 +1,7 @@
 ﻿# Builds the x64 widget and embeds its native WARP application controller.
 param(
     [string]$ZapretSource = 'D:\zapret-discord-youtube-1.10.4',
-    [string]$OutputName = 'ZapretWidget.exe',
+    [string]$OutputName = 'GoyDPI.exe',
     [string]$Zapret2Archive
 )
 $ErrorActionPreference = 'Stop'
@@ -142,7 +142,7 @@ if ($LASTEXITCODE -ne 0) { throw "WARP controller build failed with code $LASTEX
 Remove-Item -LiteralPath $obj
 $cscArgs = @('/nologo', '/target:winexe', '/optimize+', '/platform:x64', '/codepage:65001', '/warn:3',
     "/out:`"$exe`"", "/win32icon:`"$ico`"", "/win32manifest:`"$src\app.manifest`"",
-    "/resource:`"$src\Main.xaml`",ZapretWidget.Main.xaml", "/resource:`"$payload`",ZapretWidget.Payload.zip") + $refs + @("`"$src\Core.cs`"", "`"$src\Lists.cs`"", "`"$src\Widget.cs`"", "`"$src\ListsPage.cs`"", "`"$src\Telegram.cs`"", "`"$src\TgBridge.cs`"", "`"$src\TelegramCard.cs`"", "`"$src\Warp.cs`"")
+    "/resource:`"$src\Main.xaml`",GoyDPI.Main.xaml", "/resource:`"$payload`",GoyDPI.Payload.zip") + $refs + @("`"$src\Core.cs`"", "`"$src\Lists.cs`"", "`"$src\Widget.cs`"", "`"$src\ListsPage.cs`"", "`"$src\Telegram.cs`"", "`"$src\TgBridge.cs`"", "`"$src\TelegramCard.cs`"", "`"$src\Warp.cs`"")
 $driver = Join-Path $dist 'route-test\WarpSplitVm.zip'
 $driverFile = Join-Path $dist 'mullvad-split-tunnel.sys'
 $driverZip = [IO.Compression.ZipFile]::OpenRead($driver)
@@ -152,10 +152,10 @@ try {
 if ((Get-FileHash -LiteralPath $driverFile -Algorithm SHA256).Hash -ne '10CF25BBCFE51FD663A1FEC88A98E9B858F3A579589BB2EC496B66E4FDD1B201') {
     throw 'Mullvad driver checksum mismatch.'
 }
-$cscArgs += "/resource:`"$zapret2Payload`",ZapretWidget.Zapret2.zip"
-$cscArgs += '/define:WIDGET', "/resource:`"$driverFile`",ZapretWidget.WarpApps.sys",
-    "/resource:`"$controller`",ZapretWidget.WarpApps.exe", "`"$src\WarpApps.cs`"", "`"$src\SplitVmSetup.cs`""
-$rsp = Join-Path $env:TEMP 'zapretwidget-build.rsp'
+$cscArgs += "/resource:`"$zapret2Payload`",GoyDPI.Zapret2.zip"
+$cscArgs += '/define:WIDGET', "/resource:`"$driverFile`",GoyDPI.WarpApps.sys",
+    "/resource:`"$controller`",GoyDPI.WarpApps.exe", "`"$src\WarpApps.cs`"", "`"$src\SplitVmSetup.cs`""
+$rsp = Join-Path $env:TEMP 'goydpi-build.rsp'
 $relay = Join-Path $dist 'ZapretTelegramRelay.exe'
 $relaySources = @('Telegram.cs', 'TgBridge.cs', 'TelegramRelayProcess.cs') | ForEach-Object { "`"$src\$_`"" }
 $relayArgs = @('/nologo', '/target:exe', '/optimize+', '/platform:x64', '/codepage:65001', '/warn:3',
@@ -167,14 +167,14 @@ $dnsProxy = Join-Path $src 'dnsproxy-windows-amd64-v0.86.0.zip'
 if ((Get-FileHash -LiteralPath $dnsProxy).Hash -ne 'DEDC186DDD4B96BF92474F91D972F67DA0824E0141D09E3102FD96DB9F8A0DBC') {
     throw 'AdGuard dnsproxy checksum mismatch.'
 }
-$cscArgs += "/resource:`"$dnsProxy`",ZapretWidget.DnsProxy.zip", "`"$src\ServiceDnsProxy.cs`""
+$cscArgs += "/resource:`"$dnsProxy`",GoyDPI.DnsProxy.zip", "`"$src\ServiceDnsProxy.cs`""
 $dnsCatalog = Join-Path $src 'dns-catalog.tsv'
-$cscArgs += "/resource:`"$dnsCatalog`",ZapretWidget.DnsCatalog.tsv"
+$cscArgs += "/resource:`"$dnsCatalog`",GoyDPI.DnsCatalog.tsv"
 $cscArgs += "`"$src\WarpQuic.cs`"", "`"$src\WarpRouteInfo.cs`"", "`"$src\GeoHideDns.cs`"", "`"$src\DnsBenchmark.cs`"",
-    "/resource:`"$src\dbip-country-lite-2026-11.csv.gz`",ZapretWidget.GeoIp.csv.gz", 
-    "/resource:`"$src\tachyon-snapshot.zip`",ZapretWidget.Tachyon.zip",
-    "/resource:`"$src\amneziawg-amd64-3.1.0.msi`",ZapretWidget.AmneziaWG.msi"
-$cscArgs += "/resource:`"$relay`",ZapretWidget.TelegramRelay.exe", "`"$src\TelegramRelayProcess.cs`"",
+    "/resource:`"$src\dbip-country-lite-2026-11.csv.gz`",GoyDPI.GeoIp.csv.gz",
+    "/resource:`"$src\tachyon-snapshot.zip`",GoyDPI.Tachyon.zip",
+    "/resource:`"$src\amneziawg-amd64-3.1.0.msi`",GoyDPI.AmneziaWG.msi"
+$cscArgs += "/resource:`"$relay`",GoyDPI.TelegramRelay.exe", "`"$src\TelegramRelayProcess.cs`"",
     "`"$src\TachyonBlock.cs`"", "/r:`"$fw\Microsoft.CSharp.dll`""
 [IO.File]::WriteAllLines($rsp, [string[]]$cscArgs, (New-Object Text.UTF8Encoding($false)))
 & "$fw\csc.exe" "@$rsp"

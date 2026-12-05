@@ -10,7 +10,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     /// <summary>
     /// Local MTProto proxy for Telegram Desktop, after Flowseal/tg-ws-proxy (MIT).
@@ -128,7 +128,7 @@ namespace ZapretWidget
                 ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
                 using (var w = new WebClient())
                 {
-                    w.Headers[HttpRequestHeader.UserAgent] = "ZapretWidget";
+                    w.Headers[HttpRequestHeader.UserAgent] = "GoyDPI";
                     List<string> list = w.DownloadString(DomainsUrl).Split('\n').Select(x => x.Trim())
                         .Where(x => x.Length > 0 && !x.StartsWith("#")).Select(Decode)
                         .Where(x => System.Text.RegularExpressions.Regex.IsMatch(x, @"^([a-z0-9-]+\.)+[a-z]{2,}$")).Distinct().ToList();

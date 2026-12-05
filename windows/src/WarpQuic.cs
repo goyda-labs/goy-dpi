@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     internal static class WarpQuic
     {

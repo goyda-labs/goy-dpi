@@ -5,7 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     internal static class TachyonBlock
     {

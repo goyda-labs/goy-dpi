@@ -8,7 +8,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     /// <summary>Parsing, strict validation and saving of the user's zapret lists.</summary>
     public static class ListTools

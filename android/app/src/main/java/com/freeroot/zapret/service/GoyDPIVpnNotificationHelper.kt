@@ -14,7 +14,7 @@ import com.freeroot.zapret.R
 /**
  * Вспомогательный класс для создания и обновления уведомления в шторке (Foreground Notification).
  */
-object ZapretVpnNotificationHelper {
+object GoyDPIVpnNotificationHelper {
 
     const val CHANNEL_ID = "zapret_vpn_channel"
     const val NOTIFICATION_ID = 1001
@@ -24,7 +24,7 @@ object ZapretVpnNotificationHelper {
      */
     fun createNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val name = "Служба Zapret VPN"
+            val name = "Служба GoyDPI VPN"
             val descriptionText = "Уведомление о состоянии туннеля VPN, DPI и Telegram Proxy"
             val importance = NotificationManager.IMPORTANCE_LOW
             val channel = NotificationChannel(CHANNEL_ID, name, importance).apply {
@@ -64,7 +64,7 @@ object ZapretVpnNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (profileName.isNotBlank()) "Zapret VPN: $profileName" else "Zapret VPN"
+        val title = if (profileName.isNotBlank()) "GoyDPI VPN: $profileName" else "GoyDPI VPN"
 
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)

@@ -79,7 +79,7 @@ import com.freeroot.zapret.data.model.ConnectionMode
 import com.freeroot.zapret.data.model.ConnectionProfile
 import com.freeroot.zapret.data.model.ConnectionState
 import com.freeroot.zapret.data.model.ConnectionStatus
-import com.freeroot.zapret.ui.theme.ZapretTheme
+import com.freeroot.zapret.ui.theme.GoyDPITheme
 import com.freeroot.zapret.ui.viewmodel.DashboardViewModel
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -633,7 +633,7 @@ private fun formatDuration(seconds: Long): String {
 @Preview(showBackground = true)
 @Composable
 fun DashboardScreenPreview() {
-    ZapretTheme {
+    GoyDPITheme {
         Surface {
             // Preview static container
         }

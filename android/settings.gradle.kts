@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Zapret"
+rootProject.name = "GoyDPI"
 include(":app")

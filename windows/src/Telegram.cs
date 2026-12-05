@@ -8,7 +8,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     /// <summary>AES-256-CTR, the stream cipher of MTProto transport obfuscation. Keystream is made 64 blocks at a time.</summary>
     internal sealed class AesCtr : IDisposable
@@ -161,7 +161,7 @@ namespace ZapretWidget
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
             string text;
             var request = (HttpWebRequest)WebRequest.Create(PublicListUrl);
-            request.UserAgent = "ZapretWidget";
+            request.UserAgent = "GoyDPI";
             request.Timeout = request.ReadWriteTimeout = timeout;
             using (var deadline = new System.Threading.Timer(_ => request.Abort(), null, timeout, System.Threading.Timeout.Infinite))
             using (var response = request.GetResponse())

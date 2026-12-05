@@ -50,7 +50,7 @@ private val LightColorScheme = lightColorScheme(
 )
 
 @Composable
-fun ZapretTheme(
+fun GoyDPITheme(
     themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     darkTheme: Boolean = when (themeMode) {
         AppThemeMode.SYSTEM -> isSystemInDarkTheme()

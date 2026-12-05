@@ -10,7 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
 
-namespace ZapretWidget
+namespace GoyDPI
 {
     internal static class WarpRouteInfo
     {
@@ -58,7 +58,7 @@ namespace ZapretWidget
         private static Range[][] LoadDatabase()
         {
             var ranges = new[] { new List<Range>(), new List<Range>() };
-            using (var data = Assembly.GetExecutingAssembly().GetManifestResourceStream("ZapretWidget.GeoIp.csv.gz"))
+            using (var data = Assembly.GetExecutingAssembly().GetManifestResourceStream("GoyDPI.GeoIp.csv.gz"))
             using (var stream = new GZipStream(data, CompressionMode.Decompress))
             using (var reader = new StreamReader(stream))
             {

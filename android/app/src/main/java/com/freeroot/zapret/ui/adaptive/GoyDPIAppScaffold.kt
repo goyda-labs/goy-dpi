@@ -11,7 +11,7 @@ import com.freeroot.zapret.ui.viewmodel.TestsViewModel
 import com.freeroot.zapret.ui.viewmodel.TgMtprotoProxiesViewModel
 
 @Composable
-fun ZapretAppScaffold(
+fun GoyDPIAppScaffold(
     dashboardViewModel: DashboardViewModel,
     strategiesViewModel: StrategiesViewModel,
     routesAndListsViewModel: RoutesAndListsViewModel,
