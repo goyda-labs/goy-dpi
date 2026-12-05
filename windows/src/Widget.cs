@@ -1,0 +1,1604 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using IO = System.IO;
+using WF = System.Windows.Forms;
+using Shape = System.Windows.Shapes;
+
+namespace ZapretWidget
+{
+    public static class Program
+    {
+        private const string InstanceName = "ZapretWidget.SingleInstance";
+        private const string ShowEventName = "ZapretWidget.ShowWindow";
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            if (ServicePointManager.SecurityProtocol != 0)
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            if (Array.IndexOf(args, "--warp-start") >= 0 || Array.IndexOf(args, "--warp-stop") >= 0 || Array.IndexOf(args, "--warp-probe") >= 0 || Array.IndexOf(args, "--warp-stop-amnezia-driver") >= 0 || Array.IndexOf(args, "--warp-restore-amnezia") >= 0)
+                return WarpTunnel.RunHelper(args);
+            if (Array.IndexOf(args, "--install-runtime") >= 0 || Array.IndexOf(args, "--update-runtime") >= 0
+                || Array.IndexOf(args, "--run-strategy") >= 0 || Array.IndexOf(args, "--auto-pick") >= 0
+                || Array.IndexOf(args, "--save-lists") >= 0)
+                return Bundle.RunHelper(args);
+
+            string shot = Arg(args, "--shot");
+            if (shot != null) return RunApp(args, shot, null);
+
+            bool created;
+            using (var mutex = new Mutex(true, InstanceName, out created))
+            using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName))
+            {
+                if (!created) { show.Set(); return 0; }
+                return RunApp(args, null, show);
+            }
+        }
+
+        public static string Arg(string[] args, string name)
+        {
+            int i = Array.IndexOf(args, name);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+        }
+
+        private static int RunApp(string[] args, string shot, EventWaitHandle show)
+        {
+            // Network checks block worker threads while they wait, so the pool must not start too small.
+            ThreadPool.SetMinThreads(64, 64);
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            // Async work started before app.Run() must resume on the UI thread.
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
+            var widget = new WidgetController(args, shot);
+            if (show != null)
+            {
+                var t = new Thread(() =>
+                {
+                    while (true)
+                    {
+                        show.WaitOne();
+                        app.Dispatcher.BeginInvoke(new Action(widget.ShowWindow));
+                    }
+                }) { IsBackground = true };
+                t.Start();
+            }
+            widget.Start();
+            return app.Run();
+        }
+    }
+
+    internal static class Dwm
+    {
+        [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
+
+        // Dark frame and rounded corners on Windows 11. Windows 10 ignores these attributes.
+        public static void Apply(Window w)
+        {
+            try
+            {
+                IntPtr h = new WindowInteropHelper(w).Handle;
+                int dark = 1, round = 2;
+                DwmSetWindowAttribute(h, 20, ref dark, 4);
+                DwmSetWindowAttribute(h, 33, ref round, 4);
+            }
+            catch { }
+        }
+    }
+
+    public sealed partial class WidgetController
+    {
+        private const int GraphPoints = 180;
+        private const int FullWidth = 420, FullHeight = 690, CompactWidth = 360, CompactHeight = 126;
+        private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+        private static readonly Brush Green = B("#3DDC97"), Amber = B("#F5B84B"), Red = B("#FF6B6B"), Grey = B("#7C818C"),
+            Blue = B("#4CC2FF"), Muted = B("#A3A8B3"), Text = B("#F3F4F6"), CardBg = B("#14FFFFFF"), Line = B("#1CFFFFFF"),
+            BlueFill = B("#2A4CC2FF"), GreenFill = B("#183DDC97"), ButtonBg = B("#1FFFFFFF"), DarkText = B("#06202E");
+
+        private readonly string[] args;
+        private readonly string shotPath;
+        private readonly AppSettings settings = new AppSettings();
+        private readonly Window win;
+        private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        private readonly DispatcherTimer toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+        private WF.NotifyIcon tray;
+        private WF.ToolStripMenuItem trayPower;
+
+        private string root;
+        private List<StrategyInfo> strategies = new List<StrategyInfo>();
+        private bool UseZapret2 { get { return settings.Get("dpiEngine") == "zapret2"; } }
+        private string StrategySetting { get { return UseZapret2 ? "strategyZapret2" : "strategy"; } }
+        private int ProbeTimeoutMs { get { return Net.ProbeTimeout(settings.Get("probeTimeout")); } }
+        private string renderedStrategyKey = "";
+        private ProcessState proc = new ProcessState();
+        private NetworkInterface nic;
+        private bool routeVpn, procBusy, pingBusy, probing, compact, loaded, exiting, installing, picking, launching;
+        private bool updatingRuntime;
+        private bool NetworkChangeInProgress
+        {
+            get { return installing || picking || launching || listsSaving || warpBusy || updatingRuntime; }
+        }
+
+        private bool CanChangeNetwork()
+        {
+            if (!NetworkChangeInProgress) return true;
+            Toast("Дождитесь завершения текущей сетевой операции");
+            return false;
+        }
+        private string pickText = "";
+        private string pickCancelFile;
+        private string pickStrategy;
+        private string connKey;
+        private int probeEpoch, changeRetries;
+        private DateTime? probeDue;
+        private bool lastVpn, lastRunning;
+        private string lastStrategy = "";
+        private long trafficTotal, pingTotal;
+        private double trafficScale = 1024, pingScale = 20;
+        private readonly List<ChartMarker> markers = new List<ChartMarker>();
+
+        private sealed class ChartMarker
+        {
+            public long TrafficIndex, PingIndex;
+            public string Label;
+            public Brush Color;
+        }
+        private long tick, lastRx = -1, lastTx = -1, lastCpu = -1;
+        private string lastNicId = "";
+        private DateTime lastCpuAt;
+        private double cpuPercent;
+        private UpdateInfo update;
+
+        private readonly List<double> rxSeries = new List<double>(), txSeries = new List<double>(), pingSeries = new List<double>();
+        private readonly List<long> pingWindow = new List<long>();
+        private readonly List<ProbeTarget> targets = new List<ProbeTarget>
+        {
+            new ProbeTarget { Group = "Discord", Name = "Discord", Host = "discord.com" },
+            new ProbeTarget { Group = "Discord", Name = "Discord Gateway", Host = "gateway.discord.gg" },
+            new ProbeTarget { Group = "Discord", Name = "Discord CDN", Host = "cdn.discordapp.com" },
+            new ProbeTarget { Group = "YouTube", Name = "YouTube", Host = "www.youtube.com" },
+            new ProbeTarget { Group = "YouTube", Name = "Превью YouTube", Host = "i.ytimg.com" },
+            new ProbeTarget { Group = "YouTube", Name = "Видеосерверы", Host = "redirector.googlevideo.com" },
+            new ProbeTarget { Group = "Telegram", Name = "Telegram Web", Host = "web.telegram.org" },
+            new ProbeTarget { Group = "Telegram", Name = "Telegram t.me", Host = "t.me" }
+        };
+
+        private readonly Dictionary<string, Tuple<Shape.Ellipse, TextBlock>> healthRows = new Dictionary<string, Tuple<Shape.Ellipse, TextBlock>>();
+        private readonly ProbeTarget telegramDesktop = new ProbeTarget { Group = "Telegram", Name = "Telegram Desktop", Host = "MTProto" };
+        private readonly Dictionary<ProbeTarget, ProbeRow> probeRows = new Dictionary<ProbeTarget, ProbeRow>();
+        private readonly Dictionary<string, TextBlock> info = new Dictionary<string, TextBlock>();
+
+        private sealed class ProbeRow { public Shape.Ellipse Dot; public TextBlock Value; public Canvas Spark; public Border Card; }
+
+        public WidgetController(string[] args, string shotPath)
+        {
+            this.args = args;
+            this.shotPath = shotPath;
+            settings.ReadOnly = shotPath != null;
+            using (IO.Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("ZapretWidget.Main.xaml"))
+                win = (Window)XamlReader.Load(s);
+        }
+
+        private T G<T>(string name) where T : class { return (T)win.FindName(name); }
+        private static Brush B(string hex)
+        {
+            var b = (SolidColorBrush)new BrushConverter().ConvertFromString(hex);
+            b.Freeze();
+            return b;
+        }
+
+        public void Start()
+        {
+            BuildStaticRows();
+            WireEvents();
+            InitLists();
+            InitTelegram();
+            InitWarp();
+
+            proc = Zapret.ReadProcess();
+            SetRoot(Bundle.Find(), false);
+            RefreshRoute();
+            ApplyStatus();
+
+            G<CheckBox>("ChkOnTop").IsChecked = settings.GetBool("onTop");
+            G<CheckBox>("ChkAutoProbe").IsChecked = settings.GetBool("autoProbe");
+            G<CheckBox>("ChkTrayStart").IsChecked = settings.GetBool("startInTray");
+            ResetUpdateView();
+            var engine = G<ComboBox>("DpiEngine");
+            engine.SelectedIndex = UseZapret2 ? 1 : 0;
+            engine.SelectionChanged += (s, e) =>
+            {
+                if (engine.SelectedIndex < 0 || (engine.SelectedIndex == 1) == UseZapret2) return;
+                if (!CanChangeNetwork())
+                {
+                    engine.SelectedIndex = UseZapret2 ? 1 : 0;
+                    return;
+                }
+                settings.Set("dpiEngine", engine.SelectedIndex == 1 ? "zapret2" : "zapret1");
+                ResetUpdateView();
+                SetRoot(root, false);
+                ApplyStatus();
+                if (proc.Running) Toast("Движок изменится при запуске выбранной стратегии");
+            };
+            var timeout = G<ComboBox>("ProbeTimeout");
+            int[] seconds = { 2, 3, 5, 7, 10 };
+            foreach (int value in seconds) timeout.Items.Add(value + " с");
+            timeout.SelectedIndex = Array.IndexOf(seconds, ProbeTimeoutMs / 1000);
+            timeout.SelectionChanged += (s, e) =>
+            {
+                if (timeout.SelectedIndex >= 0) settings.Set("probeTimeout", seconds[timeout.SelectedIndex].ToString());
+            };
+            G<CheckBox>("ChkAutostart").IsChecked = IsAutostart();
+            win.Topmost = settings.GetBool("onTop");
+            UpdatePinVisual();
+            if (shotPath != null) { StartShot(); return; }
+            PlaceWindow();
+            loaded = true;
+            BuildTray();
+
+            win.SourceInitialized += (s, e) => Dwm.Apply(win);
+            bool toTray = Array.IndexOf(args, "--tray") >= 0 && settings.GetBool("startInTray");
+            if (!toTray) win.Show();
+
+            timer.Tick += (s, e) => OnTick();
+            timer.Start();
+            NetworkChange.NetworkAddressChanged += (s, e) => win.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                RefreshRoute();
+                probeDue = DateTime.UtcNow.AddSeconds(3);
+            }));
+            var ignored = RunProbes();
+            StartHalo();
+        }
+
+        // ---------- Screenshot mode: renders a page to PNG without changing anything ----------
+        private void StartShot()
+        {
+            string page = Program.Arg(args, "--page") ?? "overview";
+            int delay;
+            if (!int.TryParse(Program.Arg(args, "--delay") ?? "9", out delay)) delay = 9;
+            win.ShowActivated = false;
+            win.ShowInTaskbar = false;
+            win.Left = -4000;
+            win.Top = 0;
+            G<Border>("Root").Background = B("#FF17181E");
+            var nav = new Dictionary<string, string> { { "overview", "NavOverview" }, { "strategies", "NavStrategies" }, { "lists", "NavLists" }, { "tests", "NavTests" }, { "network", "NavNetwork" }, { "more", "NavMore" } };
+            if (nav.ContainsKey(page)) G<RadioButton>(nav[page]).IsChecked = true;
+            string segment = Program.Arg(args, "--shot-list");
+            if (segment != null) G<RadioButton>("Seg" + segment).IsChecked = true;
+            if (page == "more" && Array.IndexOf(args, "--shot-expanded") >= 0)
+                G<Expander>("WarpTools").IsExpanded = true;
+            if (Array.IndexOf(args, "--compact") >= 0) SetCompact(true);
+            win.Show();
+            bool captureApps = Array.IndexOf(args, "--shot-apps") >= 0;
+            string captureModal = Program.Arg(args, "--shot-modal");
+            if (captureApps || captureModal != null || Program.Arg(args, "--shot-routes") != null)
+            {
+                if (captureApps) EditWarpApps();
+                else if (captureModal == "warp") ChooseWarpEndpoint();
+                else if (captureModal == "dns") ShowDnsBenchmark();
+                else if (captureModal == "telegram") ChooseTgRelay();
+                else if (captureModal == "share") ShareSettings();
+                else if (captureModal == "generator") ChooseWarpGenerator();
+                else if (captureModal == "generation") ChooseWarpGenerationVariant();
+                else if (captureModal == "region") ChooseWarpGenerationRegion();
+                else if (captureModal == "template") ChooseTemplateEndpoint("engage.cloudflareclient.com:2408");
+                else if (captureModal == "amnezia") ChooseAmneziaInstallSource();
+                else if (captureModal == "strategy-picker") ToggleAutoPick();
+                else if (captureModal == "exit") ConfirmExit();
+                else if (captureModal == "tachyon")
+                    ChooseTachyonSets(LoadTachyonCatalog(2000).Where(CanUseTachyonWithZapret).ToArray(),
+                        new HashSet<string>(), win, "Наборы правил Zapret", false);
+                else if (captureModal == "confirm") ConfirmWarp("Новый профиль WARP", "Создать",
+                    "Профиль выдаёт warp-workers.warp-api.cfd.", "Сервис получает доступ к закрытому ключу профиля.");
+                else EditWarpRoutes();
+                Application.Current.Shutdown();
+                return;
+            }
+            timer.Tick += (s, e) => OnTick();
+            timer.Start();
+            var ignored = RunProbes();
+            if (Array.IndexOf(args, "--find-tg") >= 0) { var findRun = FindPublicProxies(); }
+            if (Array.IndexOf(args, "--simulate-change") >= 0)
+            {
+                var change = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+                change.Tick += (s, e) => { change.Stop(); OnConnectionChanged("проверка"); };
+                change.Start();
+            }
+
+            var done = new DispatcherTimer { Interval = TimeSpan.FromSeconds(delay) };
+            done.Tick += (s, e) =>
+            {
+                done.Stop();
+                FrameworkElement el = G<Border>("Root");
+                win.UpdateLayout();
+                if (Array.IndexOf(args, "--shot-full-page") >= 0)
+                {
+                    var scroll = G<ScrollViewer>("Page" + char.ToUpperInvariant(page[0]) + page.Substring(1));
+                    win.MaxHeight = double.PositiveInfinity;
+                    win.Height += Math.Max(0, scroll.ExtentHeight - scroll.ViewportHeight);
+                    win.UpdateLayout();
+                }
+                var rtb = new RenderTargetBitmap((int)el.ActualWidth, (int)el.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+                rtb.Render(el);
+                var enc = new PngBitmapEncoder();
+                enc.Frames.Add(BitmapFrame.Create(rtb));
+                using (IO.FileStream f = IO.File.Create(shotPath)) enc.Save(f);
+                Application.Current.Shutdown();
+            };
+            done.Start();
+        }
+
+        // ---------- Construction ----------
+        private void BuildStaticRows()
+        {
+            StackPanel health = G<StackPanel>("HealthList");
+            foreach (string g in targets.Select(t => t.Group).Distinct())
+            {
+                var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+                var dot = new Shape.Ellipse { Width = 8, Height = 8, Fill = Grey, HorizontalAlignment = HorizontalAlignment.Left };
+                var name = new TextBlock { Text = g, Margin = new Thickness(16, 0, 0, 0) };
+                var value = new TextBlock { Text = "ожидание", Foreground = Muted, HorizontalAlignment = HorizontalAlignment.Right, FontSize = 12 };
+                row.Children.Add(dot); row.Children.Add(name); row.Children.Add(value);
+                health.Children.Add(row);
+                healthRows[g] = Tuple.Create(dot, value);
+            }
+
+            StackPanel list = G<StackPanel>("ProbeList");
+            foreach (ProbeTarget t in targets.Concat(new[] { telegramDesktop }))
+            {
+                var card = new Border { Background = CardBg, BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 0, 0, 5) };
+                var grid = new Grid();
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition());
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(94) });
+                var dot = new Shape.Ellipse { Width = 8, Height = 8, Fill = Grey, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+                var names = new StackPanel();
+                names.Children.Add(new TextBlock { Text = t.Name, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis });
+                names.Children.Add(new TextBlock { Text = t.Host, FontSize = 10.5, Foreground = Muted, TextTrimming = TextTrimming.CharacterEllipsis });
+                var spark = new Canvas { Width = 58, Height = 24, VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true };
+                var value = new TextBlock { Text = "—", FontSize = 11.5, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+                Grid.SetColumn(names, 1); Grid.SetColumn(spark, 2); Grid.SetColumn(value, 3);
+                grid.Children.Add(dot); grid.Children.Add(names); grid.Children.Add(spark); grid.Children.Add(value);
+                card.Child = grid;
+                list.Children.Add(card);
+                if (t == telegramDesktop) card.Visibility = Visibility.Collapsed;
+                probeRows[t] = new ProbeRow { Dot = dot, Value = value, Spark = spark, Card = card };
+            }
+
+            StackPanel net = G<StackPanel>("NetInfo");
+            foreach (string k in new[] { "Маршрут", "Адаптер", "Скорость линка", "Шлюз", "DNS", "TCP-соединения", "Принято всего", "Отправлено всего", "Ошибки и отбросы" }) AddInfo(net, k);
+            StackPanel p = G<StackPanel>("ProcInfo");
+            foreach (string k in new[] { "Состояние", "Стратегия", "PID", "Время работы", "Процессор", "Память" }) AddInfo(p, k);
+        }
+
+        private void AddInfo(Panel parent, string label)
+        {
+            var g = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+            g.Children.Add(new TextBlock { Text = label, Foreground = Muted, FontSize = 12 });
+            var v = new TextBlock { Text = "—", FontSize = 12, HorizontalAlignment = HorizontalAlignment.Right, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 225 };
+            g.Children.Add(v);
+            parent.Children.Add(g);
+            info[label] = v;
+        }
+
+        private void WireEvents()
+        {
+            var pages = new Dictionary<string, string> { { "NavOverview", "PageOverview" }, { "NavStrategies", "PageStrategies" }, { "NavLists", "PageLists" }, { "NavTests", "PageTests" }, { "NavNetwork", "PageNetwork" }, { "NavMore", "PageMore" } };
+            foreach (KeyValuePair<string, string> pair in pages)
+            {
+                string target = pair.Value;
+                bool isStrategies = target == "PageStrategies";
+                G<RadioButton>(pair.Key).Checked += (s, e) =>
+                {
+                    foreach (string page in pages.Values) G<UIElement>(page).Visibility = page == target ? Visibility.Visible : Visibility.Collapsed;
+                    if (isStrategies) ReloadStrategies();
+                };
+            }
+
+            G<Button>("BtnClose").Click += (s, e) => ConfirmExit();
+            G<Button>("BtnHide").Click += (s, e) => win.Hide();
+            G<Button>("BtnPin").Click += (s, e) => { var c = G<CheckBox>("ChkOnTop"); c.IsChecked = c.IsChecked != true; };
+            G<Button>("BtnCompact").Click += (s, e) => SetCompact(!compact);
+            G<Button>("BtnPower").Click += (s, e) => TogglePower();
+            G<Button>("BtnQuickTest").Click += async (s, e) => await RunProbes();
+            G<Button>("BtnRunProbes").Click += async (s, e) => await RunProbes();
+            G<Button>("BtnRunSuite").Click += (s, e) => ToggleAutoPick();
+            G<Button>("BtnCheckUpdate").Click += async (s, e) => await CheckUpdate();
+            G<Button>("BtnGitHubDiagnostics").Click += async (s, e) => await CheckGitHubEndpoints();
+            G<Button>("BtnInstallUpdate").Click += async (s, e) => await InstallUpdate();
+
+            CheckBox top = G<CheckBox>("ChkOnTop");
+            RoutedEventHandler topChanged = (s, e) =>
+            {
+                if (!loaded) return;
+                win.Topmost = top.IsChecked == true;
+                settings.SetBool("onTop", win.Topmost);
+                UpdatePinVisual();
+            };
+            top.Checked += topChanged; top.Unchecked += topChanged;
+
+            CheckBox auto = G<CheckBox>("ChkAutoProbe");
+            RoutedEventHandler autoChanged = (s, e) => { if (loaded) settings.SetBool("autoProbe", auto.IsChecked == true); };
+            auto.Checked += autoChanged; auto.Unchecked += autoChanged;
+
+            CheckBox tr = G<CheckBox>("ChkTrayStart");
+            RoutedEventHandler trChanged = (s, e) =>
+            {
+                if (!loaded) return;
+                settings.SetBool("startInTray", tr.IsChecked == true);
+                if (IsAutostart()) SetAutostart(true);
+            };
+            tr.Checked += trChanged; tr.Unchecked += trChanged;
+
+            CheckBox boot = G<CheckBox>("ChkAutostart");
+            RoutedEventHandler bootChanged = (s, e) => { if (loaded) SetAutostart(boot.IsChecked == true); };
+            boot.Checked += bootChanged; boot.Unchecked += bootChanged;
+
+            win.LocationChanged += (s, e) =>
+            {
+                if (!loaded || !win.IsVisible || win.WindowState != WindowState.Normal) return;
+                settings.Set("left", ((int)win.Left).ToString());
+                settings.Set("top", ((int)win.Top).ToString());
+            };
+            win.Closing += (s, e) => { if (shotPath == null && !exiting) { e.Cancel = true; win.Hide(); } };
+            toastTimer.Tick += (s, e) => { toastTimer.Stop(); G<UIElement>("Toast").Visibility = Visibility.Collapsed; };
+        }
+
+        private void PlaceWindow()
+        {
+            Rect area = SystemParameters.WorkArea;
+            double left, top;
+            bool hasSaved = double.TryParse(settings.Get("left"), out left) & double.TryParse(settings.Get("top"), out top);
+            bool visible = hasSaved
+                && left + 80 > SystemParameters.VirtualScreenLeft
+                && left < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 80
+                && top >= SystemParameters.VirtualScreenTop
+                && top < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 80;
+            win.Left = visible ? left : area.Right - FullWidth - 12;
+            win.Top = visible ? top : Math.Max(area.Top + 12, area.Bottom - FullHeight - 12);
+        }
+
+        private void BuildTray()
+        {
+            tray = new WF.NotifyIcon { Text = "Zapret Widget", Visible = true };
+            try { tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); }
+            catch { tray.Icon = System.Drawing.SystemIcons.Application; }
+            var menu = new WF.ContextMenuStrip();
+            menu.Items.Add("Открыть", null, (s, e) => ShowWindow());
+            trayPower = new WF.ToolStripMenuItem("Запустить", null, (s, e) => TogglePower());
+            menu.Items.Add(trayPower);
+            menu.Items.Add("Проверить задержку", null, async (s, e) => { ShowWindow(); G<RadioButton>("NavTests").IsChecked = true; await RunProbes(); });
+            menu.Items.Add(new WF.ToolStripSeparator());
+            menu.Items.Add("Закрыть виджет", null, (s, e) => Exit());
+            tray.ContextMenuStrip = menu;
+            tray.MouseClick += (s, e) => { if (e.Button == WF.MouseButtons.Left) { if (win.IsVisible) win.Hide(); else ShowWindow(); } };
+        }
+
+        public void ShowWindow()
+        {
+            if (!win.IsVisible) win.Show();
+            win.WindowState = WindowState.Normal;
+            win.Activate();
+        }
+
+        private void Exit()
+        {
+            exiting = true;
+            serviceDns.Stop();
+            StopTgBridge();
+            timer.Stop();
+            if (tray != null) { tray.Visible = false; tray.Dispose(); }
+            Application.Current.Shutdown();
+        }
+
+        private void ConfirmExit()
+        {
+            if (ConfirmWarp("Закрыть виджет?", "Закрыть", "Проверки и локальный прокси остановятся.",
+                "Запущенные службы продолжат работу.")) Exit();
+        }
+
+        // ---------- Periodic work ----------
+        private void OnTick()
+        {
+            tick++;
+            if (tick % 5 == 0 && G<UIElement>("PageMore").Visibility == Visibility.Visible) RefreshWarp();
+            if (tick % 2 == 1) RefreshRoute();
+            if (probeDue.HasValue && DateTime.UtcNow >= probeDue.Value && !probing && !NetworkChangeInProgress && !tgFinding)
+            {
+                probeDue = null;
+                var dueRun = RunProbes();
+            }
+            UpdateTraffic();
+            if (tick % 2 == 0) RefreshProcessAsync();
+            if (tick % 2 == 1) RefreshPingAsync();
+            if (tick % 5 == 0) UpdateNetInfo();
+            if (tick % 30 == 0 && G<CheckBox>("ChkAutoProbe").IsChecked == true) { var ignored = RunProbes(); }
+            if (tick % 60 == 0 && G<UIElement>("PageStrategies").Visibility == Visibility.Visible) ReloadStrategies();
+        }
+
+        private void RefreshRoute()
+        {
+            NetworkInterface n = Net.BestInterface("162.159.135.232");
+            nic = n;
+            routeVpn = Net.IsVpn(n);
+            ApplyStatus();
+            UpdateNetInfo();
+            DetectConnectionChange();
+        }
+
+        private void DetectConnectionChange()
+        {
+            string key = (nic != null ? nic.Id : "none") + "|" + routeVpn + "|" + proc.Running + "|" + proc.Strategy;
+            if (connKey == null)
+            {
+                connKey = key;
+                lastVpn = routeVpn;
+                lastRunning = proc.Running;
+                lastStrategy = proc.Strategy;
+                return;
+            }
+            if (key == connKey) return;
+            connKey = key;
+
+            string label = nic == null ? "нет сети"
+                : routeVpn != lastVpn ? (routeVpn ? "VPN вкл" : "VPN выкл")
+                : proc.Running != lastRunning ? (proc.Running ? "обход вкл" : "обход выкл")
+                : proc.Strategy != lastStrategy ? StrategyMarkerName()
+                : "сеть";
+            lastVpn = routeVpn;
+            lastRunning = proc.Running;
+            lastStrategy = proc.Strategy;
+            OnConnectionChanged(label);
+        }
+
+        private string StrategyMarkerName()
+        {
+            StrategyInfo s = strategies.FirstOrDefault(x => x.Name.Equals(proc.Strategy, StringComparison.OrdinalIgnoreCase));
+            return s != null ? s.ShortName : "стратегия";
+        }
+
+        // Current metrics are measured again for the new route. Chart history stays, with a marker at the switch.
+        private void OnConnectionChanged(string label)
+        {
+            probeEpoch++;
+            changeRetries = 1;
+            probeDue = DateTime.UtcNow.AddSeconds(2.5);
+
+            if (!picking)
+            {
+                markers.Add(new ChartMarker { TrafficIndex = trafficTotal, PingIndex = pingTotal, Label = label, Color = nic == null ? Red : routeVpn ? Amber : Green });
+                markers.RemoveAll(m => trafficTotal - m.TrafficIndex >= GraphPoints && pingTotal - m.PingIndex >= GraphPoints);
+            }
+
+            pingWindow.Clear();
+            G<TextBlock>("MPing").Text = "—";
+            G<TextBlock>("MJitter").Text = "—";
+            G<TextBlock>("MLoss").Text = "—";
+            G<TextBlock>("PingRange").Text = "";
+
+            foreach (ProbeTarget t in targets.Concat(new[] { telegramDesktop }))
+            {
+                if (t.History.Count > 0 && !double.IsNaN(t.History[t.History.Count - 1])) t.History.Add(double.NaN);
+                t.Last = null;
+                ProbeRow row = probeRows[t];
+                row.Dot.Fill = Blue;
+                row.Value.Inlines.Clear();
+                row.Value.Inlines.Add(new System.Windows.Documents.Run("обновляю…") { Foreground = Muted });
+            }
+            foreach (var pair in healthRows)
+            {
+                pair.Value.Item1.Fill = Blue;
+                pair.Value.Item2.Text = "обновляю…";
+                pair.Value.Item2.Foreground = Muted;
+            }
+            G<TextBlock>("TestsSub").Text = "Соединение изменилось, обновляю…";
+        }
+
+        private async void RefreshProcessAsync()
+        {
+            if (procBusy) return;
+            procBusy = true;
+            try
+            {
+                ProcessState st = await Task.Run(() => Zapret.ReadProcess());
+                if (st.Running && lastCpu >= 0)
+                {
+                    double elapsed = (DateTime.UtcNow - lastCpuAt).TotalSeconds;
+                    if (elapsed > 0) cpuPercent = Math.Max(0, (st.CpuTicks - lastCpu) / 1e7 / elapsed / Environment.ProcessorCount * 100);
+                }
+                lastCpu = st.Running ? st.CpuTicks : -1;
+                lastCpuAt = DateTime.UtcNow;
+                proc = st;
+                ApplyStatus();
+                DetectConnectionChange();
+            }
+            catch { }
+            finally { procBusy = false; }
+        }
+
+        private async void RefreshPingAsync()
+        {
+            if (pingBusy) return;
+            pingBusy = true;
+            try
+            {
+                int timeout = ProbeTimeoutMs;
+                long ms = await Task.Run(() => Net.PingOnce("1.1.1.1", timeout));
+                pingWindow.Add(ms);
+                if (pingWindow.Count > 30) pingWindow.RemoveAt(0);
+                pingSeries.Add(ms >= 0 ? ms : double.NaN);
+                pingTotal++;
+                if (pingSeries.Count > GraphPoints) pingSeries.RemoveAt(0);
+                UpdatePingMetrics(ms);
+            }
+            finally { pingBusy = false; }
+        }
+
+        private void UpdatePingMetrics(long now)
+        {
+            List<long> good = pingWindow.Where(v => v >= 0).ToList();
+            G<TextBlock>("MPing").Text = now >= 0 ? now + " мс" : "нет";
+            double jitter = 0;
+            for (int i = 1; i < good.Count; i++) jitter += Math.Abs(good[i] - good[i - 1]);
+            G<TextBlock>("MJitter").Text = good.Count > 1 ? (jitter / (good.Count - 1)).ToString("0.#") + " мс" : "—";
+            G<TextBlock>("MLoss").Text = pingWindow.Count > 0 ? ((pingWindow.Count - good.Count) * 100 / pingWindow.Count) + " %" : "—";
+            if (good.Count > 0) G<TextBlock>("PingRange").Text = "мин " + good.Min() + " · макс " + good.Max() + " мс";
+            double pingPeak = pingSeries.Where(v => !double.IsNaN(v)).DefaultIfEmpty(0).Max();
+            pingScale = Math.Max(Math.Max(20, pingPeak * 1.2), pingScale * 0.97);
+            DrawChart(G<Canvas>("PingGraph"), new[] { Tuple.Create<IList<double>, Brush, Brush>(pingSeries, Blue, BlueFill) }, pingScale, true,
+                "до " + (int)pingScale + " мс · 6 мин");
+            if (compact) ApplyStatus();
+        }
+
+        private void UpdateTraffic()
+        {
+            NetworkInterface n = nic;
+            try
+            {
+                // Every second adds one point, so a network switch shows as a gap instead of wiping the chart.
+                if (n == null)
+                {
+                    lastRx = -1;
+                    lastNicId = "";
+                    if (rxSeries.Count > 0) AddTraffic(double.NaN, double.NaN);
+                }
+                else
+                {
+                    IPInterfaceStatistics stats = n.GetIPStatistics();
+                    if (n.Id != lastNicId) { lastNicId = n.Id; lastRx = -1; }
+                    if (lastRx >= 0) AddTraffic(Math.Max(0, stats.BytesReceived - lastRx), Math.Max(0, stats.BytesSent - lastTx));
+                    else if (rxSeries.Count > 0) AddTraffic(double.NaN, double.NaN);
+                    lastRx = stats.BytesReceived;
+                    lastTx = stats.BytesSent;
+                }
+                if (rxSeries.Count == 0) return;
+
+                double rxNow = rxSeries[rxSeries.Count - 1], txNow = txSeries[txSeries.Count - 1];
+                string now = double.IsNaN(rxNow) ? "переключение…" : "↓ " + Net.Speed(rxNow) + "   ↑ " + Net.Speed(txNow);
+                G<TextBlock>("TrafficNow").Text = now;
+                G<TextBlock>("TrafficNow2").Text = now;
+                double peak = rxSeries.Concat(txSeries).Where(v => !double.IsNaN(v)).DefaultIfEmpty(0).Max();
+                trafficScale = Math.Max(Math.Max(1024, peak * 1.15), trafficScale * 0.98);
+                string scale = "до " + Net.Speed(trafficScale) + " · 3 мин";
+                var series = new[]
+                {
+                    Tuple.Create<IList<double>, Brush, Brush>(rxSeries, Blue, BlueFill),
+                    Tuple.Create<IList<double>, Brush, Brush>(txSeries, Green, GreenFill)
+                };
+                if (G<UIElement>("PageOverview").Visibility == Visibility.Visible) DrawChart(G<Canvas>("TrafficGraph"), series, trafficScale, false, scale);
+                if (G<UIElement>("PageNetwork").Visibility == Visibility.Visible) DrawChart(G<Canvas>("TrafficGraph2"), series, trafficScale, false, scale);
+            }
+            catch { }
+        }
+
+        private void AddTraffic(double rx, double tx)
+        {
+            rxSeries.Add(rx);
+            txSeries.Add(tx);
+            trafficTotal++;
+            if (rxSeries.Count > GraphPoints) { rxSeries.RemoveAt(0); txSeries.RemoveAt(0); }
+        }
+
+        private void UpdateNetInfo()
+        {
+            NetworkInterface n = nic;
+            info["Маршрут"].Text = n == null ? "нет сети" : routeVpn ? "через VPN" : "напрямую";
+            info["Маршрут"].Foreground = n == null ? Red : routeVpn ? Amber : Green;
+            info["Состояние"].Text = proc.Running ? (proc.IsService ? "служба работает" : "работает") : "остановлен";
+            info["Состояние"].Foreground = proc.Running ? Green : Muted;
+            info["Стратегия"].Text = proc.Running ? (proc.Strategy.Length > 0 ? proc.Strategy : "не определена") : "—";
+            info["PID"].Text = proc.Running ? proc.Pid.ToString() : "—";
+            info["Время работы"].Text = proc.Running ? Uptime() : "—";
+            info["Процессор"].Text = proc.Running ? cpuPercent.ToString("0.0") + " %" : "—";
+            info["Память"].Text = proc.Running ? Net.Size(proc.Memory) : "—";
+            if (n == null) return;
+            try
+            {
+                IPInterfaceProperties ip = n.GetIPProperties();
+                IPInterfaceStatistics s = n.GetIPStatistics();
+                info["Адаптер"].Text = n.Name;
+                info["Скорость линка"].Text = n.Speed > 0 ? Net.Speed(n.Speed / 8.0) : "—";
+                GatewayIPAddressInformation gw = ip.GatewayAddresses.FirstOrDefault(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
+                info["Шлюз"].Text = gw != null ? gw.Address.ToString() : "—";
+                info["DNS"].Text = string.Join(", ", ip.DnsAddresses.Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork).Take(2).Select(a => a.ToString()));
+                TcpConnectionInformation[] tcp = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections();
+                info["TCP-соединения"].Text = tcp.Count(c => c.State == TcpState.Established && !System.Net.IPAddress.IsLoopback(c.RemoteEndPoint.Address)).ToString();
+                info["Принято всего"].Text = Net.Size(s.BytesReceived);
+                info["Отправлено всего"].Text = Net.Size(s.BytesSent);
+                info["Ошибки и отбросы"].Text = (s.IncomingPacketsWithErrors + s.OutgoingPacketsWithErrors + s.IncomingPacketsDiscarded + s.OutgoingPacketsDiscarded).ToString();
+            }
+            catch { }
+        }
+
+        private string Uptime()
+        {
+            if (proc.Started == default(DateTime)) return "—";
+            TimeSpan t = DateTime.Now - proc.Started;
+            if (t.TotalSeconds < 0) t = TimeSpan.Zero;
+            if (t.TotalDays >= 1) return (int)t.TotalDays + " д " + t.Hours + " ч";
+            if (t.TotalHours >= 1) return (int)t.TotalHours + " ч " + t.Minutes + " мин";
+            if (t.TotalMinutes >= 1) return (int)t.TotalMinutes + " мин";
+            return t.Seconds + " с";
+        }
+
+        private void DrawChart(Canvas c, IEnumerable<Tuple<IList<double>, Brush, Brush>> series, double max, bool pingAxis, string scale)
+        {
+            c.Children.Clear();
+            double w = c.Width, h = c.Height;
+            c.Children.Add(new Shape.Line { X1 = 0, X2 = w, Y1 = h * 0.5, Y2 = h * 0.5, Stroke = Line, StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 3, 4 } });
+
+            foreach (Tuple<IList<double>, Brush, Brush> s in series)
+            {
+                IList<double> d = s.Item1;
+                var segment = new List<Point>();
+                for (int i = 0; i <= d.Count; i++)
+                {
+                    if (i < d.Count && !double.IsNaN(d[i]))
+                    {
+                        segment.Add(new Point(w * (i + GraphPoints - d.Count) / (GraphPoints - 1), h - 2 - Math.Min(1, d[i] / max) * (h - 6)));
+                        continue;
+                    }
+                    if (segment.Count >= 2)
+                    {
+                        var fill = new StreamGeometry();
+                        using (StreamGeometryContext g = fill.Open())
+                        {
+                            g.BeginFigure(new Point(segment[0].X, h), true, true);
+                            g.PolyLineTo(segment, true, true);
+                            g.LineTo(new Point(segment[segment.Count - 1].X, h), false, false);
+                        }
+                        fill.Freeze();
+                        c.Children.Add(new Shape.Path { Data = fill, Fill = s.Item3 });
+                        c.Children.Add(new Shape.Polyline { Points = new PointCollection(segment), Stroke = s.Item2, StrokeThickness = 1.5, StrokeLineJoin = PenLineJoin.Round });
+                    }
+                    segment = new List<Point>();
+                }
+            }
+
+            long end = pingAxis ? pingTotal : trafficTotal;
+            double lastLabelX = double.MinValue;
+            foreach (ChartMarker m in markers)
+            {
+                long age = end - (pingAxis ? m.PingIndex : m.TrafficIndex);
+                if (age < 0 || age >= GraphPoints) continue;
+                double x = w * (GraphPoints - 1 - age) / (GraphPoints - 1);
+                c.Children.Add(new Shape.Line { X1 = x, X2 = x, Y1 = 0, Y2 = h, Stroke = m.Color, StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 2, 3 }, Opacity = 0.8 });
+                if (x - lastLabelX < 58 || x < 96) continue;
+                var label = new TextBlock { Text = m.Label, FontSize = 9.5, Foreground = m.Color };
+                label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Canvas.SetLeft(label, Math.Max(0, x - label.DesiredSize.Width - 3));
+                Canvas.SetTop(label, 0);
+                c.Children.Add(label);
+                lastLabelX = x;
+            }
+
+            var scaleText = new TextBlock { Text = scale, FontSize = 9.5, Foreground = Muted };
+            Canvas.SetLeft(scaleText, 0);
+            Canvas.SetTop(scaleText, 0);
+            c.Children.Add(scaleText);
+        }
+
+        private static void DrawSpark(Canvas c, IList<double> d, Brush stroke)
+        {
+            c.Children.Clear();
+            List<double> valid = d.Where(v => !double.IsNaN(v)).ToList();
+            if (d.Count < 2 || valid.Count == 0) return;
+            double max = valid.Max() * 1.15, min = valid.Min() * 0.85, range = Math.Max(1, max - min);
+            var p = new PointCollection();
+            for (int i = 0; i <= d.Count; i++)
+            {
+                if (i < d.Count && !double.IsNaN(d[i]))
+                {
+                    p.Add(new Point(c.Width * i / (d.Count - 1), c.Height - 2 - (d[i] - min) / range * (c.Height - 4)));
+                    continue;
+                }
+                if (p.Count >= 2) c.Children.Add(new Shape.Polyline { Points = p, Stroke = stroke, StrokeThickness = 1.4, StrokeLineJoin = PenLineJoin.Round });
+                p = new PointCollection();
+            }
+        }
+
+        // ---------- Status ----------
+        private void ApplyStatus()
+        {
+            Brush color;
+            string title, sub;
+            if (picking) { color = Blue; title = "Подбор стратегии"; sub = pickText; }
+            else if (installing) { color = Blue; title = "Подготовка…"; sub = "Распаковка и запуск обхода"; }
+            else if (root == null && !proc.Running) { color = Grey; title = "Готов к запуску"; sub = "Нажмите «Включить»"; }
+            else if (proc.Running && routeVpn) { color = Amber; title = "Трафик идёт через VPN"; sub = StrategyLabel() + " · VPN включён"; }
+            else if (proc.Running) { color = Green; title = "Обход активен"; sub = StrategyLabel() + " · " + Uptime(); }
+            else { color = Grey; title = "Остановлен"; sub = "Стратегия: " + PlannedShortName(); }
+
+            if (compact && pingWindow.Count > 0 && !picking && !installing)
+            {
+                long p = pingWindow[pingWindow.Count - 1];
+                sub = StrategyLabel() + (p >= 0 ? " · " + p + " мс" : " · нет пинга");
+            }
+
+            G<TextBlock>("StatusTitle").Text = compact && proc.Running && routeVpn ? "Через VPN" : title;
+            G<TextBlock>("StatusSub").Text = sub;
+            G<Shape.Ellipse>("StatusDot").Fill = color;
+            G<Shape.Ellipse>("StatusHalo").Fill = color;
+
+            Button power = G<Button>("BtnPower");
+            power.Content = proc.Running ? "Остановить" : "Включить";
+            power.Background = proc.Running ? ButtonBg : Blue;
+            power.Foreground = proc.Running ? Text : DarkText;
+            power.IsEnabled = !NetworkChangeInProgress && !proc.IsService;
+            power.ToolTip = proc.IsService ? "zapret уже запущен как служба Windows, виджет не может им управлять" : null;
+            if (trayPower != null) { trayPower.Text = proc.Running ? "Остановить" : "Включить"; trayPower.Enabled = power.IsEnabled; }
+            if (tray != null)
+            {
+                string t = "Zapret: " + title;
+                tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
+            }
+            RenderStrategies();
+        }
+
+        private string StrategyLabel()
+        {
+            if (!proc.Running) return "Остановлен";
+            StrategyInfo s = strategies.FirstOrDefault(x => x.Name.Equals(proc.Strategy, StringComparison.OrdinalIgnoreCase));
+            return s != null ? "Стратегия " + s.ShortName : (proc.Strategy.Length > 0 ? proc.Strategy : "Стратегия не определена");
+        }
+
+        private StrategyInfo PlannedStrategy()
+        {
+            string saved = settings.Get(StrategySetting);
+            return strategies.FirstOrDefault(s => s.Name.Equals(saved, StringComparison.OrdinalIgnoreCase))
+                ?? strategies.FirstOrDefault(s => s.IsBest)
+                ?? strategies.FirstOrDefault(s => s.Name.Equals(UseZapret2 ? Bundle.Zapret2Default : Bundle.DefaultStrategy, StringComparison.OrdinalIgnoreCase))
+                ?? strategies.FirstOrDefault();
+        }
+
+        private string PlannedShortName()
+        {
+            StrategyInfo s = PlannedStrategy();
+            return s != null ? s.ShortName : "нет";
+        }
+
+        private void StartHalo()
+        {
+            var a = new DoubleAnimation(0.10, 0.30, TimeSpan.FromSeconds(1.6)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() };
+            G<Shape.Ellipse>("StatusHalo").BeginAnimation(UIElement.OpacityProperty, a);
+        }
+
+        private void SetCompact(bool value)
+        {
+            compact = value;
+            double bottom = win.Top + win.Height, right = win.Left + win.Width;
+            Visibility v = value ? Visibility.Collapsed : Visibility.Visible;
+            G<UIElement>("NavBar").Visibility = v;
+            G<UIElement>("Pages").Visibility = v;
+            win.Width = value ? CompactWidth : FullWidth;
+            win.Height = value ? CompactHeight : FullHeight;
+            win.Left = right - win.Width;
+            win.Top = Math.Max(SystemParameters.VirtualScreenTop, bottom - win.Height);
+            G<Button>("BtnCompact").Content = value ? "" : "";
+            ApplyStatus();
+        }
+
+        private void UpdatePinVisual()
+        {
+            Button b = G<Button>("BtnPin");
+            b.Content = win.Topmost ? "" : "";
+            b.Foreground = win.Topmost ? Blue : B("#D8DBE2");
+        }
+
+        // ---------- Actions ----------
+        private void TogglePower()
+        {
+            if (!CanChangeNetwork()) return;
+            if (proc.Running)
+            {
+                Guarded(() =>
+                {
+                    if (Zapret.Stop(proc)) { Toast("Останавливаю zapret…"); RefreshSoon(); }
+                    else Toast("Действие отменено");
+                });
+                return;
+            }
+            if (root == null && !UseZapret2) { InstallAndStart(); return; }
+            StrategyInfo s = PlannedStrategy();
+            if (s == null) { Toast("Стратегии не найдены"); return; }
+            Launch(s);
+        }
+
+        // First run: one UAC prompt unpacks zapret and starts a bundled strategy.
+        private async void InstallAndStart()
+        {
+            if (installing) return;
+            installing = true;
+            ApplyStatus();
+            try
+            {
+                string bundledStrategy = Bundle.BundledStrategy(settings.Get("strategy"));
+                string helperArgs = "--install-runtime --start \"" + bundledStrategy + "\"";
+                int code = await Task.Run(() => Zapret.RunElevatedWait(Assembly.GetExecutingAssembly().Location, helperArgs));
+                if (code == -1) Toast("Действие отменено");
+                else if (code != 0) Toast("Не удалось подготовить zapret: " + Bundle.ReadLastError());
+                else
+                {
+                    settings.Set("strategy", bundledStrategy);
+                    SetRoot(Bundle.Find(), false);
+                    RefreshSoon();
+                }
+            }
+            catch (Exception ex) { Toast("Ошибка: " + ex.Message); }
+            finally
+            {
+                installing = false;
+                ApplyStatus();
+            }
+        }
+
+        private async void Launch(StrategyInfo s)
+        {
+            if (proc.IsService) { Toast("zapret уже запущен как служба Windows, виджет не может им управлять."); return; }
+            if (!CanChangeNetwork()) return;
+            launching = true;
+            ApplyStatus();
+            try
+            {
+                Toast("Запускаю стратегию " + s.ShortName + "…");
+                string helperArgs = "--run-strategy --start \"" + s.Name + "\"";
+                int code = await Task.Run(() => Zapret.RunElevatedWait(Assembly.GetExecutingAssembly().Location, helperArgs));
+                if (code == -1) Toast("Действие отменено");
+                else if (code != 0) Toast("Не удалось запустить: " + Bundle.ReadLastError());
+                else
+                {
+                    settings.Set(StrategySetting, s.Name);
+                    if (root == null && UseZapret2) SetRoot(Bundle.Find(), false);
+                    Toast("Стратегия " + s.ShortName + " включена");
+                }
+                RefreshSoon();
+            }
+            catch (Exception ex) { Toast("Ошибка: " + ex.Message); }
+            finally
+            {
+                launching = false;
+                ApplyStatus();
+            }
+        }
+
+        private void RefreshSoon()
+        {
+            foreach (int sec in new[] { 2, 5, 9 })
+            {
+                var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(sec) };
+                t.Tick += (s, e) => { t.Stop(); RefreshProcessAsync(); };
+                t.Start();
+            }
+        }
+
+        private async void ToggleAutoPick()
+        {
+            Button button = G<Button>("BtnRunSuite");
+            if (picking)
+            {
+                try { IO.File.WriteAllText(pickCancelFile, "1"); }
+                catch { Toast("Не удалось отправить команду отмены"); return; }
+                button.IsEnabled = false;
+                pickText = "Отмена, возвращаю прежнюю стратегию…";
+                G<TextBlock>("StrategyHint").Text = pickText;
+                ApplyStatus();
+                return;
+            }
+            if (shotPath == null)
+            {
+                if ((root == null && !UseZapret2) || !CanChangeNetwork()) return;
+                if (proc.IsService) { Toast("zapret уже запущен как служба Windows, подбор недоступен."); return; }
+                RefreshRoute();
+                if (routeVpn) { Toast("Отключите VPN: через него подбор покажет неверный результат."); return; }
+                if (WarpTunnel.Status().HasValue) { Toast("Отключите WARP перед подбором"); return; }
+            }
+
+            var dialog = WidgetModal("Подбор стратегий", 460);
+            var panel = ModalBody(dialog, "Пустое поле · тест Discord и YouTube");
+            var sites = new TextBox { Style = (Style)win.FindResource("Input"), Height = 32,
+                Text = settings.Get("pickTargets"), ToolTip = "До восьми доменов через пробел или запятую" };
+            panel.Children.Add(sites);
+            var start = new Button { Content = "Начать подбор", Style = (Style)win.FindResource("PrimaryBtn"),
+                Margin = new Thickness(0, 10, 0, 0), IsDefault = true };
+            string targets = null;
+            start.Click += (s, e) =>
+            {
+                try { targets = Bundle.NormalizePickTargets(sites.Text); dialog.DialogResult = true; }
+                catch (InvalidOperationException ex) { start.Content = ex.Message; }
+            };
+            panel.Children.Add(start);
+            if (!ShowWidgetModal(dialog, panel)) return;
+            settings.Set("pickTargets", targets);
+
+            string runId = "cancel-autopick-" + Guid.NewGuid().ToString("N");
+            string cancelFile = IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ZapretWidget", runId);
+            try { IO.Directory.CreateDirectory(IO.Path.GetDirectoryName(cancelFile)); }
+            catch { Toast("Не удалось подготовить автоподбор"); return; }
+            pickCancelFile = cancelFile;
+            picking = true;
+            pickText = "Запрашиваю разрешение…";
+            G<TextBlock>("StrategyHint").Text = pickText;
+            button.Content = "Отменить";
+            renderedStrategyKey = "";
+            ApplyStatus();
+
+            var poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+            DateTime lastResultsWrite = DateTime.UtcNow;
+            poll.Tick += (s, e) =>
+            {
+                try
+                {
+                    string[] p = IO.File.ReadAllText(Bundle.PickProgressPath).Trim().Split('|');
+                    if (p.Length == 4 && p[0] == runId && button.IsEnabled)
+                    {
+                        pickStrategy = p[1] == "baseline" || p[1] == "finish" ? null : p[3];
+                        if (p[1] == "pause")
+                            pickText = "Пауза · отключите VPN (" + p[3] + " из " + p[2] + " проверено)";
+                        else if (p[1] == "finish")
+                            pickText = "Применяю итоговую стратегию…";
+                        else if (p[1] == "baseline")
+                            pickText = "Контрольный замер без zapret…";
+                        else if (p[1] == "repeat")
+                            pickText = "Повторная проверка · " + p[3];
+                        else
+                            pickText = p[1] + " из " + p[2] + " · " + p[3];
+                        var hint = G<TextBlock>("StrategyHint");
+                        hint.Text = pickText;
+                        hint.ToolTip = pickText;
+                        DateTime resultsWrite = IO.File.GetLastWriteTimeUtc(Bundle.PickFile(Bundle.DefaultBase, "autopick", UseZapret2));
+                        if (resultsWrite > lastResultsWrite)
+                        {
+                            lastResultsWrite = resultsWrite;
+                            strategies = Zapret.LoadStrategies(root, UseZapret2);
+                            renderedStrategyKey = "";
+                        }
+                        ApplyStatus();
+                    }
+                }
+                catch { }
+            };
+            poll.Start();
+            try
+            {
+                string helperArgs = "--auto-pick --probe-timeout " + (ProbeTimeoutMs / 1000) + " --cancel-file \"" + cancelFile + "\"";
+                if (UseZapret2) helperArgs += " --zapret2";
+                if (targets.Length > 0) helperArgs += " --targets " + targets;
+                int code = await Task.Run(() => Zapret.RunElevatedWait(Assembly.GetExecutingAssembly().Location, helperArgs));
+                bool wasCancelled = IO.File.Exists(cancelFile);
+                poll.Stop();
+                picking = false;
+                if (root == null && UseZapret2) SetRoot(Bundle.Find(), false);
+                else ReloadStrategies();
+                if (code == -1) Toast("Действие отменено");
+                else if (code != 0) Notify("Подбор остановлен: " + Bundle.ReadLastError() + ". Проверенные стратегии сохранены.");
+                else if (wasCancelled) Notify("Подбор отменён, проверенные стратегии сохранены");
+                else
+                {
+                    StrategyInfo best = strategies.FirstOrDefault(x => x.IsBest);
+                    if (best != null)
+                    {
+                        settings.Set(StrategySetting, best.Name);
+                        Notify("Подбор завершён, включена стратегия " + best.ShortName + ". VPN можно включать.");
+                    }
+                    else Notify("Улучшение не подтверждено · прежняя стратегия восстановлена");
+                }
+                RefreshSoon();
+            }
+            catch (Exception ex) { Toast("Ошибка: " + ex.Message); }
+            finally
+            {
+                poll.Stop();
+                picking = false;
+                pickCancelFile = null;
+                pickStrategy = null;
+                try { IO.File.Delete(cancelFile); } catch { }
+                ReloadStrategies();
+                renderedStrategyKey = "";
+                ApplyStatus();
+            }
+        }
+
+        private void Guarded(Action a)
+        {
+            try { a(); }
+            catch (Exception ex) { Toast("Ошибка: " + ex.Message); }
+        }
+
+        // Shown in the widget and as a Windows notification, because the user may be away while VPN is off.
+        private void Notify(string text)
+        {
+            Toast(text);
+            try { if (tray != null) tray.ShowBalloonTip(6000, "Zapret Widget", text, WF.ToolTipIcon.Info); } catch { }
+        }
+
+        private void Toast(string text)
+        {
+            G<TextBlock>("ToastText").Text = text;
+            G<UIElement>("Toast").Visibility = Visibility.Visible;
+            toastTimer.Stop();
+            toastTimer.Start();
+        }
+
+        private void SetRoot(string value, bool save)
+        {
+            root = value;
+            if (save && value != null) settings.Set("root", value);
+            string version = value != null ? Zapret.ReadVersionText(value) : "";
+            if (version.Length == 0) version = Bundle.BundledVersion();
+            G<TextBlock>("TitleVersion").Text = UseZapret2 ? "zapret2 " + Bundle.Zapret2Version(Bundle.DefaultBase) : version.Length > 0 ? "zapret " + version : "";
+            ReloadStrategies();
+        }
+
+        private void ReloadStrategies()
+        {
+            strategies = Zapret.LoadStrategies(root, UseZapret2);
+            renderedStrategyKey = "";
+            var candidates = strategies.Where(s => s.Name != Bundle.Zapret2WireGuard).ToList();
+            int picked = candidates.Count(s => s.Picked);
+            if (!picking)
+            {
+                G<TextBlock>("StrategyHint").Text = root == null && !UseZapret2 ? "Появятся после включения"
+                    : picked == 0 ? (UseZapret2 ? "Сравнение TCP и TCP + UDP без VPN" : "Около 3 минут, без VPN")
+                    : picked < candidates.Count ? "Проверено " + picked + " из " + candidates.Count
+                    : "Все проверены";
+                G<TextBlock>("StrategyHint").ToolTip = null;
+                Button suite = G<Button>("BtnRunSuite");
+                suite.Content = picked == 0 ? "Автоподбор" : picked < candidates.Count ? "Проверить остальные" : "Повторить";
+                suite.IsEnabled = root != null || UseZapret2;
+            }
+            RenderStrategies();
+            ReloadLists(false);
+        }
+
+        private void RenderStrategies()
+        {
+            string active = !picking && proc.Running ? proc.Strategy : "";
+            string key = active + "|" + proc.IsService + "|" + strategies.Count + "|" + picking + "|" + pickStrategy;
+            if (key == renderedStrategyKey) return;
+            renderedStrategyKey = key;
+
+            StackPanel list = G<StackPanel>("StrategyList");
+            list.Children.Clear();
+            foreach (StrategyInfo s in strategies)
+            {
+                StrategyInfo item = s;
+                bool isActive = s.Name.Equals(active, StringComparison.OrdinalIgnoreCase);
+                var card = new Border
+                {
+                    Background = CardBg,
+                    BorderBrush = isActive ? Green : Line,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(12, 8, 8, 8),
+                    Margin = new Thickness(0, 0, 0, 5)
+                };
+                var grid = new Grid();
+                grid.ColumnDefinitions.Add(new ColumnDefinition());
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var left = new StackPanel();
+                var head = new StackPanel { Orientation = Orientation.Horizontal };
+                head.Children.Add(new TextBlock { Text = s.ShortName, FontWeight = FontWeights.SemiBold, FontSize = 12.5 });
+                if (picking && s.ShortName == pickStrategy) head.Children.Add(Badge("проверяется", Blue));
+                else if (!picking && s.IsBest) head.Children.Add(Badge("лучшая", Blue));
+                left.Children.Add(head);
+                if (s.HasScore)
+                {
+                    var chips = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
+                    chips.Children.Add(Score("Discord", s.DiscordOk, s.DiscordTotal));
+                    chips.Children.Add(Score("YouTube", s.YoutubeOk, s.YoutubeTotal));
+                    if (s.OtherTotal > 0) chips.Children.Add(Score("Другие", s.OtherOk, s.OtherTotal));
+                    if (s.LatencyMs > 0) chips.Children.Add(new TextBlock { Text = s.LatencyMs + " мс", FontSize = 11, Foreground = Muted });
+                    left.Children.Add(chips);
+                }
+                else left.Children.Add(new TextBlock { Text = "ещё не проверялась", FontSize = 11, Foreground = Muted, Margin = new Thickness(0, 3, 0, 0) });
+                grid.Children.Add(left);
+
+                var button = new Button
+                {
+                    Style = (Style)win.FindResource("Btn"),
+                    Content = isActive ? "Активна" : "Включить",
+                    Padding = new Thickness(11, 5, 11, 5),
+                    FontSize = 12,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    IsEnabled = !isActive && !proc.IsService && !picking
+                };
+                if (isActive) button.Foreground = Green;
+                button.Click += (o, e) => Launch(item);
+                Grid.SetColumn(button, 1);
+                grid.Children.Add(button);
+                card.Child = grid;
+                list.Children.Add(card);
+            }
+        }
+
+        private static Border Badge(string text, Brush color)
+        {
+            return new Border
+            {
+                BorderBrush = color,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 0, 5, 1),
+                Margin = new Thickness(7, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = text, FontSize = 10, Foreground = color }
+            };
+        }
+
+        private static TextBlock Score(string name, int ok, int total)
+        {
+            Brush c = total == 0 ? Muted : ok == total ? Green : ok * 2 >= total ? Amber : Red;
+            var t = new TextBlock { FontSize = 11, Margin = new Thickness(0, 0, 10, 0) };
+            t.Inlines.Add(new System.Windows.Documents.Run(name + " ") { Foreground = Muted });
+            t.Inlines.Add(new System.Windows.Documents.Run(ok + "/" + total) { Foreground = c });
+            return t;
+        }
+
+        // ---------- Latency probes ----------
+        private async Task RunProbes()
+        {
+            if (probing || NetworkChangeInProgress || tgFinding) return;
+            probing = true;
+            G<Button>("BtnRunProbes").IsEnabled = false;
+            G<Button>("BtnQuickTest").IsEnabled = false;
+            G<TextBlock>("TestsSub").Text = "Идёт проверка…";
+            int epoch = probeEpoch;
+            try
+            {
+                foreach (ProbeTarget t in targets) probeRows[t].Dot.Fill = Blue;
+                var tasks = targets.Select(async t =>
+                {
+                    ProbeTarget target = t;
+                    int timeout = ProbeTimeoutMs;
+                    ProbeResult r = await Task.Run(() => Net.Probe(target.Host, true, timeout));
+                    if (epoch != probeEpoch || NetworkChangeInProgress) return;
+                    target.Last = r;
+                    target.History.Add(r.Ok ? r.TcpMs + r.TlsMs : double.NaN);
+                    if (target.History.Count > 24) target.History.RemoveAt(0);
+                    RenderProbe(target);
+                }).ToList();
+                string proxyRoute;
+                var proxy = TelegramLatencyProxy(out proxyRoute);
+                if (proxy != null)
+                {
+                    probeRows[telegramDesktop].Dot.Fill = Blue;
+                    tasks.Add(RunTelegramLatencyProbe(proxy, proxyRoute, epoch));
+                }
+                await Task.WhenAll(tasks);
+                if (epoch != probeEpoch || NetworkChangeInProgress) return;
+                RenderHealth();
+                G<TextBlock>("TestsSub").Text = "Маршруты Windows · " + DateTime.Now.ToString("HH:mm:ss");
+
+                // Right after a switch the network may still be settling, so a failed check is repeated once.
+                bool coreOk = targets.Where(t => t.Group != "Telegram").All(t => t.Last != null && t.Last.Ok);
+                if (!coreOk && changeRetries > 0 && !probeDue.HasValue)
+                {
+                    changeRetries--;
+                    probeDue = DateTime.UtcNow.AddSeconds(4);
+                }
+                else
+                {
+                    if (coreOk) changeRetries = 0;
+                    RecordMeasured();
+                }
+            }
+            catch (Exception ex) { Toast("Ошибка проверки: " + ex.Message); }
+            finally
+            {
+                if (epoch == probeEpoch && NetworkChangeInProgress)
+                    probeDue = DateTime.UtcNow.AddSeconds(2);
+                probing = false;
+                G<Button>("BtnRunProbes").IsEnabled = true;
+                G<Button>("BtnQuickTest").IsEnabled = true;
+            }
+        }
+
+        private async Task RunTelegramLatencyProbe(TelegramProxy proxy, string route, int epoch)
+        {
+            int timeout = ProbeTimeoutMs;
+            int latency = await Task.Run(() => TelegramTools.CheckProxy(proxy, timeout));
+            if (epoch != probeEpoch || NetworkChangeInProgress) return;
+            telegramDesktop.Last = new ProbeResult { Ok = latency >= 0, TcpMs = Math.Max(0, latency), Route = route,
+                Error = "MTProto" };
+            telegramDesktop.History.Add(latency >= 0 ? (double)latency : double.NaN);
+            if (telegramDesktop.History.Count > 24) telegramDesktop.History.RemoveAt(0);
+            RenderProbe(telegramDesktop);
+            RenderHealth();
+        }
+
+        // Saves a live score for the active strategy. Results through VPN say nothing about the strategy.
+        private void RecordMeasured()
+        {
+            if (shotPath != null || routeVpn || !proc.Running || proc.Strategy.Length == 0) return;
+            List<ProbeTarget> discord = targets.Where(t => t.Group == "Discord" && t.Last != null).ToList();
+            List<ProbeTarget> youtube = targets.Where(t => t.Group == "YouTube" && t.Last != null).ToList();
+            List<ProbeTarget> ok = discord.Concat(youtube).Where(t => t.Last.Ok).ToList();
+            int ms = ok.Count > 0 ? (int)ok.Average(t => t.Last.TcpMs + t.Last.TlsMs) : 0;
+            try
+            {
+                Zapret.SaveMeasured(Zapret.MeasuredPath, proc.Strategy, discord.Count(t => t.Last.Ok), discord.Count, youtube.Count(t => t.Last.Ok), youtube.Count, ms);
+                if (G<UIElement>("PageStrategies").Visibility == Visibility.Visible) ReloadStrategies();
+            }
+            catch { }
+        }
+
+        private void RenderProbe(ProbeTarget t)
+        {
+            ProbeRow row = probeRows[t];
+            ProbeResult r = t.Last;
+            row.Dot.Fill = r.Ok ? Green : Red;
+            row.Value.Inlines.Clear();
+            if (r.Ok)
+            {
+                row.Value.Inlines.Add(new System.Windows.Documents.Run((r.TcpMs + r.TlsMs) + " мс") { Foreground = Text, FontWeight = FontWeights.SemiBold });
+                row.Value.Inlines.Add(new System.Windows.Documents.LineBreak());
+                string details = t == telegramDesktop ? r.Route : "TCP " + r.TcpMs + " · TLS " + r.TlsMs +
+                    (r.Route.Length == 0 ? "" : " · " + r.Route);
+                row.Value.Inlines.Add(new System.Windows.Documents.Run(details) { Foreground = Muted, FontSize = 9.5 });
+            }
+            else row.Value.Inlines.Add(new System.Windows.Documents.Run("сбой " + r.Error) { Foreground = Red });
+            row.Value.ToolTip = string.IsNullOrEmpty(r.Route) ? null : (t == telegramDesktop ? "Проверка MTProto · " : "Маршрут Windows · ") + r.Route;
+            DrawSpark(row.Spark, t.History, r.Ok ? Green : Grey);
+        }
+
+        private void RenderHealth()
+        {
+            foreach (var pair in healthRows)
+            {
+                string proxyRoute;
+                if (pair.Key == "Telegram" && TelegramLatencyProxy(out proxyRoute) != null)
+                {
+                    var result = telegramDesktop.Last;
+                    pair.Value.Item1.Fill = result == null ? Blue : result.Ok ? Green : Red;
+                    pair.Value.Item2.Foreground = result != null && !result.Ok ? Red : Text;
+                    pair.Value.Item2.Text = (result == null ? "проверяю…" : result.Ok ? result.TcpMs + " мс" : "недоступен") + " · " + proxyRoute;
+                    continue;
+                }
+                List<ProbeTarget> group = targets.Where(t => t.Group == pair.Key && t.Last != null).ToList();
+                if (group.Count == 0) continue;
+                List<ProbeTarget> ok = group.Where(t => t.Last.Ok).ToList();
+                Brush color = ok.Count == group.Count ? Green : ok.Count > 0 ? Amber : Red;
+                string text = ok.Count == 0 ? "недоступен" : ((int)ok.Average(t => t.Last.TcpMs + t.Last.TlsMs)) + " мс" + (ok.Count < group.Count ? " · частично" : "");
+                var routes = group.Select(t => t.Last.Route).Where(x => x.Length > 0).Distinct().ToArray();
+                if (routes.Length == 1) text += " · " + routes[0];
+                else if (routes.Length > 1) text += " · разные маршруты";
+                pair.Value.Item1.Fill = color;
+                pair.Value.Item2.Text = text;
+                pair.Value.Item2.Foreground = ok.Count == 0 ? Red : Text;
+            }
+            UpdateTelegramDirect();
+        }
+
+        // ---------- Updates ----------
+        private async Task CheckGitHubEndpoints()
+        {
+            var button = G<Button>("BtnGitHubDiagnostics");
+            button.IsEnabled = false;
+            try
+            {
+                string[] urls =
+                {
+                    "https://api.github.com/repos/amnezia-vpn/amneziawg-windows-client/releases/latest",
+                    "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/catalog.json",
+                    "https://github.com/amnezia-vpn/amneziawg-windows-client/releases/download/3.1.0/amneziawg-amd64-3.1.0.msi"
+                };
+                string[] labels = { "GitHub API", "GitHub Raw", "MSI AmneziaWG" };
+                var results = await Task.WhenAll(urls.Select((url, i) => Task.Run(() => ProbeGitHubUrl(url, i == 2))));
+                var dialog = WidgetModal("Диагностика GitHub", 460);
+                var panel = ModalBody(dialog, "Запросы тем же сетевым стеком, что и загрузки виджета.");
+                string[] report = labels.Zip(results, (label, result) => label + " · " + result).ToArray();
+                foreach (string line in report)
+                    panel.Children.Add(new TextBlock { Text = line, ToolTip = line, TextTrimming = TextTrimming.CharacterEllipsis,
+                        Foreground = Text, Margin = new Thickness(0, 3, 0, 3) });
+                var copy = new Button { Content = "Скопировать", Style = (Style)win.FindResource("Btn"),
+                    HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+                copy.Click += (s, e) =>
+                {
+                    try { Clipboard.SetText(string.Join(Environment.NewLine, report)); copy.Content = "Скопировано"; }
+                    catch (ExternalException) { copy.Content = "Буфер недоступен"; }
+                };
+                panel.Children.Add(copy);
+                ShowWidgetModal(dialog, panel);
+            }
+            finally { button.IsEnabled = true; }
+        }
+
+        private static string ProbeGitHubUrl(string url, bool range)
+        {
+            var request = (HttpWebRequest)WebRequest.Create(url);
+            request.UserAgent = "ZapretWidget";
+            request.Timeout = request.ReadWriteTimeout = 10000;
+            if (range) request.AddRange(0, 0);
+            var timer = Stopwatch.StartNew();
+            try
+            {
+                using (var deadline = new Timer(_ => request.Abort(), null, 12000, Timeout.Infinite))
+                using (var response = (HttpWebResponse)request.GetResponse())
+                {
+                    string host = response.ResponseUri.Host;
+                    return "HTTP " + (int)response.StatusCode + " · " + timer.ElapsedMilliseconds + " мс · " + host;
+                }
+            }
+            catch (WebException ex)
+            {
+                var response = ex.Response as HttpWebResponse;
+                if (response == null) return ex.Status == WebExceptionStatus.RequestCanceled ? "Таймаут" : ex.Status.ToString();
+                using (response) return "HTTP " + (int)response.StatusCode + " · " + response.ResponseUri.Host;
+            }
+        }
+
+        private int updateCheckGeneration;
+
+        private void ResetUpdateView()
+        {
+            updateCheckGeneration++;
+            update = null;
+            G<TextBlock>("UpdateHeading").Text = UseZapret2 ? "Обновления zapret2" : "Обновления zapret1";
+            G<TextBlock>("UpdateStatus").Text = "Не проверялось";
+            G<TextBlock>("UpdateStatus").ToolTip = null;
+            G<Button>("BtnInstallUpdate").Visibility = Visibility.Collapsed;
+            G<UIElement>("UpdateNote").Visibility = Visibility.Collapsed;
+            G<Button>("BtnCheckUpdate").IsEnabled = true;
+        }
+
+        private async Task CheckUpdate()
+        {
+            Button b = G<Button>("BtnCheckUpdate");
+            TextBlock status = G<TextBlock>("UpdateStatus");
+            ResetUpdateView();
+            int generation = updateCheckGeneration;
+            bool zapret2 = UseZapret2;
+            b.IsEnabled = false;
+            status.Text = "Проверяю GitHub…";
+            try
+            {
+                string local = zapret2 ? Bundle.Zapret2Version(Bundle.DefaultBase)
+                    : root != null ? Zapret.ReadVersionText(root) : Bundle.BundledVersion();
+                UpdateInfo found = await Updater.Check(local, zapret2);
+                if (generation != updateCheckGeneration) return;
+                update = found;
+                Button install = G<Button>("BtnInstallUpdate");
+                bool canInstall = update.IsNewer && (zapret2 || root != null)
+                    && !string.IsNullOrEmpty(update.ZipUrl) && !string.IsNullOrEmpty(update.Sha256);
+                install.Visibility = canInstall ? Visibility.Visible : Visibility.Collapsed;
+                G<UIElement>("UpdateNote").Visibility = canInstall ? Visibility.Visible : Visibility.Collapsed;
+                if (canInstall)
+                {
+                    status.Text = "Доступна " + update.Tag + ", у вас " + local;
+                    install.Content = "Установить " + update.Tag + " (" + Net.Size(update.Size) + ")";
+                }
+                else if (update.IsNewer)
+                    status.Text = root == null && !zapret2 ? "Сначала запустите zapret1" : "Нет архива релиза с SHA-256";
+                else status.Text = "Последняя версия " + local;
+            }
+            catch (Exception ex)
+            {
+                if (generation == updateCheckGeneration)
+                {
+                    status.Text = "Не удалось проверить";
+                    status.ToolTip = ex.Message;
+                }
+            }
+            finally { if (generation == updateCheckGeneration) b.IsEnabled = true; }
+        }
+
+        private async Task InstallUpdate()
+        {
+            bool zapret2 = UseZapret2;
+            if (update == null || !update.IsNewer || (!zapret2 && root == null)) return;
+            if (!CanChangeNetwork()) return;
+            if (!zapret2 && proc.ServiceInstalled)
+            {
+                Toast("Установлена служба zapret, обновление через виджет недоступно.");
+                return;
+            }
+            Button install = G<Button>("BtnInstallUpdate");
+            Button check = G<Button>("BtnCheckUpdate");
+            ProgressBar bar = G<ProgressBar>("UpdateProgress");
+            TextBlock status = G<TextBlock>("UpdateStatus");
+            install.IsEnabled = false;
+            check.IsEnabled = false;
+            bar.IsIndeterminate = true;
+            bar.Visibility = Visibility.Visible;
+            status.Text = "Скачиваю и проверяю " + update.Tag + "…";
+            updatingRuntime = true;
+            try
+            {
+                string activeName = proc.Running ? proc.Strategy : "";
+                string helperArgs = "--update-runtime --tag \"" + update.Tag + "\"";
+                if (zapret2) helperArgs += " --zapret2";
+                else
+                {
+                    helperArgs += " --url \"" + update.ZipUrl + "\" --sha \"" + update.Sha256 + "\" --from \"" + root.TrimEnd('\\') + "\"";
+                    if (activeName.Length > 0 && proc.ImageName != "winws2.exe")
+                        helperArgs += " --start \"" + activeName + "\"";
+                }
+                int code = await Task.Run(() => Zapret.RunElevatedWait(Assembly.GetExecutingAssembly().Location, helperArgs));
+                if (code == -1) { status.Text = "Обновление отменено"; return; }
+                if (code != 0) { status.Text = "Обновление не установлено: " + Bundle.ReadLastError(); return; }
+                if (zapret2) SetRoot(root, false);
+                else SetRoot(Bundle.TargetFor(Bundle.DefaultBase, update.Tag), true);
+                install.Visibility = Visibility.Collapsed;
+                G<UIElement>("UpdateNote").Visibility = Visibility.Collapsed;
+                status.Text = "Установлена версия " + update.Tag;
+                if (!zapret2 && proc.ImageName != "winws2.exe" && activeName.Length > 0 && !strategies.Any(s => s.Name.Equals(activeName, StringComparison.OrdinalIgnoreCase)))
+                    Toast("Обновлено. Стратегии " + activeName + " больше нет, выберите другую.");
+                else Toast("Обновление установлено");
+                RefreshSoon();
+            }
+            catch (Exception ex) { status.Text = "Обновление не установлено: " + ex.Message; }
+            finally
+            {
+                updatingRuntime = false;
+                bar.IsIndeterminate = false;
+                bar.Visibility = Visibility.Collapsed;
+                install.IsEnabled = true;
+                check.IsEnabled = true;
+            }
+        }
+
+        // ---------- Autostart of the widget itself ----------
+        private static bool IsAutostart()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey))
+                    return k != null && k.GetValue("ZapretWidget") != null;
+            }
+            catch { return false; }
+        }
+
+        private void SetAutostart(bool on)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (on) k.SetValue("ZapretWidget", "\"" + Assembly.GetExecutingAssembly().Location + "\" --tray");
+                    else k.DeleteValue("ZapretWidget", false);
+                }
+            }
+            catch (Exception ex) { Toast("Не удалось изменить автозапуск: " + ex.Message); }
+        }
+    }
+}

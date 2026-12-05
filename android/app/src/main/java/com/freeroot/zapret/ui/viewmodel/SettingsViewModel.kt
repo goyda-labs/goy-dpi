@@ -1,0 +1,391 @@
+package com.freeroot.zapret.ui.viewmodel
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.freeroot.zapret.data.repository.AmneziaWgRepository
+import com.freeroot.zapret.data.repository.AppConfigRepository
+import com.freeroot.zapret.data.repository.AppThemeMode
+import com.freeroot.zapret.data.parser.AmneziaWgConfigParser
+import com.freeroot.zapret.data.model.SplitTunnelMode
+import com.freeroot.zapret.data.model.AmneziaWgProfile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.freeroot.zapret.engine.tg.TgRelayAutoSelector
+import com.freeroot.zapret.engine.tg.TgRelayInfo
+import com.freeroot.zapret.engine.vpn.WarpGenerationState
+import com.freeroot.zapret.engine.vpn.WarpGenerator
+import com.freeroot.zapret.service.ZapretVpnService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+class SettingsViewModel(
+    private val appConfigRepository: AppConfigRepository,
+    private val amneziaWgRepository: AmneziaWgRepository
+) : ViewModel() {
+
+    private val warpGenerator = WarpGenerator()
+
+    private val _warpState = MutableStateFlow<WarpGenerationState>(WarpGenerationState.Idle)
+    val warpState: StateFlow<WarpGenerationState> = _warpState.asStateFlow()
+
+    val themeMode: StateFlow<AppThemeMode> = appConfigRepository.themeMode
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppThemeMode.SYSTEM)
+
+    val autoConnectOnBoot: StateFlow<Boolean> = appConfigRepository.autoConnectOnBoot
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val backgroundServiceEnabled: StateFlow<Boolean> = appConfigRepository.backgroundServiceEnabled
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val tgWsPort: StateFlow<Int> = appConfigRepository.tgWsPort
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 1080)
+
+    val tgWsMtprotoPort: StateFlow<Int> = appConfigRepository.tgWsMtprotoPort
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 1088)
+
+    val tgListenIp: StateFlow<String> = appConfigRepository.tgWsListenIp
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "127.0.0.1")
+
+    val tgWsAutoSelect: StateFlow<Boolean> = appConfigRepository.tgWsAutoSelect
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val tgWsSelectedRelay: StateFlow<String> = appConfigRepository.tgWsSelectedRelay
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "virkgj.co.uk")
+
+    val tgWsSecret: StateFlow<String> = appConfigRepository.tgWsSecret
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "dd00000000000000000000000000000000")
+
+    val tgWsTargetServer: StateFlow<String> = appConfigRepository.tgWsTargetServer
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "wss://virkgj.co.uk/ws")
+
+    val tgWsHostHeader: StateFlow<String> = appConfigRepository.tgWsHostHeader
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "discord.com")
+
+    val connectTimeoutMs: StateFlow<Int> = appConfigRepository.connectTimeoutMs
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 5000)
+
+    val readTimeoutMs: StateFlow<Int> = appConfigRepository.readTimeoutMs
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 10000)
+
+    val keepAliveSeconds: StateFlow<Int> = appConfigRepository.keepAliveSeconds
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 15)
+
+    val autoReconnectOnNetworkSwitch: StateFlow<Boolean> = appConfigRepository.autoReconnectOnNetworkSwitch
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val primaryDns: StateFlow<String> = appConfigRepository.primaryDns
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "9.9.9.9")
+
+    private val _isBenchmarkingRelays = MutableStateFlow(false)
+    val isBenchmarkingRelays: StateFlow<Boolean> = _isBenchmarkingRelays.asStateFlow()
+
+    private val _benchmarkProgress = MutableStateFlow(0f)
+    val benchmarkProgress: StateFlow<Float> = _benchmarkProgress.asStateFlow()
+
+    private val _benchmarkResults = MutableStateFlow<List<TgRelayInfo>>(emptyList())
+    val benchmarkResults: StateFlow<List<TgRelayInfo>> = _benchmarkResults.asStateFlow()
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch {
+            appConfigRepository.setThemeMode(mode)
+        }
+    }
+
+    fun setAutoConnectOnBoot(enabled: Boolean) {
+        viewModelScope.launch {
+            appConfigRepository.setAutoConnectOnBoot(enabled)
+        }
+    }
+
+    fun setBackgroundServiceEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            appConfigRepository.setBackgroundServiceEnabled(enabled)
+        }
+    }
+
+    fun setTgListenIp(ip: String) {
+        viewModelScope.launch {
+            appConfigRepository.setTgWsProxyFullSettings(
+                port = tgWsPort.value,
+                mtprotoPort = tgWsMtprotoPort.value,
+                listenIp = ip,
+                isAutoSelect = tgWsAutoSelect.value,
+                selectedRelay = tgWsSelectedRelay.value,
+                secret = tgWsSecret.value,
+                hostHeader = tgWsHostHeader.value
+            )
+        }
+    }
+
+    fun setTgWsAutoSelect(enabled: Boolean) {
+        viewModelScope.launch {
+            appConfigRepository.setTgWsProxyFullSettings(
+                port = tgWsPort.value,
+                mtprotoPort = tgWsMtprotoPort.value,
+                listenIp = tgListenIp.value,
+                isAutoSelect = enabled,
+                selectedRelay = tgWsSelectedRelay.value,
+                secret = tgWsSecret.value,
+                hostHeader = tgWsHostHeader.value
+            )
+        }
+    }
+
+    fun setSelectedRelay(relay: String) {
+        viewModelScope.launch {
+            appConfigRepository.setTgWsProxyFullSettings(
+                port = tgWsPort.value,
+                mtprotoPort = tgWsMtprotoPort.value,
+                listenIp = tgListenIp.value,
+                isAutoSelect = tgWsAutoSelect.value,
+                selectedRelay = relay,
+                secret = tgWsSecret.value,
+                hostHeader = tgWsHostHeader.value
+            )
+        }
+    }
+
+    fun runRelayBenchmark() {
+        if (_isBenchmarkingRelays.value) return
+        viewModelScope.launch {
+            _isBenchmarkingRelays.value = true
+            _benchmarkProgress.value = 0f
+            _benchmarkResults.value = emptyList()
+
+            val results = TgRelayAutoSelector.benchmarkRelays(
+                onProgress = { testedCount, totalCount, _ ->
+                    _benchmarkProgress.value = testedCount.toFloat() / totalCount.toFloat()
+                },
+                socketProtector = { socket -> ZapretVpnService.protectSocket(socket) }
+            )
+
+            _benchmarkResults.value = results
+            _isBenchmarkingRelays.value = false
+
+            // В режиме автоподбора автоматически выставляем лучшее доступное реле
+            val bestRelay = TgRelayAutoSelector.selectBestRelay(results)
+            if (bestRelay != null && tgWsAutoSelect.value) {
+                setSelectedRelay(bestRelay)
+            }
+        }
+    }
+
+    fun importWarpProfile(context: Context, uri: Uri) {
+        if (_warpState.value is WarpGenerationState.Generating) return
+        _warpState.value = WarpGenerationState.Generating("Импорт профиля WARP…", 0f)
+        viewModelScope.launch {
+            try {
+                val profile = withContext(Dispatchers.IO) {
+                    val config = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                        val buffer = ByteArray(65537)
+                        var size = 0
+                        while (size < buffer.size) {
+                            val count = input.read(buffer, size, buffer.size - size)
+                            if (count == -1) break
+                            size += count
+                        }
+                        require(size < buffer.size) { "Файл WARP слишком большой" }
+                        String(buffer, 0, size, Charsets.UTF_8)
+                    }
+                    AmneziaWgConfigParser.parseConfig(config, "WARP из файла")
+                }
+                require(WarpGenerator.canReuse(profile)) { "Нужен профиль WARP с маршрутом всего IPv4" }
+                amneziaWgRepository.saveProfile(profile.copy(id = WarpGenerator.REGISTERED_PROFILE_ID))
+                _warpState.value = WarpGenerationState.Idle
+                generateWarpProfile(context, importedProfile = profile)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _warpState.value = WarpGenerationState.Idle
+                throw e
+            } catch (e: Exception) {
+                _warpState.value = WarpGenerationState.Error(e.message ?: "Не удалось импортировать профиль WARP")
+            }
+        }
+    }
+
+    fun generateWarpProfile(
+        context: Context,
+        importedProfile: AmneziaWgProfile? = null,
+        registerNew: Boolean = false
+    ) {
+        if (_warpState.value is WarpGenerationState.Generating) return
+        _warpState.value = WarpGenerationState.Generating("Подготовка WARP…", 0f)
+        viewModelScope.launch {
+            try {
+                val previous = if (registerNew) null else importedProfile
+                    ?: amneziaWgRepository.getProfileByIdOneShot(WarpGenerator.AUTO_PROFILE_ID)
+                    ?: amneziaWgRepository.getProfileByIdOneShot(WarpGenerator.REGISTERED_PROFILE_ID)
+                    ?: amneziaWgRepository.getAllProfiles().first().firstOrNull {
+                        !it.id.startsWith("warp_profile_") && WarpGenerator.canReuse(it)
+                    }
+                val genResult = warpGenerator.generateWarpProfile(
+                    context.applicationContext, previous, amneziaWgRepository::saveProfile
+                ) { state ->
+                    _warpState.value = state
+                }
+                amneziaWgRepository.saveProfile(genResult.profile)
+                _warpState.value = WarpGenerationState.Success(genResult)
+                Toast.makeText(context, "WARP Профиль успешно сгенерирован (${genResult.selectedEndpoint})", Toast.LENGTH_LONG).show()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _warpState.value = WarpGenerationState.Idle
+                throw e
+            } catch (e: Exception) {
+                _warpState.value = WarpGenerationState.Error(e.message ?: "Ошибка генерации WARP")
+                Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun saveTgWsSettings(port: Int, targetServer: String, hostHeader: String) {
+        viewModelScope.launch {
+            appConfigRepository.setTgWsProxySettings(port, targetServer, hostHeader)
+        }
+    }
+
+    fun saveTgWsProxyFullSettings(
+        port: Int,
+        mtprotoPort: Int,
+        listenIp: String,
+        isAutoSelect: Boolean,
+        selectedRelay: String,
+        secret: String,
+        hostHeader: String = "discord.com"
+    ) {
+        viewModelScope.launch {
+            appConfigRepository.setTgWsProxyFullSettings(
+                port = port,
+                mtprotoPort = mtprotoPort,
+                listenIp = listenIp,
+                isAutoSelect = isAutoSelect,
+                selectedRelay = selectedRelay,
+                secret = secret,
+                hostHeader = hostHeader
+            )
+        }
+    }
+
+    fun saveNetworkSettings(connectTimeout: Int, readTimeout: Int, keepAlive: Int, autoReconnect: Boolean) {
+        viewModelScope.launch {
+            appConfigRepository.setNetworkTimeouts(connectTimeout, readTimeout, keepAlive, autoReconnect)
+        }
+    }
+
+    /**
+     * Экспортирует настройки приложения в формат JSON БЕЗ приватных ключей и секретов.
+     */
+    fun exportSettingsToClipboard(context: Context) {
+        viewModelScope.launch {
+            try {
+                val json = exportSettings()
+
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val clip = ClipData.newPlainText("Zapret Settings", json.toString(2))
+                clipboard.setPrimaryClip(clip)
+                Toast.makeText(context, "Настройки экспортированы в буфер обмена (без приватных ключей)", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Ошибка экспорта: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun importSettingsFromText(context: Context, jsonStr: String) {
+        viewModelScope.launch {
+            try {
+                applyImportedSettings(jsonStr)
+                Toast.makeText(context, "Настройки успешно импортированы", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Ошибка импорта JSON: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    internal suspend fun exportSettings(): JSONObject = JSONObject().apply {
+        put("version", "1.0")
+        put("themeMode", appConfigRepository.themeMode.first().name)
+        put("autoConnectOnBoot", appConfigRepository.autoConnectOnBoot.first())
+        put("backgroundServiceEnabled", appConfigRepository.backgroundServiceEnabled.first())
+        put("tgWsPort", appConfigRepository.tgWsPort.first())
+        put("tgWsMtprotoPort", appConfigRepository.tgWsMtprotoPort.first())
+        put("tgWsListenIp", appConfigRepository.tgWsListenIp.first())
+        put("tgWsAutoSelect", appConfigRepository.tgWsAutoSelect.first())
+        put("tgWsSelectedRelay", appConfigRepository.tgWsSelectedRelay.first())
+        put("tgWsTargetServer", appConfigRepository.tgWsTargetServer.first())
+        put("tgWsHostHeader", appConfigRepository.tgWsHostHeader.first())
+        put("connectTimeoutMs", appConfigRepository.connectTimeoutMs.first())
+        put("readTimeoutMs", appConfigRepository.readTimeoutMs.first())
+        put("keepAliveSeconds", appConfigRepository.keepAliveSeconds.first())
+        put("autoReconnectOnNetworkSwitch", appConfigRepository.autoReconnectOnNetworkSwitch.first())
+        put("splitTunnelMode", appConfigRepository.splitTunnelMode.first().name)
+        put("selectedPackages", JSONArray(appConfigRepository.selectedPackages.first().sorted()))
+        put("dnsOverride", JSONArray(appConfigRepository.dnsOverride.first()))
+    }
+
+    internal suspend fun applyImportedSettings(jsonStr: String) {
+        val json = JSONObject(jsonStr)
+        val importedSplitMode = if (json.has("splitTunnelMode")) {
+            SplitTunnelMode.valueOf(json.getString("splitTunnelMode"))
+        } else null
+        val importedPackages = json.optJSONArray("selectedPackages")?.let { packages ->
+            List(packages.length()) { packages.getString(it) }.filter { it.isNotBlank() }.toSet()
+        }
+        val importedDns = json.optJSONArray("dnsOverride")?.let { servers ->
+            require(servers.length() <= 2) { "Ожидалось до двух DNS-адресов" }
+            List(servers.length()) { servers.getString(it) }.also { addresses ->
+                require(addresses.all { com.freeroot.zapret.engine.dpi.DnsWire.ipv4Literal(it) != null }) {
+                    "Некорректный IPv4-адрес DNS"
+                }
+            }
+        }
+        if (json.has("themeMode")) {
+            appConfigRepository.setThemeMode(AppThemeMode.valueOf(json.getString("themeMode")))
+        }
+        if (json.has("autoConnectOnBoot")) {
+            appConfigRepository.setAutoConnectOnBoot(json.getBoolean("autoConnectOnBoot"))
+        }
+        if (json.has("backgroundServiceEnabled")) {
+            appConfigRepository.setBackgroundServiceEnabled(json.getBoolean("backgroundServiceEnabled"))
+        }
+        if (json.has("tgWsPort")) {
+            appConfigRepository.setTgWsProxyFullSettings(
+                port = json.getInt("tgWsPort"),
+                mtprotoPort = json.optInt("tgWsMtprotoPort", 1088),
+                listenIp = json.optString("tgWsListenIp", "127.0.0.1"),
+                isAutoSelect = json.optBoolean("tgWsAutoSelect", true),
+                selectedRelay = json.optString("tgWsSelectedRelay", "virkgj.co.uk"),
+                secret = json.optString("tgWsSecret", appConfigRepository.tgWsSecret.first()),
+                hostHeader = json.optString("tgWsHostHeader", "discord.com")
+            )
+        }
+        if (json.has("connectTimeoutMs")) {
+            appConfigRepository.setNetworkTimeouts(
+                json.getInt("connectTimeoutMs"),
+                json.optInt("readTimeoutMs", 10000),
+                json.optInt("keepAliveSeconds", 15),
+                json.optBoolean("autoReconnectOnNetworkSwitch", true)
+            )
+        }
+        importedPackages?.let { appConfigRepository.setSelectedPackages(it) }
+        importedSplitMode?.let { appConfigRepository.setSplitTunnelMode(it) }
+        importedDns?.let { servers ->
+            appConfigRepository.setDnsServers(servers.getOrElse(0) { "" }, servers.getOrElse(1) { "" })
+        }
+        if (json.has("tgWsPort") && json.has("tgWsTargetServer")) {
+            appConfigRepository.setTgWsProxySettings(
+                json.getInt("tgWsPort"),
+                json.getString("tgWsTargetServer"),
+                json.optString("tgWsHostHeader", "discord.com")
+            )
+        }
+    }
+}

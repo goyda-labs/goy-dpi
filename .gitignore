@@ -1,0 +1,10 @@
+/assets/
+/windows/src/payload.zip
+/windows/dist/*
+!/windows/dist/route-test/
+/windows/dist/route-test/*
+!/windows/dist/route-test/WarpSplitVm.zip
+*.keystore
+*.jks
+*.pfx
+*.p12
