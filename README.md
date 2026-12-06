@@ -13,7 +13,7 @@
 | **Android** | [Скачать APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.0.1-preview.1/GoyDPI-Android-preview.apk) | Android 10 и новее |
 | **Windows** | [Скачать EXE x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.0.1-preview.1/GoyDPI-Windows-x64.exe) | 64-битная Windows, .NET Framework 4.8 и права администратора для запуска сетевого движка |
 
-Ссылки ведут на файлы из [GoyDPI v1.0.1-preview.1](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.0.1-preview.1). Другие версии доступны в [Releases](https://github.com/goyda-labs/goy-dpi/releases). Для установки нужен APK или EXE из раздела **Assets**. Архив **Source code** пригодится для самостоятельной сборки.
+Ссылки ведут на файлы из [GoyDPI v1.0.1](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.0.1-preview.1). Другие версии доступны в [Releases](https://github.com/goyda-labs/goy-dpi/releases). Для установки нужен APK или EXE из раздела **Assets**. Архив **Source code** пригодится для самостоятельной сборки.
 
 > **Предварительная версия.** Android APK подписан тестовым ключом, Windows EXE без Authenticode-подписи. Работу выбранной стратегии нужно проверять в своей сети. Даже на одном устройстве результат через Wi‑Fi и мобильную сеть может различаться.
 
