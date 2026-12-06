@@ -13,6 +13,11 @@ import com.freeroot.zapret.data.repository.AppThemeMode
 import com.freeroot.zapret.data.parser.AmneziaWgConfigParser
 import com.freeroot.zapret.data.model.SplitTunnelMode
 import com.freeroot.zapret.data.model.AmneziaWgProfile
+import com.freeroot.zapret.data.update.AppUpdates
+import com.freeroot.zapret.data.update.AppUpdateState
+import com.freeroot.zapret.data.update.ReleaseApk
+import com.freeroot.zapret.data.update.UpdateException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.freeroot.zapret.engine.tg.TgRelayAutoSelector
@@ -36,6 +41,51 @@ class SettingsViewModel(
 ) : ViewModel() {
 
     private val warpGenerator = WarpGenerator()
+    private val appUpdates = AppUpdates()
+    private val _appUpdateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    internal val appUpdateState = _appUpdateState.asStateFlow()
+
+    internal fun checkAppUpdate(currentVersion: String) {
+        if (_appUpdateState.value is AppUpdateState.Checking ||
+            _appUpdateState.value is AppUpdateState.Downloading) return
+        _appUpdateState.value = AppUpdateState.Checking
+        viewModelScope.launch {
+            try {
+                val release = appUpdates.check(currentVersion)
+                _appUpdateState.value = if (release != null) AppUpdateState.Available(release)
+                else AppUpdateState.UpToDate
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _appUpdateState.value = AppUpdateState.Error(
+                    (e as? UpdateException)?.message ?: "Не удалось связаться с GitHub. Проверьте подключение."
+                )
+            }
+        }
+    }
+
+    internal fun downloadAppUpdate(context: Context, release: ReleaseApk) {
+        if (_appUpdateState.value is AppUpdateState.Checking ||
+            _appUpdateState.value is AppUpdateState.Downloading) return
+        val appContext = context.applicationContext
+        _appUpdateState.value = AppUpdateState.Downloading(0)
+        viewModelScope.launch {
+            try {
+                val file = appUpdates.download(appContext, release) {
+                    _appUpdateState.value = AppUpdateState.Downloading(it)
+                }
+                _appUpdateState.value = AppUpdateState.Ready(file)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _appUpdateState.value = AppUpdateState.Error(
+                    (e as? UpdateException)?.message ?: "Не удалось скачать APK. Проверьте сеть и свободное место.",
+                    release
+                )
+            }
+        }
+    }
+
 
     private val _warpState = MutableStateFlow<WarpGenerationState>(WarpGenerationState.Idle)
     val warpState: StateFlow<WarpGenerationState> = _warpState.asStateFlow()
