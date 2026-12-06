@@ -233,5 +233,6 @@ powershell.exe -NoProfile -File .\build.ps1 -ZapretSource 'C:\path\to\zapret-dis
 
 ## Сторонние компоненты
 
-- **Android.** [ByeDPI](https://github.com/hufrea/byedpi) и [ByeDPIAndroid](https://github.com/dovecoteescapee/ByeDPIAndroid). Тексты лицензий включённых Android-компонентов находятся в [каталоге лицензий](android/app/src/main/assets/licenses).
+- **Android.** [ByeDPI](https://github.com/hufrea/byedpi) и [ByeDPIAndroid](https://github.com/dovecoteescapee/ByeDPIAndroid).
+  Тексты лицензий включённых Android-компонентов находятся в [каталоге лицензий](android/app/src/main/assets/licenses).
 - **Windows.** [zapret2](https://github.com/bol-van/zapret2), [zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube), [WinDivert](https://github.com/basil00/WinDivert) и [Cygwin](https://cygwin.com/licensing.html).
