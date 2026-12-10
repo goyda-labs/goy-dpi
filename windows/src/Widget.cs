@@ -34,11 +34,11 @@ namespace GoyDPI
         {
             if (ServicePointManager.SecurityProtocol != 0)
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            if (Array.IndexOf(args, "--warp-start") >= 0 || Array.IndexOf(args, "--warp-stop") >= 0 || Array.IndexOf(args, "--warp-probe") >= 0 || Array.IndexOf(args, "--warp-stop-amnezia-driver") >= 0 || Array.IndexOf(args, "--warp-restore-amnezia") >= 0)
+            if (Array.IndexOf(args, "--warp-watch") >= 0 || Array.IndexOf(args, "--warp-start") >= 0 || Array.IndexOf(args, "--warp-stop") >= 0 || Array.IndexOf(args, "--warp-probe") >= 0 || Array.IndexOf(args, "--warp-stop-amnezia-driver") >= 0 || Array.IndexOf(args, "--warp-restore-amnezia") >= 0)
                 return WarpTunnel.RunHelper(args);
             if (Array.IndexOf(args, "--install-runtime") >= 0 || Array.IndexOf(args, "--update-runtime") >= 0
                 || Array.IndexOf(args, "--run-strategy") >= 0 || Array.IndexOf(args, "--auto-pick") >= 0
-                || Array.IndexOf(args, "--save-lists") >= 0)
+                || Array.IndexOf(args, "--save-lists") >= 0 || Array.IndexOf(args, "--auto-config-dpi") >= 0)
                 return Bundle.RunHelper(args);
 
             string shot = Arg(args, "--shot");
@@ -133,7 +133,7 @@ namespace GoyDPI
         private bool updatingRuntime;
         private bool NetworkChangeInProgress
         {
-            get { return installing || picking || launching || listsSaving || warpBusy || updatingRuntime; }
+            get { return installing || picking || launching || listsSaving || warpBusy || updatingRuntime || autoConfiguring; }
         }
 
         private bool CanChangeNetwork()
@@ -302,6 +302,8 @@ namespace GoyDPI
                 else if (captureModal == "template") ChooseTemplateEndpoint("engage.cloudflareclient.com:2408");
                 else if (captureModal == "amnezia") ChooseAmneziaInstallSource();
                 else if (captureModal == "strategy-picker") ToggleAutoPick();
+                else if (captureModal == "warp-picker") { var capture = AutoPickWarp(); }
+                else if (captureModal == "auto-config") { var capture = ConfigureAutomatically(); }
                 else if (captureModal == "exit") ConfirmExit();
                 else if (captureModal == "tachyon")
                     ChooseTachyonSets(LoadTachyonCatalog(2000).Where(CanUseTachyonWithZapret).ToArray(),
@@ -369,13 +371,13 @@ namespace GoyDPI
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
                 grid.ColumnDefinitions.Add(new ColumnDefinition());
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(94) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 var dot = new Shape.Ellipse { Width = 8, Height = 8, Fill = Grey, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
                 var names = new StackPanel();
                 names.Children.Add(new TextBlock { Text = t.Name, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis });
                 names.Children.Add(new TextBlock { Text = t.Host, FontSize = 10.5, Foreground = Muted, TextTrimming = TextTrimming.CharacterEllipsis });
                 var spark = new Canvas { Width = 58, Height = 24, VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true };
-                var value = new TextBlock { Text = "—", FontSize = 11.5, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+                var value = new TextBlock { Text = "—", FontSize = 11.5, TextAlignment = TextAlignment.Right, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
                 Grid.SetColumn(names, 1); Grid.SetColumn(spark, 2); Grid.SetColumn(value, 3);
                 grid.Children.Add(dot); grid.Children.Add(names); grid.Children.Add(spark); grid.Children.Add(value);
                 card.Child = grid;
@@ -393,8 +395,12 @@ namespace GoyDPI
         private void AddInfo(Panel parent, string label)
         {
             var g = new Grid { Margin = new Thickness(0, 2, 0, 2) };
-            g.Children.Add(new TextBlock { Text = label, Foreground = Muted, FontSize = 12 });
-            var v = new TextBlock { Text = "—", FontSize = 12, HorizontalAlignment = HorizontalAlignment.Right, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 225 };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.Children.Add(new TextBlock { Text = label, Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            var v = new TextBlock { Text = "—", FontSize = 12, Margin = new Thickness(8, 0, 0, 0),
+                TextAlignment = TextAlignment.Right, TextWrapping = TextWrapping.Wrap };
+            Grid.SetColumn(v, 1);
             g.Children.Add(v);
             parent.Children.Add(g);
             info[label] = v;
@@ -422,6 +428,18 @@ namespace GoyDPI
             G<Button>("BtnQuickTest").Click += async (s, e) => await RunProbes();
             G<Button>("BtnRunProbes").Click += async (s, e) => await RunProbes();
             G<Button>("BtnRunSuite").Click += (s, e) => ToggleAutoPick();
+            G<Button>("BtnZapretPickReport").Click += (s, e) => CopyZapretReport();
+            G<Button>("BtnWarpPickReport").Click += (s, e) => CopyReport(ReadWarpPickReport());
+            G<Button>("BtnAutoConfigureReport").Click += (s, e) => CopyReport(autoConfigurationReport);
+            G<Button>("BtnAutoConfigure").Click += async (s, e) => await ConfigureAutomatically();
+            G<TextBox>("PingTargetInput").Text = settings.Get("pingTarget", DefaultPingTarget);
+            G<Button>("BtnPingTarget").Click += async (s, e) => await ApplyPingTarget();
+            G<TextBox>("PingTargetInput").KeyDown += async (s, e) =>
+            {
+                if (e.Key == System.Windows.Input.Key.Enter && G<Button>("BtnPingTarget").IsEnabled)
+                    await ApplyPingTarget();
+            };
+            UpdatePingTargetLabel();
             G<Button>("BtnCheckUpdate").Click += async (s, e) => await CheckUpdate();
             G<Button>("BtnGitHubDiagnostics").Click += async (s, e) => await CheckGitHubEndpoints();
             G<Button>("BtnInstallUpdate").Click += async (s, e) => await InstallUpdate();
@@ -502,6 +520,7 @@ namespace GoyDPI
 
         private void Exit()
         {
+            if (autoConfiguring) { Toast("Сначала завершите или отмените настройку"); return; }
             exiting = true;
             serviceDns.Stop();
             StopTgBridge();
@@ -529,17 +548,86 @@ namespace GoyDPI
             }
             UpdateTraffic();
             if (tick % 2 == 0) RefreshProcessAsync();
-            if (tick % 2 == 1) RefreshPingAsync();
+            if (tick % 2 == 1) { var ping = RefreshPingAsync(); }
             if (tick % 5 == 0) UpdateNetInfo();
             if (tick % 30 == 0 && G<CheckBox>("ChkAutoProbe").IsChecked == true) { var ignored = RunProbes(); }
             if (tick % 60 == 0 && G<UIElement>("PageStrategies").Visibility == Visibility.Visible) ReloadStrategies();
         }
 
+        private const string DefaultPingTarget = "1.1.1.1";
+        private string NetworkRouteTarget
+        {
+            get
+            {
+                IPAddress address;
+                return IPAddress.TryParse(settings.Get("pingTargetAddress"), out address) &&
+                    address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+                    ? address.ToString() : DefaultPingTarget;
+            }
+        }
+
+        private void UpdatePingTargetLabel()
+        {
+            string target = settings.Get("pingTarget", DefaultPingTarget);
+            G<TextBlock>("PingHeading").Text = "Пинг до " + target;
+            G<TextBlock>("PingHeading").ToolTip = NetworkRouteTarget;
+        }
+
+        private async Task ApplyPingTarget()
+        {
+            var button = G<Button>("BtnPingTarget");
+            var status = G<TextBlock>("PingTargetStatus");
+            string target = G<TextBox>("PingTargetInput").Text.Trim();
+            button.IsEnabled = false;
+            try
+            {
+                IPAddress address;
+                if (!IPAddress.TryParse(target, out address))
+                {
+                    if (Uri.CheckHostName(target) != UriHostNameType.Dns) throw new FormatException();
+                    var lookup = Dns.GetHostAddressesAsync(target);
+                    if (await Task.WhenAny(lookup, Task.Delay(ProbeTimeoutMs)) != lookup) throw new TimeoutException();
+                    address = (await lookup).FirstOrDefault(ip => ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
+                }
+                if (address == null || address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork ||
+                    address.Equals(IPAddress.Any) || address.Equals(IPAddress.Broadcast) || address.GetAddressBytes()[0] >= 224)
+                    throw new FormatException();
+                settings.Set("pingTarget", target);
+                settings.Set("pingTargetAddress", address.ToString());
+                pingWindow.Clear();
+                pingSeries.Clear();
+                pingTotal = 0;
+                pingScale = 20;
+                foreach (var marker in markers) marker.PingIndex = int.MinValue;
+                UpdatePingTargetLabel();
+                status.Text = target == address.ToString() ? "" : "IPv4 · " + address;
+                RefreshRoute();
+                UpdatePingMetrics(-1);
+                await RefreshPingAsync();
+            }
+            catch { status.Text = "Укажите IPv4-адрес или имя хоста с IPv4-записью."; }
+            finally { button.IsEnabled = true; }
+        }
+
+        private void CopyReport(string report)
+        {
+            if (string.IsNullOrWhiteSpace(report)) { Toast("Сначала запустите автоподбор"); return; }
+            try { Clipboard.SetText(report); Toast("Отчёт скопирован"); }
+            catch (ExternalException) { Toast("Буфер обмена занят"); }
+        }
+
+        private void CopyZapretReport()
+        {
+            try { CopyReport(IO.File.ReadAllText(Bundle.PickFile(Bundle.DefaultBase, "autopick-detail", UseZapret2))); }
+            catch (IO.IOException) { Toast("Сначала запустите автоподбор для этого движка"); }
+            catch (UnauthorizedAccessException) { Toast("Отчёт недоступен"); }
+        }
+
         private void RefreshRoute()
         {
-            NetworkInterface n = Net.BestInterface("162.159.135.232");
+            NetworkInterface n = Net.BestInterface(NetworkRouteTarget);
             nic = n;
-            routeVpn = Net.IsVpn(n);
+            routeVpn = Net.IsVpn(Net.BestInterface(DefaultPingTarget)) || Net.IsVpn(Net.BestInterface("162.159.135.232"));
             ApplyStatus();
             UpdateNetInfo();
             DetectConnectionChange();
@@ -635,14 +723,16 @@ namespace GoyDPI
             finally { procBusy = false; }
         }
 
-        private async void RefreshPingAsync()
+        private async Task RefreshPingAsync()
         {
             if (pingBusy) return;
             pingBusy = true;
             try
             {
                 int timeout = ProbeTimeoutMs;
-                long ms = await Task.Run(() => Net.PingOnce("1.1.1.1", timeout));
+                string target = NetworkRouteTarget;
+                long ms = await Task.Run(() => Net.PingOnce(target, timeout));
+                if (NetworkRouteTarget != target) return;
                 pingWindow.Add(ms);
                 if (pingWindow.Count > 30) pingWindow.RemoveAt(0);
                 pingSeries.Add(ms >= 0 ? ms : double.NaN);
@@ -661,7 +751,7 @@ namespace GoyDPI
             for (int i = 1; i < good.Count; i++) jitter += Math.Abs(good[i] - good[i - 1]);
             G<TextBlock>("MJitter").Text = good.Count > 1 ? (jitter / (good.Count - 1)).ToString("0.#") + " мс" : "—";
             G<TextBlock>("MLoss").Text = pingWindow.Count > 0 ? ((pingWindow.Count - good.Count) * 100 / pingWindow.Count) + " %" : "—";
-            if (good.Count > 0) G<TextBlock>("PingRange").Text = "мин " + good.Min() + " · макс " + good.Max() + " мс";
+            G<TextBlock>("PingRange").Text = good.Count == 0 ? "—" : "мин " + good.Min() + " · макс " + good.Max() + " мс";
             double pingPeak = pingSeries.Where(v => !double.IsNaN(v)).DefaultIfEmpty(0).Max();
             pingScale = Math.Max(Math.Max(20, pingPeak * 1.2), pingScale * 0.97);
             DrawChart(G<Canvas>("PingGraph"), new[] { Tuple.Create<IList<double>, Brush, Brush>(pingSeries, Blue, BlueFill) }, pingScale, true,
@@ -685,7 +775,8 @@ namespace GoyDPI
                 {
                     IPInterfaceStatistics stats = n.GetIPStatistics();
                     if (n.Id != lastNicId) { lastNicId = n.Id; lastRx = -1; }
-                    if (lastRx >= 0) AddTraffic(Math.Max(0, stats.BytesReceived - lastRx), Math.Max(0, stats.BytesSent - lastTx));
+                    if (lastRx >= 0 && stats.BytesReceived >= lastRx && stats.BytesSent >= lastTx)
+                        AddTraffic(stats.BytesReceived - lastRx, stats.BytesSent - lastTx);
                     else if (rxSeries.Count > 0) AddTraffic(double.NaN, double.NaN);
                     lastRx = stats.BytesReceived;
                     lastTx = stats.BytesSent;
@@ -721,8 +812,9 @@ namespace GoyDPI
         private void UpdateNetInfo()
         {
             NetworkInterface n = nic;
-            info["Маршрут"].Text = n == null ? "нет сети" : routeVpn ? "через VPN" : "напрямую";
-            info["Маршрут"].Foreground = n == null ? Red : routeVpn ? Amber : Green;
+            info["Маршрут"].Text = n == null ? "нет маршрута" : Net.IsVpn(n) ? "через VPN" : "напрямую";
+            info["Маршрут"].ToolTip = "Маршрут Windows до " + NetworkRouteTarget;
+            info["Маршрут"].Foreground = n == null ? Red : Net.IsVpn(n) ? Amber : Green;
             info["Состояние"].Text = proc.Running ? (proc.IsService ? "служба работает" : "работает") : "остановлен";
             info["Состояние"].Foreground = proc.Running ? Green : Muted;
             info["Стратегия"].Text = proc.Running ? (proc.Strategy.Length > 0 ? proc.Strategy : "не определена") : "—";
@@ -730,7 +822,12 @@ namespace GoyDPI
             info["Время работы"].Text = proc.Running ? Uptime() : "—";
             info["Процессор"].Text = proc.Running ? cpuPercent.ToString("0.0") + " %" : "—";
             info["Память"].Text = proc.Running ? Net.Size(proc.Memory) : "—";
-            if (n == null) return;
+            if (n == null)
+            {
+                foreach (string key in new[] { "Адаптер", "Скорость линка", "Шлюз", "DNS", "Принято всего", "Отправлено всего", "Ошибки и отбросы" })
+                    info[key].Text = "—";
+                return;
+            }
             try
             {
                 IPInterfaceProperties ip = n.GetIPProperties();
@@ -884,9 +981,9 @@ namespace GoyDPI
         private StrategyInfo PlannedStrategy()
         {
             string saved = settings.Get(StrategySetting);
-            return strategies.FirstOrDefault(s => s.Name.Equals(saved, StringComparison.OrdinalIgnoreCase))
+            return strategies.FirstOrDefault(s => s.MatchesName(saved))
                 ?? strategies.FirstOrDefault(s => s.IsBest)
-                ?? strategies.FirstOrDefault(s => s.Name.Equals(UseZapret2 ? Bundle.Zapret2Default : Bundle.DefaultStrategy, StringComparison.OrdinalIgnoreCase))
+                ?? strategies.FirstOrDefault(s => s.MatchesName(UseZapret2 ? Bundle.Zapret2Default : Bundle.DefaultStrategy))
                 ?? strategies.FirstOrDefault();
         }
 
@@ -925,6 +1022,366 @@ namespace GoyDPI
         }
 
         // ---------- Actions ----------
+        private bool autoConfiguring;
+        private CancellationTokenSource autoConfigureCancellation;
+        private string autoConfigurationReport;
+        private string autoConfigureCancelFile;
+
+        private async Task<int> RunSetupHelper(string args)
+        {
+            return await Task.Run(() => Zapret.RunElevatedWait(Assembly.GetExecutingAssembly().Location, args));
+        }
+
+        private async Task ConfigureAutomatically()
+        {
+            var button = G<Button>("BtnAutoConfigure");
+            var status = G<TextBlock>("AutoConfigureStatus");
+            var copy = G<Button>("BtnAutoConfigureReport");
+            if (autoConfiguring)
+            {
+                autoConfigureCancellation.Cancel();
+                try { IO.File.WriteAllText(autoConfigureCancelFile, "cancel"); } catch (IO.IOException) { }
+                button.IsEnabled = false;
+                status.Text = "Останавливаю после текущей проверки…";
+                return;
+            }
+            if (!CanChangeNetwork()) return;
+            if (shotPath == null && listsDirty) { Toast("Сохраните или отмените изменения списков перед автонастройкой"); return; }
+            RefreshRoute();
+            bool warpWasRunning = WarpTunnel.Status().HasValue;
+            if (shotPath == null && ((routeVpn && !warpWasRunning) || Zapret.ReadProcess().IsService))
+            {
+                Toast("Перед настройкой отключите сторонний VPN и внешнюю службу zapret");
+                return;
+            }
+            var dialog = WidgetModal("Автоматически настроить GoyDPI", 480);
+            var panel = ModalBody(dialog, warpWasRunning ? "WARP временно отключится." : "Windows запросит права администратора.");
+            var external = WarpSwitch("Внешний генератор WARP", false);
+            external.ToolTip = "Сервис знает ключ профиля.";
+            panel.Children.Add(external);
+            var start = new Button { Content = "Начать", IsDefault = true, Margin = new Thickness(0, 8, 0, 0),
+                Style = (Style)win.FindResource("PrimaryBtn") };
+            start.Click += (sender, args) => dialog.DialogResult = true;
+            panel.Children.Add(start);
+            if (!ShowWidgetModal(dialog, panel) || shotPath != null) return;
+            if (external.IsChecked == true && !ConfirmWarp("Внешний генератор WARP", "Продолжить",
+                "Сервис знает ключ профиля.")) return;
+
+            var report = new List<string> { "Настройка GoyDPI · " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm zzz") };
+            string pending = IO.Path.Combine(IO.Path.GetTempPath(), "goydpi-setup-" + Guid.NewGuid().ToString("N"));
+            autoConfigureCancelFile = pending + ".cancel";
+            var cancellation = new CancellationTokenSource();
+            autoConfigureCancellation = cancellation;
+            autoConfiguring = true;
+            status.Visibility = Visibility.Visible;
+            copy.Visibility = Visibility.Collapsed;
+            button.Content = "Отменить настройку";
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            string stage = "Готовлю списки и проверяю zapret1 и zapret2…";
+            timer.Tick += (sender, args) =>
+            {
+                if (cancellation.IsCancellationRequested || !stage.StartsWith("Готовлю", StringComparison.Ordinal)) return;
+                try
+                {
+                    var fields = IO.File.ReadAllText(Bundle.PickProgressPath).Trim().Split('|');
+                    if (fields.Length != 4 || fields[0] != IO.Path.GetFileName(autoConfigureCancelFile)) return;
+                    status.Text = fields[1] == "baseline" ? "Сравниваю с подключением без движка…" :
+                        fields[3].Length == 0 ? stage : "Проверяю " + fields[3];
+                }
+                catch (IO.IOException) { }
+                catch (UnauthorizedAccessException) { }
+            };
+            timer.Start();
+            bool suspendedWarp = false;
+            bool configured = false;
+            string previousProfile = warpProfilePath;
+            string previousEndpoint = settings.Get("warpEndpoint");
+            string previousDns = settings.Get("warpCustomDns");
+            bool previousGeoHide = settings.GetBool("warpGeoHide");
+            try
+            {
+                if (warpWasRunning)
+                {
+                    status.Text = "Временно отключаю WARP…";
+                    suspendedWarp = await RunSetupHelper("--warp-stop") == 0;
+                    if (!suspendedWarp) throw new InvalidOperationException("Не удалось временно отключить WARP");
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    RefreshRoute();
+                    if (routeVpn) throw new InvalidOperationException("Сторонний VPN всё ещё активен");
+                }
+                status.Text = stage;
+                IO.Directory.CreateDirectory(pending);
+                ListTools.WritePending(pending, ListTools.WidgetServices, new string[0], ListTools.ServiceDomains());
+                var recommended = await StageRecommendedLists(pending, report, cancellation.Token);
+                cancellation.Token.ThrowIfCancellationRequested();
+                int code = await RunSetupHelper("--auto-config-dpi --pending \"" + pending + "\" --cancel-file \"" +
+                    autoConfigureCancelFile + "\" --probe-timeout " + ProbeTimeoutMs / 1000);
+                if (code == -1) throw new OperationCanceledException();
+                string[] summary = IO.File.Exists(Bundle.AutoConfigDpiReport)
+                    ? IO.File.ReadAllLines(Bundle.AutoConfigDpiReport) : new string[0];
+                if (summary.Skip(1).Contains("Списки применены"))
+                {
+                    report.Add("Списки: включены сервисы виджета, пользовательские списки сохранены");
+                    if (recommended.Length > 0)
+                    {
+                        settings.Set("tachyonLists", string.Join(",", ActiveTachyonIds().Union(recommended.Select(item => item.id))));
+                        RememberTachyonTitles(recommended);
+                        report.Add("Tachyon: " + string.Join(", ", recommended.Select(item => item.title)));
+                    }
+                }
+                SetRoot(Bundle.Find(), true);
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (code == 0)
+                {
+
+                    if (summary.Length > 0 && summary[0].Length > 0)
+                    {
+                        string winner = summary[0];
+                        bool version2 = winner.StartsWith("zapret2 (", StringComparison.Ordinal);
+                        settings.Set("dpiEngine", version2 ? "zapret2" : "zapret1");
+                        settings.Set(version2 ? "strategyZapret2" : "strategy", winner);
+                        G<ComboBox>("DpiEngine").SelectedIndex = version2 ? 1 : 0;
+                        report.Add("Выбрана стратегия: " + winner);
+                        SetRoot(root, false);
+                    }
+                    foreach (var line in summary.Skip(1))
+                    {
+                        var fields = line.Split('|');
+                        if (fields.Length != 4 || (fields[0] != "zapret1" && fields[0] != "zapret2"))
+                        {
+                            if (line != "Списки применены") report.Add(line);
+                            continue;
+                        }
+                        settings.Set(fields[0] == "zapret2" ? "strategyZapret2" : "strategy", fields[1]);
+                        report.Add(fields[0] + " · " + fields[1] + " · " + fields[2] + " баллов · " + fields[3] + " мс");
+                    }
+                }
+                else report.Add("Zapret: " + Bundle.ReadLastError());
+                foreach (bool version2 in new[] { false, true })
+                {
+                    string path = Bundle.PickFile(Bundle.DefaultBase, "autopick-detail", version2);
+                    if (IO.File.Exists(path)) report.Add(IO.File.ReadAllText(path));
+                }
+
+                stage = "Подбираю WARP…";
+                status.Text = stage;
+                if (!WarpTunnel.HasKeyTool)
+                {
+                    try
+                    {
+                        var package = WarpTunnel.BundledPackage(null);
+                        int install = await Task.Run(() => WarpTunnel.InstallPackage(package));
+                        report.Add("AmneziaWG: код установки " + install);
+                    }
+                    catch (Exception ex) { report.Add("AmneziaWG: " + ex.GetType().Name); }
+                    cancellation.Token.ThrowIfCancellationRequested();
+                }
+                string profile = null;
+                if (WarpTunnel.HasKeyTool)
+                {
+                    profile = await AutoPickWarp(true, external.IsChecked == true, cancellation.Token,
+                        message => { if (!cancellation.IsCancellationRequested) status.Text = message; });
+                    if (!string.IsNullOrEmpty(warpPickReport)) report.Add(warpPickReport);
+                }
+                else report.Add("WARP: AmneziaWG недоступен");
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (profile != null)
+                {
+                    status.Text = "Проверяю DNS через WARP…";
+                    await ConfigureWarpDns(profile, report, cancellation.Token);
+                }
+
+                cancellation.Token.ThrowIfCancellationRequested();
+                status.Text = "Подбираю прокси Telegram Desktop…";
+                await ConfigureTelegramRelay(report, cancellation.Token);
+                cancellation.Token.ThrowIfCancellationRequested();
+                configured = true;
+                status.Text = code != 0 || profile == null ? "Настройка завершена частично. Подробности в отчёте."
+                    : "Настройка завершена. Результаты по этапам в отчёте.";
+            }
+            catch (OperationCanceledException) { status.Text = "Настройка отменена"; report.Add(status.Text); }
+            catch (Exception ex) { status.Text = "Настройка остановлена: " + ex.Message; report.Add(status.Text); }
+            timer.Stop();
+            try
+            {
+                if (suspendedWarp && !WarpTunnel.Status().HasValue)
+                {
+                    string finalStatus = status.Text;
+                    status.Text = "Восстанавливаю WARP…";
+                    if (configured)
+                        await ToggleWarp(true);
+                    if (!WarpTunnel.Status().HasValue)
+                    {
+                        warpProfilePath = previousProfile;
+                        settings.Set("warpProfilePath", previousProfile ?? "");
+                        settings.Set("warpEndpoint", previousEndpoint);
+                        settings.Set("warpCustomDns", previousDns);
+                        settings.SetBool("warpGeoHide", previousGeoHide);
+                        G<CheckBox>("ChkWarpGeoHide").IsChecked = previousGeoHide;
+                        G<TextBlock>("WarpProfile").Text = previousProfile == null
+                            ? "Профиль AmneziaWG не выбран" : IO.Path.GetFileName(previousProfile);
+                        if (previousProfile != null) await ToggleWarp(true);
+                    }
+                    report.Add(WarpTunnel.Status().HasValue ? "WARP подключён снова" : "WARP: не удалось восстановить подключение");
+                    status.Text = finalStatus;
+                }
+            }
+            catch (Exception ex) { report.Add("Восстановление WARP: " + ex.GetType().Name); }
+            finally
+            {
+                autoConfigurationReport = string.Join(Environment.NewLine, report);
+                copy.Visibility = Visibility.Visible;
+                try
+                {
+                    IO.File.Delete(autoConfigureCancelFile);
+                    foreach (string file in IO.Directory.GetFiles(pending)) IO.File.Delete(file);
+                    IO.Directory.Delete(pending);
+                }
+                catch (IO.IOException) { }
+                catch (UnauthorizedAccessException) { }
+                autoConfigureCancelFile = null;
+                autoConfigureCancellation = null;
+                cancellation.Dispose();
+                autoConfiguring = false;
+                button.IsEnabled = true;
+                button.Content = "Автоматически настроить GoyDPI";
+                RefreshWarp();
+                RefreshSoon();
+            }
+        }
+
+        private async Task<TachyonEntry[]> StageRecommendedLists(string pending, List<string> report, CancellationToken token)
+        {
+            var active = ActiveTachyonIds();
+            var defaults = new[] { "youtube", "discord" };
+            if (defaults.All(id => active.Contains(id, StringComparer.Ordinal))) return new TachyonEntry[0];
+            string staged = IO.Path.Combine(pending, "tachyon");
+            try
+            {
+                IO.Directory.CreateDirectory(staged);
+                int timeout = ProbeTimeoutMs;
+                var selected = await Task.Run(() =>
+                {
+                    var requested = active.Union(defaults, StringComparer.Ordinal).ToArray();
+                    var catalog = LoadTachyonCatalog(timeout);
+                    var entries = catalog.Where(item => requested.Contains(item.id) && CanUseTachyonWithZapret(item)).ToArray();
+                    if (entries.Length != requested.Length)
+                        throw new IO.InvalidDataException("Каталог не содержит часть наборов");
+                    StageTachyon(entries.Where(item => item.recommended_action != "block").ToArray(), staged, timeout, false);
+                    return entries;
+                });
+                token.ThrowIfCancellationRequested();
+                foreach (string file in IO.Directory.GetFiles(staged))
+                    IO.File.Move(file, IO.Path.Combine(pending, IO.Path.GetFileName(file)));
+                return selected;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { report.Add("Tachyon: списки сохранены без обновления · " + ex.GetType().Name); }
+            finally
+            {
+                try
+                {
+                    foreach (string file in IO.Directory.GetFiles(staged)) IO.File.Delete(file);
+                    IO.Directory.Delete(staged);
+                }
+                catch (IO.IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return new TachyonEntry[0];
+        }
+
+        private async Task ConfigureWarpDns(string profile, List<string> report, CancellationToken token)
+        {
+            if (WarpAppsOnly) { report.Add("DNS WARP: режим приложений использует системный DNS"); return; }
+            if (WarpTunnel.Status().HasValue) { report.Add("DNS WARP: уже работает туннель"); return; }
+            bool started = false;
+            string[] verifiedAddresses = null;
+            try
+            {
+                string args = "--warp-start \"" + profile + "\" --warp-routes " + WarpTunnel.FullIPv4 + " --probe-timeout " + ProbeTimeoutMs / 1000;
+                string endpoint = settings.Get("warpEndpoint");
+                if (!string.IsNullOrEmpty(endpoint)) args += " --warp-endpoint " + endpoint;
+                int code = await RunSetupHelper(args);
+                started = code == 0 || code == 31;
+                if (started)
+                {
+                    var results = await DnsBenchmark.Run(ProbeTimeoutMs, true, token, new Progress<DnsBenchmark.Result>(), warpAuto: true);
+                    var verified = DnsBenchmark.Recommend(results, requireWarp: true);
+                    verifiedAddresses = verified.Select(row => row.Address).ToArray();
+                    if (verified.Length > 0)
+                        report.Add("DNS WARP: " + string.Join(", ", verified.Select(row => row.Address + " · " + row.Median + " мс")));
+                    else if (results.Any(row => row.ControlAnswers > 0 && row.Web.Any(probe => probe != null && probe.HttpChallenge)))
+                        report.Add("DNS WARP: DNS отвечает · нужна проверка в браузере · сохранён прежний DNS");
+                    else report.Add("DNS WARP: HTTPS обоих сервисов не подтверждён · сохранён прежний DNS");
+                }
+                else report.Add("DNS WARP: не поднялся тестовый туннель · код " + code);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { report.Add("DNS WARP: " + ex.GetType().Name); }
+
+            if (started)
+            {
+                try
+                {
+                    if (await RunSetupHelper("--warp-stop") != 0)
+                    {
+                        report.Add("DNS WARP: временный туннель нужно остановить вручную");
+                        verifiedAddresses = null;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    report.Add("DNS WARP: не удалось остановить временный туннель · " + ex.GetType().Name);
+                    verifiedAddresses = null;
+                }
+            }
+            token.ThrowIfCancellationRequested();
+            if (verifiedAddresses != null && verifiedAddresses.Length > 0)
+            {
+                G<CheckBox>("ChkWarpGeoHide").IsChecked = false;
+                settings.Set("warpCustomDns", string.Join(",", verifiedAddresses));
+            }
+        }
+
+        private async Task ConfigureTelegramRelay(List<string> report, CancellationToken token)
+        {
+            try
+            {
+                var domains = TgBridge.RelayChoices();
+                var timings = await TelegramRelayProcess.Measure(ProbeTimeoutMs);
+                token.ThrowIfCancellationRequested();
+                var selected = domains.Zip(timings, (domain, elapsed) => Tuple.Create(domain, elapsed))
+                    .Where(item => item.Item2 >= 0).OrderBy(item => item.Item2).FirstOrDefault();
+                if (selected == null)
+                {
+                    report.Add("Telegram Desktop: ни одно реле не ответило · оставляю автовыбор");
+                    if (tgBridge == null && settings.Get("tgRelay").Length == 0) await ToggleTgBridge();
+                    return;
+                }
+                bool wasRunning = tgBridge != null;
+                string previous = settings.Get("tgRelay");
+                if (wasRunning && previous == selected.Item1)
+                {
+                    report.Add("Telegram Desktop: активное реле " + selected.Item1 + " · " + selected.Item2 + " мс");
+                    return;
+                }
+                settings.Set("tgRelay", selected.Item1);
+                if (wasRunning) StopTgBridge();
+                await ToggleTgBridge();
+                if (tgBridge == null)
+                {
+                    settings.Set("tgRelay", previous);
+                    report.Add("Telegram Desktop: выбранное реле не запустилось");
+                    if (wasRunning) await ToggleTgBridge();
+                    return;
+                }
+                report.Add("Telegram Desktop: " + selected.Item1 + " · WebSocket " + selected.Item2 + " мс · " +
+                    G<TextBlock>("TgBridgeStatus").Text);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { report.Add("Telegram Desktop: " + ex.GetType().Name); }
+        }
+
         private void TogglePower()
         {
             if (!CanChangeNetwork()) return;
@@ -1177,7 +1634,7 @@ namespace GoyDPI
             if (!picking)
             {
                 G<TextBlock>("StrategyHint").Text = root == null && !UseZapret2 ? "Появятся после включения"
-                    : picked == 0 ? (UseZapret2 ? "Сравнение TCP и TCP + UDP без VPN" : "Около 3 минут, без VPN")
+                    : picked == 0 ? "Будет проверено стратегий: " + candidates.Count + " · без VPN"
                     : picked < candidates.Count ? "Проверено " + picked + " из " + candidates.Count
                     : "Все проверены";
                 G<TextBlock>("StrategyHint").ToolTip = null;
@@ -1201,7 +1658,7 @@ namespace GoyDPI
             foreach (StrategyInfo s in strategies)
             {
                 StrategyInfo item = s;
-                bool isActive = s.Name.Equals(active, StringComparison.OrdinalIgnoreCase);
+                bool isActive = s.MatchesName(active);
                 var card = new Border
                 {
                     Background = CardBg,
@@ -1494,7 +1951,8 @@ namespace GoyDPI
             {
                 string local = zapret2 ? Bundle.Zapret2Version(Bundle.DefaultBase)
                     : root != null ? Zapret.ReadVersionText(root) : Bundle.BundledVersion();
-                UpdateInfo found = await Updater.Check(local, zapret2);
+                UpdateInfo found = zapret2 ? await Updater.CheckZapret2(local, Bundle.FlowsealVersion(Bundle.DefaultBase))
+                    : await Updater.Check(local);
                 if (generation != updateCheckGeneration) return;
                 update = found;
                 Button install = G<Button>("BtnInstallUpdate");
@@ -1504,12 +1962,13 @@ namespace GoyDPI
                 G<UIElement>("UpdateNote").Visibility = canInstall ? Visibility.Visible : Visibility.Collapsed;
                 if (canInstall)
                 {
-                    status.Text = "Доступна " + update.Tag + ", у вас " + local;
-                    install.Content = "Установить " + update.Tag + " (" + Net.Size(update.Size) + ")";
+                    status.Text = zapret2 ? "Доступно · " + update.Tag + " · Flowseal " + update.Flowseal.Tag
+                        : "Доступна " + update.Tag + ", у вас " + local;
+                    install.Content = "Установить " + update.Tag + " (" + Net.Size(update.Size + (update.Flowseal == null ? 0 : update.Flowseal.Size)) + ")";
                 }
                 else if (update.IsNewer)
                     status.Text = root == null && !zapret2 ? "Сначала запустите zapret1" : "Нет архива релиза с SHA-256";
-                else status.Text = "Последняя версия " + local;
+                else status.Text = "Последний выпуск " + (zapret2 ? "zapret2" : "zapret1") + " · " + update.Tag;
             }
             catch (Exception ex)
             {
@@ -1546,7 +2005,7 @@ namespace GoyDPI
             {
                 string activeName = proc.Running ? proc.Strategy : "";
                 string helperArgs = "--update-runtime --tag \"" + update.Tag + "\"";
-                if (zapret2) helperArgs += " --zapret2";
+                if (zapret2) helperArgs += " --zapret2 --flowseal-tag \"" + update.Flowseal.Tag + "\"";
                 else
                 {
                     helperArgs += " --url \"" + update.ZipUrl + "\" --sha \"" + update.Sha256 + "\" --from \"" + root.TrimEnd('\\') + "\"";
@@ -1561,7 +2020,7 @@ namespace GoyDPI
                 install.Visibility = Visibility.Collapsed;
                 G<UIElement>("UpdateNote").Visibility = Visibility.Collapsed;
                 status.Text = "Установлена версия " + update.Tag;
-                if (!zapret2 && proc.ImageName != "winws2.exe" && activeName.Length > 0 && !strategies.Any(s => s.Name.Equals(activeName, StringComparison.OrdinalIgnoreCase)))
+                if (!zapret2 && proc.ImageName != "winws2.exe" && activeName.Length > 0 && !strategies.Any(s => s.MatchesName(activeName)))
                     Toast("Обновлено. Стратегии " + activeName + " больше нет, выберите другую.");
                 else Toast("Обновление установлено");
                 RefreshSoon();

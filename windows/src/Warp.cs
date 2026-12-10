@@ -24,7 +24,7 @@ using System.Windows.Media.Imaging;
 
 namespace GoyDPI
 {
-    internal static class WarpTunnel
+    internal static partial class WarpTunnel
     {
         internal const string Name = "ZapretWidgetWARP";
         private const string ServiceName = "AmneziaWGTunnel$" + Name;
@@ -33,12 +33,18 @@ namespace GoyDPI
         private const string CloudflareProbeAddress = "1.1.1.1";
         internal const int ProbeTcpBase = 1000;
         internal const int ProbeCloudflareBase = 12000;
+        internal const int ProbeHttpsBase = 24000;
         private const string RegistrationUrl = "https://warp-workers.warp-api.cfd/";
         private static readonly string[] WarpGenerationMirrors =
         {
             RegistrationUrl, "https://warp-sub.warp-api.cfd/", "https://warp-vercel-chi.warp-api.cfd/",
             "https://warp-vercel-murex.warp-api.cfd/", "https://warp-netlify.warp-api.cfd/"
         };
+        internal static IEnumerable<string> RegistrationHosts()
+        {
+            return WarpGenerationMirrors.Concat(new[] { CloudflareRegistrationUrl }).Select(url => new Uri(url).Host);
+        }
+
         private const string CloudflareRegistrationUrl = "https://api.cloudflareclient.com/v0a737/reg";
         internal const string TelegramRoutes = "91.108.56.0/22, 91.108.4.0/22, 91.108.8.0/22, 91.108.16.0/22, 91.108.12.0/22, 149.154.160.0/20, 91.105.192.0/23, 91.108.20.0/22, 185.76.151.0/24";
         private const string ReleaseRepo = "amnezia-vpn/amneziawg-windows-client";
@@ -377,8 +383,7 @@ namespace GoyDPI
                     var buffer = new char[65537];
                     int count = reader.ReadBlock(buffer, 0, buffer.Length);
                     if (count == buffer.Length) throw new InvalidDataException();
-                    string profile = BuildDirectProfile(new string(buffer, 0, count), privateKey, endpoint);
-                    return template == null ? profile : ApplyGenerationTemplate(profile, template, templateEndpoint);
+                    return BuildDirectProfile(new string(buffer, 0, count), privateKey, endpoint, template, templateEndpoint);
                 }
             }
         }
@@ -433,7 +438,8 @@ namespace GoyDPI
             public Dictionary<string, object> endpoint { get; set; }
         }
 
-        internal static string BuildDirectProfile(string json, string privateKey, string endpoint)
+        internal static string BuildDirectProfile(string json, string privateKey, string endpoint,
+            string template = null, string templateEndpoint = null)
         {
             var data = new JavaScriptSerializer { MaxJsonLength = 65536, RecursionLimit = 16 }.Deserialize<WarpRegistration>(json);
             var config = data == null ? null : data.config;
@@ -452,11 +458,25 @@ namespace GoyDPI
             if (config.@interface.addresses == null || !config.@interface.addresses.TryGetValue("v4", out v4))
                 throw new InvalidDataException();
             string profile = FormatProfile(ValidateKey(privateKey), ValidateKey(peer.public_key), v4, endpointValue);
+            if (template != null)
+            {
+                string addressLine = Regex.Match(Validate(template), @"(?im)^Address = ([^\r\n]+)").Groups[1].Value;
+                if (addressLine.Split(',').Any(value => value.IndexOf(':') >= 0))
+                {
+                    string v6;
+                    IPAddress ipv6;
+                    if (!config.@interface.addresses.TryGetValue("v6", out v6) || string.IsNullOrEmpty(v6) ||
+                        !IPAddress.TryParse(v6.Split('/')[0], out ipv6) || ipv6.AddressFamily != AddressFamily.InterNetworkV6)
+                        throw new InvalidDataException("Сервис не выдал IPv6 для шаблона.");
+                    profile = Regex.Replace(profile, @"(?im)^Address = [^\r\n]+", match => match.Value + ", " + ipv6 + "/128");
+                }
+                return ApplyGenerationTemplate(profile, template, templateEndpoint);
+            }
             return endpoint == "engage.cloudflareclient.com" ? profile : OverrideEndpoint(profile, endpoint);
         }
 
         private static readonly Regex TemplateSettings = new Regex(
-            @"^[ \t]*(?:MTU|Jc|Jmin|Jmax|S[1-4]|H[1-4]|I[1-5]|PersistentKeepalive)[ \t]*=[ \t]*[^\r\n#]+",
+            @"^[ \t]*(?:MTU|DNS|Table|Jc|Jmin|Jmax|S[1-4]|H[1-4]|I[1-5]|HeaderProtectionKey|ContentPaddingAddition|RekeyAfterTime|RekeyTimeout|RejectAfterTime|KeepaliveTimeout|MaxHandshakeAttempts|RandomTrailers|DisableCookies|PersistentKeepalive|AllowedIPs)[ \t]*=[ \t]*[^\r\n#]+",
             RegexOptions.IgnoreCase | RegexOptions.Multiline);
 
         internal static string ReadGenerationEndpoint(string profile)
@@ -470,26 +490,42 @@ namespace GoyDPI
         {
             if (value == null || !Regex.IsMatch(value, @"\A(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\]):[0-9]{1,5}\z"))
                 return false;
+            int separator = value.LastIndexOf(':');
             ushort port;
-            return ushort.TryParse(value.Substring(value.LastIndexOf(':') + 1), out port) && port > 0;
+            if (!ushort.TryParse(value.Substring(separator + 1), out port) || port == 0) return false;
+            string host = value.Substring(0, separator);
+            if (!host.StartsWith("[", StringComparison.Ordinal))
+            {
+                UriHostNameType type = Uri.CheckHostName(host);
+                return type == UriHostNameType.Dns || type == UriHostNameType.IPv4;
+            }
+
+            IPAddress address;
+            return IPAddress.TryParse(host.Trim('[', ']'), out address) && address.AddressFamily == AddressFamily.InterNetworkV6;
         }
 
         internal static string ApplyGenerationTemplate(string profile, string template, string endpoint)
         {
             if (!IsGenerationEndpoint(endpoint)) throw new InvalidDataException();
-            var parts = Regex.Split(template, @"^[ \t]*\[(?:Interface|Peer)\][ \t]*\r?$",
-                RegexOptions.IgnoreCase | RegexOptions.Multiline);
-            if (parts.Length != 3 || Regex.Matches(template, @"^[ \t]*\[Peer\][ \t]*\r?$",
-                RegexOptions.IgnoreCase | RegexOptions.Multiline).Count != 1) throw new InvalidDataException();
-            var interfaceSettings = TemplateSettings.Matches(parts[1]).Cast<Match>()
-                .Select(match => match.Value.Trim())
-                .Where(line => !line.StartsWith("PersistentKeepalive", StringComparison.OrdinalIgnoreCase));
-            var keepalive = TemplateSettings.Matches(parts[2]).Cast<Match>().Select(match => match.Value.Trim())
-                .FirstOrDefault(line => line.StartsWith("PersistentKeepalive", StringComparison.OrdinalIgnoreCase));
-            profile = TemplateSettings.Replace(profile, "");
-            profile = Regex.Replace(profile, @"(?m)^Endpoint = [^\r\n]+", "Endpoint = " + endpoint);
-            profile = profile.Replace("[Peer]", string.Join("\n", interfaceSettings) + "\n[Peer]");
-            return Validate(profile.TrimEnd() + "\n" + (keepalive ?? "PersistentKeepalive = 25") + "\n");
+            template = Validate(template);
+            profile = Validate(profile);
+            var parts = Regex.Split(template, @"(?m)^\[(?:Interface|Peer)\]$");
+            if (parts.Length != 3) throw new InvalidDataException("Шаблон должен содержать один [Peer].");
+            var generated = Regex.Split(profile, @"(?m)^\[(?:Interface|Peer)\]$");
+            if (generated.Length != 3) throw new InvalidDataException();
+            var interfaceSettings = TemplateSettings.Matches(parts[1]).Cast<Match>().Select(match => match.Value);
+            var peerSettings = TemplateSettings.Matches(parts[2]).Cast<Match>()
+                .ToDictionary(match => match.Value.Split('=')[0].Trim(), match => match.Value, StringComparer.OrdinalIgnoreCase);
+            foreach (string key in new[] { "AllowedIPs", "PersistentKeepalive" })
+            {
+                if (peerSettings.ContainsKey(key)) continue;
+                var fallback = Regex.Match(generated[2], @"(?im)^" + key + @" = [^\r\n]+");
+                if (fallback.Success) peerSettings.Add(key, fallback.Value);
+            }
+            string peerKey = Regex.Match(generated[2], @"(?im)^PublicKey = [^\r\n]+").Value;
+            return Validate("[Interface]\n" + TemplateSettings.Replace(generated[1], "").Trim() + "\n" +
+                string.Join("\n", interfaceSettings) + "\n[Peer]\n" + peerKey + "\nEndpoint = " + endpoint + "\n" +
+                string.Join("\n", peerSettings.Values) + "\n");
         }
 
         private static string ValidateKey(string value)
@@ -716,19 +752,83 @@ namespace GoyDPI
 
         internal static string Validate(string profile)
         {
-            bool hasInterface = false, hasPeer = false;
-            foreach (string raw in profile.Split('\n'))
+            var output = new List<string>();
+            var fields = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            string section = null;
+            int peers = 0;
+            foreach (string raw in profile.TrimStart('\uFEFF').Split('\n'))
             {
                 string line = raw.Split('#')[0].Trim();
                 if (line.Length == 0) continue;
-                if (line.Equals("[Interface]", StringComparison.OrdinalIgnoreCase)) { hasInterface = true; continue; }
-                if (line.Equals("[Peer]", StringComparison.OrdinalIgnoreCase)) { hasPeer = true; continue; }
-                if (!Regex.IsMatch(line, @"^[A-Za-z][A-Za-z0-9]*\s*=\s*[^\x00-\x1F]+$") ||
-                    Regex.IsMatch(line, @"^(PreUp|PostUp|PreDown|PostDown|SaveConfig)\s*=", RegexOptions.IgnoreCase))
-                    throw new InvalidDataException();
+                if (line.Equals("[Interface]", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (section != null) throw new InvalidDataException("Повторный раздел [Interface].");
+                    section = "Interface";
+                    output.Add("[Interface]");
+                    continue;
+                }
+                if (line.Equals("[Peer]", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (section == null || !fields.ContainsKey(section == "Interface" ? "PrivateKey" : "PublicKey"))
+                        throw new InvalidDataException("В конфиге отсутствует ключ.");
+                    section = "Peer";
+                    peers++;
+                    fields.Clear();
+                    output.Add("[Peer]");
+                    continue;
+                }
+
+                var field = Regex.Match(line, @"^([A-Za-z][A-Za-z0-9]*)[ \t]*=[ \t]*([^\x00-\x1F]+)$");
+                if (!field.Success || section == null) throw new InvalidDataException("Некорректная строка .conf.");
+                string name = field.Groups[1].Value;
+                string value = field.Groups[2].Value.Trim();
+                if (Regex.IsMatch(name, @"^(PreUp|PostUp|PreDown|PostDown|SaveConfig)$", RegexOptions.IgnoreCase))
+                    throw new InvalidDataException("В .conf обнаружена команда запуска.");
+                bool keyField = Regex.IsMatch(name, @"^(PrivateKey|PublicKey|PresharedKey|HeaderProtectionKey)$", RegexOptions.IgnoreCase);
+                if (keyField)
+                {
+                    if ((section == "Interface") != (name.Equals("PrivateKey", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("HeaderProtectionKey", StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("Ключ указан в неверном разделе.");
+                    ValidateKey(value);
+                }
+                if (name.Equals("Endpoint", StringComparison.OrdinalIgnoreCase) &&
+                    (section != "Peer" || !IsGenerationEndpoint(value)))
+                    throw new InvalidDataException("Некорректный Endpoint.");
+
+                bool address = name.Equals("Address", StringComparison.OrdinalIgnoreCase);
+                bool allowed = name.Equals("AllowedIPs", StringComparison.OrdinalIgnoreCase);
+                bool dns = name.Equals("DNS", StringComparison.OrdinalIgnoreCase);
+                if ((address || dns) && section != "Interface" || allowed && section != "Peer")
+                    throw new InvalidDataException("Адрес указан в неверном разделе.");
+                if (address || allowed)
+                {
+                    foreach (string item in value.Split(','))
+                    {
+                        string[] parts = item.Trim().Split('/');
+                        IPAddress ip;
+                        int prefix;
+                        if (parts.Length > 2 || !IPAddress.TryParse(parts[0], out ip) ||
+                            (parts.Length == 2 && (!int.TryParse(parts[1], out prefix) || prefix < 0 ||
+                                prefix > (ip.AddressFamily == AddressFamily.InterNetwork ? 32 : 128))))
+                            throw new InvalidDataException("Некорректный адрес или CIDR.");
+                    }
+                }
+                int previous;
+                if (fields.TryGetValue(name, out previous))
+                {
+                    if (!address && !allowed && !dns) throw new InvalidDataException("Повторное поле в .conf: " + name);
+                    output[previous] += ", " + value;
+                }
+                else
+                {
+                    fields.Add(name, output.Count);
+                    output.Add(name + " = " + value);
+                }
             }
-            if (!hasInterface || !hasPeer) throw new InvalidDataException();
-            return profile;
+            if (peers == 0 || !fields.ContainsKey("PublicKey"))
+                throw new InvalidDataException("Отсутствует [Peer] с PublicKey.");
+            return string.Join("\n", output) + "\n";
         }
 
         internal static int RunHelper(string[] args)
@@ -738,10 +838,15 @@ namespace GoyDPI
                 if (Array.IndexOf(args, "--warp-stop-amnezia-driver") >= 0) return WarpApps.PrepareWarpDriver(Array.IndexOf(args, "--disconnect-amnezia") >= 0);
                 if (Array.IndexOf(args, "--warp-restore-amnezia") >= 0) return WarpApps.RestoreAmnezia();
                 if (!File.Exists(ClientPath)) return 3;
+                if (Array.IndexOf(args, "--warp-watch") >= 0) return WatchWarp(Program.Arg(args, "--warp-watch"));
                 if (Array.IndexOf(args, "--warp-probe") >= 0) return RunEndpointProbeBatch(args);
                 if (Array.IndexOf(args, "--warp-stop") >= 0)
+                {
+                    StopWarpWatch();
                     return RemoveWarpTunnel() ? 0 : 12;
+                }
                 if (Status().HasValue) return 4;
+                StopWarpWatch();
 
                 bool inverse = Array.IndexOf(args, "--warp-apps-only") >= 0;
                 string profile;
@@ -793,16 +898,16 @@ namespace GoyDPI
                 if (result != 0) return RemoveWarpTunnel() ? result : 12;
                 if (apps.Length != 0)
                 {
-                    if (WarpApps.Start(dir, physical, apps, inverse)) return 0;
+                    if (WarpApps.Start(dir, physical, apps, inverse)) return FinishWarpStart(args, profile, dir, 0);
                     return RemoveWarpTunnel() ? 11 : 12;
                 }
 
                 int timeout = Math.Max(5000, Net.ProbeTimeout(Program.Arg(args, "--probe-timeout")));
-                if (!NeedsHandshakeRetry(timeout)) return 0;
+                if (!NeedsHandshakeRetry(timeout)) return FinishWarpStart(args, profile, dir, 0);
                 if (!RemoveWarpTunnel()) return 12;
                 result = StartWarpService(target);
                 if (result != 0) return RemoveWarpTunnel() ? result : 12;
-                if (!NeedsHandshakeRetry(timeout)) return 31;
+                if (!NeedsHandshakeRetry(timeout)) return FinishWarpStart(args, profile, dir, 31);
                 return RemoveWarpTunnel() ? 32 : 12;
             }
             catch { return 5; }
@@ -881,7 +986,8 @@ namespace GoyDPI
                     {
                         int result;
                         bool telegramRoutes = Array.IndexOf(args, "--probe-telegram") >= 0;
-                        try { result = RunEndpointProbe(path, endpoints[i] == "profile" ? "" : endpoints[i], timeout, telegramRoutes); }
+                        bool https = Array.IndexOf(args, "--probe-https") >= 0;
+                        try { result = RunEndpointProbe(path, endpoints[i] == "profile" ? "" : endpoints[i], timeout, telegramRoutes, https); }
                         catch { result = 5; }
                         writer.WriteLine(i + "|" + result);
                         if (result == 4 || result == 12 || result == 17) return result;
@@ -891,13 +997,13 @@ namespace GoyDPI
             return 0;
         }
 
-        private static int RunEndpointProbe(string profilePath, string endpoint, int timeout, bool telegramRoutes)
+        private static int RunEndpointProbe(string profilePath, string endpoint, int timeout, bool telegramRoutes, bool https)
         {
             if (Status().HasValue) return 4;
             if (!WaitForTunnelRemoval(ProbeName)) return 17;
 
             string profile = EndpointProbeProfile(OverrideEndpoint(
-                ReadProfile(profilePath), endpoint), telegramRoutes);
+                ReadProfile(profilePath), endpoint), telegramRoutes && !https);
             if (!Directory.Exists(Bundle.DefaultBase)) Bundle.LockBase(Bundle.DefaultBase);
             string dir = Path.Combine(Bundle.DefaultBase, "warp-private");
             PreparePrivateDirectory(dir);
@@ -911,7 +1017,7 @@ namespace GoyDPI
                 {
                     using (var service = new ServiceController("AmneziaWGTunnel$" + ProbeName))
                         service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(8));
-                    result = ProbeEndpointTraffic(timeout);
+                    result = ProbeEndpointTraffic(timeout, https, telegramRoutes);
                 }
             }
             catch (InvalidOperationException) { result = 5; }
@@ -946,7 +1052,7 @@ namespace GoyDPI
             return false;
         }
 
-        private static int ProbeEndpointTraffic(int timeout)
+        private static int ProbeEndpointTraffic(int timeout, bool https, bool telegramRoutes)
         {
             var routeTimer = Stopwatch.StartNew();
             NetworkInterface adapter = null;
@@ -961,7 +1067,7 @@ namespace GoyDPI
                 var cloudflareRoute = Net.BestInterface(CloudflareProbeAddress);
                 telegramRouted = adapter != null && route != null && route.Id == adapter.Id;
                 cloudflareRouted = adapter != null && cloudflareRoute != null && cloudflareRoute.Id == adapter.Id;
-                if (telegramRouted || cloudflareRouted)
+                if (https ? cloudflareRouted && (!telegramRoutes || telegramRouted) : cloudflareRouted || telegramRouted)
                 {
                     source = adapter.GetIPProperties().UnicastAddresses.Select(entry => entry.Address)
                         .FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork);
@@ -976,6 +1082,15 @@ namespace GoyDPI
                 if (!telegramRouted && !cloudflareRouted)
                     return route == null ? 14 : Net.IsVpn(route) ? 15 : 6;
                 return 16;
+            }
+            if (https)
+            {
+                if (!cloudflareRouted || (telegramRoutes && !telegramRouted)) return 21;
+                var response = Task.Run(() => ProbeWarpHttps(adapter, source, timeout));
+                var telegramCheck = telegramRoutes ? ProbeTcp(source, ProbeAddress, timeout) : Task.FromResult(0);
+                Task.WaitAll(response, telegramCheck);
+                if (response.Result < 0) return 21;
+                return telegramCheck.Result < 0 ? 22 : ProbeHttpsBase + response.Result;
             }
             var telegram = telegramRouted ? ProbeTcp(source, ProbeAddress, timeout) : Task.FromResult(-1);
             var cloudflare = cloudflareRouted ? ProbeTcp(source, CloudflareProbeAddress, timeout) : Task.FromResult(-1);
@@ -1139,7 +1254,9 @@ namespace GoyDPI
                     G<TextBlock>("WarpProfile").Text = Path.GetFileName(dialog.FileName);
                     RefreshWarp();
                 }
-                catch { Toast("Профиль не читается или содержит неподдерживаемые команды"); }
+                catch (InvalidDataException ex) { Toast(ex.Message); }
+                catch (IOException) { Toast("Не удалось прочитать .conf."); }
+                catch (UnauthorizedAccessException) { Toast("Нет доступа к .conf."); }
             };
             G<Button>("BtnWarpToggle").Click += async (s, e) => await ToggleWarp();
             G<Button>("BtnWarpGenerate").Click += async (s, e) => await GenerateWarp();
@@ -1214,38 +1331,54 @@ namespace GoyDPI
         {
             var button = G<Button>("BtnWarpCheckOpenAI");
             button.IsEnabled = false;
-            string[] hosts = OpenAIProbeHosts.Concat(new[] { "gemini.google.com" }).ToArray();
-            bool geoHide = settings.GetBool("warpGeoHide") && !WarpAppsOnly;
+            bool warpActive = WarpTunnel.Status() == ServiceControllerStatus.Running && !WarpAppsOnly;
+            bool local = serviceDns.Running;
+            string dns = !warpActive ? "" : settings.Get("warpCustomDns");
+            if (warpActive && dns.Length == 0 && settings.GetBool("warpGeoHide")) dns = GeoHideDns.Servers;
+            string[] servers = dns.Split(',').Select(item => item.Trim()).Where(DnsBenchmark.IsUdpServer).ToArray();
             int timeout = ProbeTimeoutMs;
+            Func<string, IPAddress[]> systemDns = host =>
+            {
+                try
+                {
+                    var dnsTask = Dns.GetHostAddressesAsync(host);
+                    return dnsTask.Wait(timeout) ? dnsTask.Result : new IPAddress[0];
+                }
+                catch (AggregateException) { return new IPAddress[0]; }
+            };
+            Func<string, IPAddress[]> selectedDns = host => local
+                ? GeoHideDns.ResolveUdp(host, timeout, "127.0.0.1", ServiceDnsProxy.Port)
+                : servers.SelectMany(server => GeoHideDns.ResolveUdp(host, timeout, server)).Distinct().ToArray();
+            string selectedName = local ? "Локальный SmartDNS" : "Выбранный DNS WARP";
             try
             {
-                var egress = Task.Run(() => CheckCloudflareEgress(timeout, System.Threading.CancellationToken.None));
-                var probes = await Task.WhenAll(hosts.Select(host => Task.Run(() =>
-                {
-                    if (!geoHide) return Net.Probe(host, false, timeout);
-                    var address = GeoHideDns.ResolveIPv4(host, timeout).FirstOrDefault();
-                    return address == null ? new ProbeResult { Error = "GeoHide DNS" }
-                        : Net.ProbeAt(host, false, timeout, false, address);
-                })));
-                string egressLine = "Cloudflare trace · " + await egress;
-                var dialog = WidgetModal("ChatGPT, Codex и Gemini", 460);
-                var panel = ModalBody(dialog, WarpAppsOnly
-                    ? "IPv4 · измерено для процесса виджета."
-                    : geoHide ? "IPv4 · DNS GeoHide, TCP и TLS." : "IPv4 · системный маршрут, TCP и TLS.");
+                var system = Task.Run(() => DnsBenchmark.CheckServices(systemDns, timeout, System.Threading.CancellationToken.None));
+                var selected = local || servers.Length > 0
+                    ? Task.Run(() => DnsBenchmark.CheckServices(selectedDns, timeout, System.Threading.CancellationToken.None))
+                    : Task.FromResult<DnsBenchmark.Result>(null);
+                await Task.WhenAll(system, selected);
+                var dialog = WidgetModal("Проверка ChatGPT и Gemini", 460);
+                var panel = ModalBody(dialog);
                 var report = new List<string>();
-                for (int i = 0; i < hosts.Length; i++)
+                var checks = new[] { Tuple.Create("Системный DNS", system.Result), Tuple.Create(selectedName, selected.Result) };
+                foreach (var check in checks.Where(item => item.Item2 != null))
                 {
-                    var probe = probes[i];
-                    string outcome = probe.Ok ? "TLS " + (probe.TcpMs + probe.TlsMs) + " мс" : probe.Error;
-                    string line = hosts[i] + " · " + (string.IsNullOrEmpty(probe.Route) ? "маршрут неизвестен" : probe.Route)
-                        + " · " + outcome;
-                    report.Add(line);
-                    panel.Children.Add(new TextBlock { Text = line, Foreground = probe.Ok ? Text : Amber,
-                        Margin = new Thickness(0, 3, 0, 3), TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = line });
+                    panel.Children.Add(new TextBlock { Text = check.Item1, Foreground = Muted, Margin = new Thickness(0, 6, 0, 2) });
+                    report.Add(check.Item1);
+                    var row = check.Item2;
+                    foreach (int index in new[] { 2, 4 })
+                    {
+                        var probe = row.Web[index];
+                        string outcome = probe == null ? "Нет IPv4 для HTTPS"
+                            : index == 2 ? ChatGptWebLabel(row) : DnsWebLabel(probe);
+                        string line = (index == 2 ? "ChatGPT" : "Gemini") + " · " + outcome;
+                        if (probe != null && probe.Route.Length > 0) line += " · " + probe.Route;
+                        report.Add(line);
+                        panel.Children.Add(new TextBlock { Text = line,
+                            Foreground = DnsBenchmark.ServiceAvailable(row, index) ? Text : Amber,
+                            TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = line });
+                    }
                 }
-                report.Add(egressLine);
-                panel.Children.Add(new TextBlock { Text = egressLine, Foreground = Muted, Margin = new Thickness(0, 8, 0, 0),
-                    TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = egressLine });
                 var copy = new Button { Content = "Скопировать", Style = (Style)win.FindResource("Btn"),
                     HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
                 copy.Click += (s, e) =>
@@ -1766,7 +1899,12 @@ namespace GoyDPI
         private StackPanel ModalBody(Window dialog, string description = null)
         {
             var panel = new StackPanel { Margin = new Thickness(20) };
-            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 10), Background = Brushes.Transparent };
+            header.MouseLeftButtonDown += (s, e) =>
+            {
+                if (e.ButtonState == System.Windows.Input.MouseButtonState.Pressed)
+                    dialog.DragMove();
+            };
             var closeIcon = new System.Windows.Shapes.Path
             {
                 Data = Geometry.Parse("M 1,1 L 9,9 M 9,1 L 1,9"), Stroke = Text, StrokeThickness = 1.4,
@@ -1805,14 +1943,77 @@ namespace GoyDPI
         }
 
         private static readonly string[] WarpServerCandidates =
-            { "162.159.192.1", "162.159.192.2", "162.159.192.3", "162.159.192.4", "162.159.192.5", "162.159.192.10" };
+            { "162.159.192.1", "162.159.195.1", "188.114.96.1", "188.114.97.1", "188.114.98.1", "188.114.99.1" };
+        private static readonly int[] RecommendedWarpPorts = { 2408, 500, 4500 };
+        private static readonly int[] RecommendedWarpMtus = { 1280, 1360 };
 
-        private async Task AutoPickWarp()
+        private string warpPickReport;
+
+        private static int[] WarpTrialValues(string input, int minimum, int maximum)
         {
-            if (!CanChangeNetwork() || WarpTunnel.Status().HasValue) { Toast("Отключи WARP перед подбором"); return; }
+            var values = new List<int>();
+            foreach (string part in input.Split(new[] { ',', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int value;
+                if (!int.TryParse(part, out value) || value < minimum || value > maximum)
+                    throw new FormatException("Допустимый диапазон: " + minimum + "–" + maximum);
+                if (!values.Contains(value)) values.Add(value);
+            }
+            if (values.Count > 2) throw new FormatException("Введите до двух значений.");
+            return values.ToArray();
+        }
+
+        private ComboBox WarpTrialOptions(StackPanel panel, string label, int[] suggested, string modeKey, TextBox input)
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 5, 0, 0) };
+            var mode = new ComboBox { Width = 205, ItemsSource = new[] {
+                "Авто · " + string.Join(", ", suggested), "Из профиля", "Вручную" } };
+            int saved;
+            mode.SelectedIndex = int.TryParse(settings.Get(modeKey), out saved) && saved >= 0 && saved <= 2 ? saved : 0;
+            DockPanel.SetDock(mode, Dock.Right);
+            row.Children.Add(mode);
+            row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+            panel.Children.Add(row);
+            panel.Children.Add(input);
+            Action render = () => input.Visibility = mode.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+            mode.SelectionChanged += (sender, args) => render();
+            render();
+            return mode;
+        }
+
+        private static string WarpTrialProfile(string profile, int port, int mtu)
+        {
+            if (port != 0)
+                profile = Regex.Replace(profile, @"(?im)^([ \t]*Endpoint[ \t]*=[^#\r\n]+):\d+[ \t]*(?:#[^\r\n]*)?$",
+                    match => match.Groups[1].Value + ":" + port);
+            if (mtu != 0)
+            {
+                profile = Regex.Replace(profile, @"(?im)^[ \t]*MTU[ \t]*=[^\r\n]+\r?\n?", "");
+                profile = Regex.Replace(profile, @"(?im)^\[Interface\][ \t]*\r?$", "[Interface]\nMTU = " + mtu);
+            }
+            return WarpTunnel.Validate(profile);
+        }
+
+        private string WarpPickReportPath
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ZapretWidget", "warp-autopick.txt"); }
+        }
+
+        private string ReadWarpPickReport()
+        {
+            if (warpPickReport != null) return warpPickReport;
+            try { return File.ReadAllText(WarpPickReportPath); }
+            catch (IOException) { return ""; }
+            catch (UnauthorizedAccessException) { return ""; }
+        }
+
+        private async Task<string> AutoPickWarp(bool automatic = false, bool external = false,
+            System.Threading.CancellationToken cancellation = default(System.Threading.CancellationToken), Action<string> progress = null)
+        {
+            if (shotPath == null && ((!automatic && !CanChangeNetwork()) || WarpTunnel.Status().HasValue)) { Toast("Отключи WARP перед подбором"); return null; }
             RefreshRoute();
-            if (routeVpn) { Toast("Отключи активный VPN перед подбором"); return; }
-            if (!WarpTunnel.HasKeyTool) { Toast("Для подбора установи AmneziaWG"); return; }
+            if (shotPath == null && routeVpn) { Toast("Отключи активный VPN перед подбором"); return null; }
+            if (shotPath == null && !WarpTunnel.HasKeyTool) { Toast("Для подбора установи AmneziaWG"); return null; }
 
             string template = null, templateEndpoint = null;
             if (warpProfilePath != null)
@@ -1826,21 +2027,59 @@ namespace GoyDPI
                 catch { template = null; }
             }
 
-            var dialog = WidgetModal("Подобрать WARP", 460);
-            var panel = ModalBody(dialog, "Сравним TCP через туннель и сохраним лучший профиль.");
-            var useTemplate = WarpSwitch("На основе текущего .conf", template != null);
-            useTemplate.IsEnabled = template != null;
-            var useExternal = WarpSwitch("Добавить WARP Generation · AWG 2.0", false);
-            useExternal.ToolTip = "Внешний сервис получит приватный ключ созданного им профиля.";
-            panel.Children.Add(useTemplate);
-            panel.Children.Add(useExternal);
-            var start = new Button { Content = "Начать подбор", IsDefault = true, Margin = new Thickness(0, 10, 0, 0),
-                Style = (Style)win.FindResource("PrimaryBtn") };
-            start.Click += (s, e) => dialog.DialogResult = true;
-            panel.Children.Add(start);
-            if (!ShowWidgetModal(dialog, panel)) return;
-            if (useExternal.IsChecked == true && !ConfirmWarp("Внешний генератор WARP", "Продолжить",
-                "Внешний сервис получит приватный ключ созданного им профиля.")) return;
+            bool useCurrent = template != null;
+            bool useTemplate = template != null;
+            int[] ports = RecommendedWarpPorts;
+            int[] mtus = RecommendedWarpMtus;
+            if (!automatic)
+            {
+                var dialog = WidgetModal("Расширенный подбор WARP", 460);
+                var panel = ModalBody(dialog);
+                var includeCurrent = WarpSwitch("Текущий профиль", useCurrent);
+                includeCurrent.IsEnabled = useCurrent;
+                var includeTemplate = WarpSwitch("Новый профиль из шаблона", false);
+                includeTemplate.IsEnabled = useCurrent;
+                var includeExternal = WarpSwitch("WARP Generation", false);
+                includeExternal.ToolTip = "Внешний сервис знает ключ выданного профиля.";
+                panel.Children.Add(includeCurrent);
+                panel.Children.Add(includeTemplate);
+                panel.Children.Add(includeExternal);
+                var portInput = new TextBox { Text = settings.Get("warpTrialPorts"), Margin = new Thickness(0, 3, 0, 7),
+                    Padding = new Thickness(5, 3, 5, 3), Background = B("#171A22"), Foreground = Text, BorderBrush = B("#525B6D") };
+                var mtuInput = new TextBox { Text = settings.Get("warpTrialMtus"), Margin = new Thickness(0, 3, 0, 7),
+                    Padding = new Thickness(5, 3, 5, 3), Background = B("#171A22"), Foreground = Text, BorderBrush = B("#525B6D") };
+                portInput.ToolTip = "До двух портов через запятую.";
+                mtuInput.ToolTip = "До двух значений от 1280 до 1500.";
+                var portMode = WarpTrialOptions(panel, "UDP-порты", RecommendedWarpPorts, "warpPortMode", portInput);
+                var mtuMode = WarpTrialOptions(panel, "MTU", RecommendedWarpMtus, "warpMtuMode", mtuInput);
+                var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Amber };
+                panel.Children.Add(error);
+                var start = new Button { Content = "Начать подбор", IsDefault = true, Margin = new Thickness(0, 10, 0, 0),
+                    Style = (Style)win.FindResource("PrimaryBtn") };
+                start.Click += (sender, args) =>
+                {
+                    try
+                    {
+                        ports = portMode.SelectedIndex == 0 ? RecommendedWarpPorts : portMode.SelectedIndex == 1
+                            ? new int[0] : WarpTrialValues(portInput.Text, 1, 65535);
+                        mtus = mtuMode.SelectedIndex == 0 ? RecommendedWarpMtus : mtuMode.SelectedIndex == 1
+                            ? new int[0] : WarpTrialValues(mtuInput.Text, 1280, 1500);
+                        dialog.DialogResult = true;
+                    }
+                    catch (FormatException ex) { error.Text = ex.Message; }
+                };
+                panel.Children.Add(start);
+                if (!ShowWidgetModal(dialog, panel) || shotPath != null) return null;
+                settings.Set("warpPortMode", portMode.SelectedIndex.ToString());
+                settings.Set("warpMtuMode", mtuMode.SelectedIndex.ToString());
+                settings.Set("warpTrialPorts", portInput.Text);
+                settings.Set("warpTrialMtus", mtuInput.Text);
+                useCurrent = includeCurrent.IsChecked == true;
+                useTemplate = includeTemplate.IsChecked == true;
+                external = includeExternal.IsChecked == true;
+                if (external && !ConfirmWarp("Внешний генератор WARP", "Продолжить",
+                    "Сервис знает ключ профиля.")) return null;
+            }
 
             int timeout = ProbeTimeoutMs;
             const string host = "engage.cloudflareclient.com";
@@ -1848,12 +2087,13 @@ namespace GoyDPI
             {
                 new KeyValuePair<string, Func<string>>("Cloudflare", () => WarpTunnel.GenerateDirectProfile(host, timeout))
             };
-            if (template != null)
-                generators.Insert(0, new KeyValuePair<string, Func<string>>("Текущий профиль", () => template));
-            if (template != null && useTemplate.IsChecked == true)
+            if (useCurrent)
+                generators.Insert(0, new KeyValuePair<string, Func<string>>("Текущий профиль",
+                    () => WarpTunnel.OverrideEndpoint(template, settings.Get("warpEndpoint"))));
+            if (useTemplate)
                 generators.Add(new KeyValuePair<string, Func<string>>("Шаблон .conf",
                     () => WarpTunnel.GenerateDirectProfile(host, timeout, template, templateEndpoint)));
-            if (useExternal.IsChecked == true)
+            if (external)
             {
                 var registration = new Lazy<string>(() => WarpTunnel.FetchWarpGenerationRegistration(timeout));
                 for (int i = 1; i <= 3; i++)
@@ -1868,8 +2108,12 @@ namespace GoyDPI
             var temporary = new List<string>();
             var status = G<TextBlock>("WarpStatus");
             var pick = G<Button>("BtnWarpAutoPick");
-            int bestCode = int.MaxValue;
-            string winner = null, winnerEndpoint = null, winnerSource = null;
+            var candidates = new List<Tuple<int, string, string, string>>();
+            int profilesTested = 0;
+            string lastFailure = null;
+            var report = new List<string> { "Подбор WARP · " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm zzz"),
+                "Проверка TCP · тайм-аут " + timeout / 1000 + " с" };
+            warpPickReport = null;
             bool telegramRoutes = !WarpAppsOnly && !settings.GetBool("warpRoutesOff") && settings.Get("warpRoutes") == "telegram";
             warpBusy = true;
             pick.IsEnabled = G<Button>("BtnWarpGenerate").IsEnabled = G<Button>("BtnWarpImport").IsEnabled =
@@ -1877,50 +2121,174 @@ namespace GoyDPI
             try
             {
                 Directory.CreateDirectory(dir);
+                if (automatic && useCurrent && !external && SavedWarpBackups().Length > 0)
+                {
+                    string selectedEndpoint = settings.Get("warpEndpoint");
+                    var endpoint = new[] { string.IsNullOrEmpty(selectedEndpoint) ? "profile" : selectedEndpoint };
+                    bool stable = true;
+                    for (int attempt = 0; attempt < 2; attempt++)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        if (progress != null) progress("Проверяю текущий WARP…");
+                        int result = 5;
+                        int exit = await ProbeWarpEndpoints(warpProfilePath, endpoint, timeout, telegramRoutes || WarpAppsOnly,
+                            (index, code) => result = code, https: true);
+                        report.Add("Текущий профиль | " + templateEndpoint + " | " + EndpointProbeResult(exit == 0 ? result : exit));
+                        if (exit != 0) return null;
+                        if (result < WarpTunnel.ProbeHttpsBase) { stable = false; break; }
+                    }
+                    cancellation.ThrowIfCancellationRequested();
+                    if (stable)
+                    {
+                        report.Add("Текущий профиль подтверждён");
+                        return warpProfilePath;
+                    }
+                }
                 foreach (var generator in generators)
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     string profile;
                     status.Text = generator.Key + " · получаю профиль…";
+                    if (progress != null) progress(status.Text);
                     try { profile = await Task.Run(generator.Value); }
                     catch (WebException ex)
                     {
+                        var response = ex.Response as HttpWebResponse;
+                        lastFailure = generator.Key + " · " + (response == null ? ex.Status.ToString() : "HTTP " + (int)response.StatusCode);
+                        report.Add(lastFailure);
                         if (ex.Response != null) ex.Response.Close();
                         continue;
                     }
-                    catch (InvalidDataException) { continue; }
-                    catch (ArgumentException) { continue; }
-                    catch (IOException) { continue; }
+                    catch (InvalidDataException) { lastFailure = generator.Key + " · некорректный профиль"; report.Add(lastFailure); continue; }
+                    catch (ArgumentException) { lastFailure = generator.Key + " · некорректные данные"; report.Add(lastFailure); continue; }
+                    catch (IOException) { lastFailure = generator.Key + " · сервис профилей недоступен"; report.Add(lastFailure); continue; }
+                    profilesTested++;
 
+                    var variants = new[] { Tuple.Create(0, 0) }
+                        .Concat(ports.Select(port => Tuple.Create(port, 0)))
+                        .Concat(mtus.Select(mtu => Tuple.Create(0, mtu)));
+                    var seenProfiles = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var variant in variants)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        string trial = WarpTrialProfile(profile, variant.Item1, variant.Item2);
+                        if (!seenProfiles.Add(trial)) continue;
+                        string path = Path.Combine(dir, ".probe-" + Guid.NewGuid().ToString("N") + ".conf");
+                        temporary.Add(path);
+                        WarpTunnel.SaveGeneratedProfile(path, trial);
+                        string endpoint = WarpTunnel.ReadGenerationEndpoint(trial);
+                        string mtu = Regex.Match(trial, @"(?im)^[ 	]*MTU[ 	]*=[ 	]*(\d+)").Groups[1].Value;
+                        string[] endpoints = variant.Item1 == 0 && variant.Item2 == 0
+                            ? new[] { "profile", host, settings.Get("warpEndpoint") }.Concat(WarpServerCandidates)
+                                .Where(value => !string.IsNullOrEmpty(value)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
+                            : new[] { "profile", host };
+                        endpoints = endpoints.GroupBy(item => item == "profile" ? endpoint :
+                            WarpTunnel.ReadGenerationEndpoint(WarpTunnel.OverrideEndpoint(trial, item)),
+                            StringComparer.OrdinalIgnoreCase).Select(group => group.First()).ToArray();
+                        int exit = await ProbeWarpEndpoints(path, endpoints, timeout, telegramRoutes, (index, result) =>
+                        {
+                            string actual = endpoints[index] == "profile" ? endpoint :
+                                WarpTunnel.ReadGenerationEndpoint(WarpTunnel.OverrideEndpoint(trial, endpoints[index]));
+                            lastFailure = generator.Key + " · " + EndpointProbeResult(result);
+                            report.Add(generator.Key + " | " + actual + " | MTU " + (mtu.Length > 0 ? mtu : "авто") + " | " + EndpointProbeResult(result));
+                            status.Text = (index + 1) + "/" + endpoints.Length + " · " + lastFailure;
+                            if (progress != null) progress(status.Text);
+                            if (result >= WarpTunnel.ProbeTcpBase)
+                                candidates.Add(Tuple.Create(result, path, endpoints[index], generator.Key));
+                        });
+                        if (exit != 0)
+                        {
+                            report.Add(EndpointProbeResult(exit));
+                            Toast(EndpointProbeResult(exit));
+                            return null;
+                        }
+                    }
+                }
+                var finalists = candidates.OrderBy(item => item.Item1).Select(item => new
+                {
+                    Profile = WarpTunnel.OverrideEndpoint(WarpTunnel.ReadProfile(item.Item2),
+                        item.Item3 == "profile" ? "" : item.Item3),
+                    Trial = item
+                }).Select(item => new
+                {
+                    item.Profile, item.Trial,
+                    Endpoint = WarpTunnel.ReadGenerationEndpoint(item.Profile),
+                    Pool = WarpTunnel.WarpPoolFingerprint(item.Profile, true)
+                }).GroupBy(item => item.Pool + "|" + item.Endpoint).Select(group => group.First()).ToList();
+                var verified = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                Func<string, string, Task<int>> confirm = async (label, profile) =>
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    status.Text = "Проверяю HTTPS…";
+                    if (progress != null) progress(status.Text);
                     string path = Path.Combine(dir, ".probe-" + Guid.NewGuid().ToString("N") + ".conf");
                     temporary.Add(path);
                     WarpTunnel.SaveGeneratedProfile(path, profile);
-                    string[] endpoints = new[] { "profile", host, settings.Get("warpEndpoint") }.Concat(WarpServerCandidates)
-                        .Where(value => !string.IsNullOrEmpty(value)).Distinct(StringComparer.Ordinal).ToArray();
-                    status.Text = generator.Key + " · сервер 1 из " + endpoints.Length;
-                    int exit = await ProbeWarpEndpoints(path, endpoints, timeout, telegramRoutes, (index, result) =>
-                    {
-                        status.Text = generator.Key + " · " + (index + 1) + "/" + endpoints.Length + " · " + EndpointProbeResult(result);
-                        if (result < WarpTunnel.ProbeTcpBase || result >= bestCode) return;
-                        bestCode = result;
-                        winner = path;
-                        winnerEndpoint = endpoints[index] == "profile" ? "" : endpoints[index];
-                        winnerSource = generator.Key;
-                    });
-                    if (exit != 0) { Toast(EndpointProbeResult(exit)); return; }
+                    int result = 5;
+                    int exit = await ProbeWarpEndpoints(path, new[] { "profile" }, timeout, telegramRoutes || WarpAppsOnly,
+                        (index, code) => result = code, https: true);
+                    report.Add("Финал | " + label + " | " + WarpTunnel.ReadGenerationEndpoint(profile) + " | " +
+                        EndpointProbeResult(exit == 0 ? result : exit));
+                    if (exit != 0) throw new InvalidOperationException(EndpointProbeResult(exit));
+                    return result;
+                };
+
+                var httpsFinalists = finalists.GroupBy(item => item.Endpoint, StringComparer.OrdinalIgnoreCase)
+                    .Select(group => group.First()).Take(5).ToList();
+                foreach (var candidate in httpsFinalists)
+                    verified[candidate.Pool + "|" + candidate.Endpoint] = await confirm(candidate.Trial.Item4, candidate.Profile);
+                var winner = finalists.Where(item => verified.ContainsKey(item.Pool + "|" + item.Endpoint) &&
+                        verified[item.Pool + "|" + item.Endpoint] >= WarpTunnel.ProbeHttpsBase)
+                    .OrderBy(item => verified[item.Pool + "|" + item.Endpoint]).FirstOrDefault();
+                if (winner == null)
+                {
+                    report.Add("Профиль не выбран");
+                    Toast(profilesTested == 0 ? "Не получен ни один профиль" :
+                        (finalists.Count > 0 ? "HTTPS через WARP недоступен" : lastFailure ?? "WARP не ответил"));
+                    return null;
                 }
-                if (winner == null) { Toast("Подбор WARP · ни один профиль не прошёл TCP"); return; }
+                var backups = new List<string>();
+                var alternatives = finalists.Where(item => item.Pool == winner.Pool &&
+                    !item.Endpoint.Equals(winner.Endpoint, StringComparison.OrdinalIgnoreCase))
+                    .Select(item => item.Profile)
+                    .Concat(WarpServerCandidates.Select(address => WarpTunnel.OverrideEndpoint(winner.Profile, address)))
+                    .GroupBy(WarpTunnel.ReadGenerationEndpoint, StringComparer.OrdinalIgnoreCase)
+                    .Where(group => !group.Key.Equals(winner.Endpoint, StringComparison.OrdinalIgnoreCase))
+                    .Select(group => group.First()).Take(6);
+                foreach (string profile in alternatives)
+                {
+                    string endpoint = WarpTunnel.ReadGenerationEndpoint(profile);
+                    int result;
+                    if (!verified.TryGetValue(winner.Pool + "|" + endpoint, out result))
+                        result = await confirm("Резерв", profile);
+                    if (result < WarpTunnel.ProbeHttpsBase) continue;
+                    backups.Add(endpoint);
+                    if (backups.Count == 2) break;
+                }
+                cancellation.ThrowIfCancellationRequested();
                 string target = Path.Combine(dir, "WARP-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" +
                     Guid.NewGuid().ToString("N").Substring(0, 6) + ".conf");
-                File.Move(winner, target);
+                WarpTunnel.SaveGeneratedProfile(target, winner.Profile);
                 warpProfilePath = target;
                 settings.Set("warpProfilePath", target);
-                settings.Set("warpEndpoint", winnerEndpoint);
+                settings.Set("warpEndpoint", "");
+                settings.Set("warpFailover", WarpTunnel.WarpPoolFingerprint(winner.Profile) + "|" + string.Join(";", backups));
                 G<TextBlock>("WarpProfile").Text = Path.GetFileName(target);
-                Toast(winnerSource + " · " + EndpointProbeResult(bestCode) + " · профиль выбран");
+                string outcome = EndpointProbeResult(verified[winner.Pool + "|" + winner.Endpoint]);
+                report.Add("Победитель: " + winner.Trial.Item4 + " · " + winner.Endpoint + " · " + outcome);
+                report.Add("Резерв: " + (backups.Count == 0 ? "нет" : string.Join(", ", backups)));
+                Toast(outcome + " · резерв " + backups.Count + "/2");
+                return target;
             }
-            catch { Toast("Не удалось завершить подбор WARP"); }
+            catch (OperationCanceledException) { report.Add("Подбор отменён"); return null; }
+            catch (InvalidOperationException ex) { report.Add(ex.Message); Toast(ex.Message); return null; }
+            catch (Exception ex) { report.Add("Ошибка: " + ex.GetType().Name); Toast("Не удалось завершить подбор WARP"); return null; }
             finally
             {
+                warpPickReport = string.Join(Environment.NewLine, report);
+                try { File.WriteAllText(WarpPickReportPath, warpPickReport, Encoding.UTF8); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
                 foreach (string path in temporary)
                     try { File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 warpBusy = false;
@@ -1999,6 +2367,12 @@ namespace GoyDPI
             }
             catch (InvalidDataException) { Toast("Сервис вернул некорректный WARP-профиль"); }
             catch (ArgumentException) { Toast("Сервис вернул некорректный WARP-профиль"); }
+            catch (IOException ex)
+            {
+                var responseError = ex.InnerException as WebException;
+                Toast(responseError == null ? "Не удалось получить или сохранить профиль WARP"
+                    : "Зеркала WARP Generation недоступны · " + responseError.Status);
+            }
             catch { Toast("Не удалось получить или сохранить профиль WARP"); }
             finally
             {
@@ -2232,7 +2606,7 @@ namespace GoyDPI
             return regional ? "" : endpoints[Math.Max(0, items.SelectedIndex)];
         }
 
-        private static async Task<int> ProbeWarpEndpoints(string profile, string[] endpoints, int timeout, bool telegramRoutes, Action<int, int> onResult)
+        private static async Task<int> ProbeWarpEndpoints(string profile, string[] endpoints, int timeout, bool telegramRoutes, Action<int, int> onResult, bool https = false)
         {
             string id = Guid.NewGuid().ToString("N");
             using (var pipe = new NamedPipeServerStream("ZapretWarpProbe-" + id, PipeDirection.In, 1,
@@ -2242,6 +2616,7 @@ namespace GoyDPI
                 string arguments = "--warp-probe \"" + profile + "\" --probe-pipe " + id +
                     " --probe-endpoints " + string.Join(",", endpoints) + " --probe-timeout " + timeout / 1000;
                 if (telegramRoutes) arguments += " --probe-telegram";
+                if (https) arguments += " --probe-https";
                 var worker = Task.Run(() => Zapret.RunElevatedWait(Assembly.GetExecutingAssembly().Location, arguments));
                 if (await Task.WhenAny(connection, worker) == worker && !connection.IsCompleted) return await worker;
                 await connection;
@@ -2266,6 +2641,7 @@ namespace GoyDPI
 
         private static string EndpointProbeResult(int result)
         {
+            if (result >= WarpTunnel.ProbeHttpsBase) return "HTTPS " + (result - WarpTunnel.ProbeHttpsBase) + " мс";
             if (result >= WarpTunnel.ProbeCloudflareBase) return "Cloudflare " + (result - WarpTunnel.ProbeCloudflareBase) + " мс";
             if (result >= WarpTunnel.ProbeTcpBase) return "Telegram " + (result - WarpTunnel.ProbeTcpBase) + " мс";
             switch (result)
@@ -2282,6 +2658,8 @@ namespace GoyDPI
                 case 15: return "Маршрут теста перехватил другой VPN";
                 case 16: return "Тестовый адаптер без IPv4";
                 case 17: return "Предыдущий тестовый туннель ещё активен";
+                case 21: return "HTTPS через WARP недоступен";
+                case 22: return "Telegram через WARP недоступен";
                 default: return "Не удалось запустить тестовый туннель";
             }
         }
@@ -2400,6 +2778,9 @@ namespace GoyDPI
                 {
                     var probe = CheckWarp();
                 }
+                string liveEndpoint = "";
+                string reserve = running ? WarpTunnel.WarpReserveStatus(out liveEndpoint) : "";
+                if (reserve.Length > 0) status.Text = reserve;
                 var install = G<Button>("BtnWarpInstall");
                 install.Content = installed ? "Обновить AWG" : "Установить AWG";
                 install.IsEnabled = !state.HasValue;
@@ -2414,7 +2795,7 @@ namespace GoyDPI
                 endpointButton.IsEnabled = !state.HasValue && warpProfilePath != null;
                 G<Button>("BtnWarpAutoPick").IsEnabled = !state.HasValue && WarpTunnel.HasKeyTool;
                 string endpoint = settings.Get("warpEndpoint");
-                string effectiveEndpoint = ProfileEndpoint(endpoint);
+                string effectiveEndpoint = liveEndpoint.Length > 0 ? liveEndpoint : ProfileEndpoint(endpoint);
                 endpointButton.ToolTip = effectiveEndpoint.Length == 0 ? "Сервер из .conf" : effectiveEndpoint;
                 var endpointStatus = G<TextBlock>("WarpEffectiveEndpoint");
                 endpointStatus.Text = effectiveEndpoint.Length == 0 ? "" : "Endpoint · " + effectiveEndpoint;
@@ -2439,6 +2820,20 @@ namespace GoyDPI
             catch { status.Text = "Статус службы недоступен"; button.IsEnabled = false; }
         }
 
+        private string[] SavedWarpBackups()
+        {
+            if (string.IsNullOrEmpty(warpProfilePath)) return new string[0];
+            string[] saved = settings.Get("warpFailover").Split('|');
+            if (saved.Length != 2 || saved[1].Length == 0) return new string[0];
+            try
+            {
+                string profile = WarpTunnel.OverrideEndpoint(WarpTunnel.ReadProfile(warpProfilePath), settings.Get("warpEndpoint"));
+                return WarpTunnel.WarpPoolFingerprint(profile) == saved[0] ? WarpTunnel.ParseWarpBackups(saved[1]) : new string[0];
+            }
+            catch (IOException) { return new string[0]; }
+            catch (UnauthorizedAccessException) { return new string[0]; }
+        }
+
         private string ProfileEndpoint(string endpoint)
         {
             if (string.IsNullOrEmpty(warpProfilePath)) return "";
@@ -2460,7 +2855,7 @@ namespace GoyDPI
             var route = Net.BestInterface(TelegramProbeAddress);
             var stats = adapter.GetIPStatistics();
             return (WarpAppsOnly ? "Трафик WARP" : route != null && route.Id == adapter.Id ? "Telegram через WARP" : "Маршрут Telegram вне WARP") +
-                "  ·  ↓ " + (stats.BytesReceived / 1024) + " КиБ  ↑ " + (stats.BytesSent / 1024) + " КиБ";
+                "  ·  ↓ " + Net.Size(stats.BytesReceived, true) + "  ↑ " + Net.Size(stats.BytesSent, true);
         }
 
         private async Task StopAmneziaWarpDriver()
@@ -2537,9 +2932,9 @@ namespace GoyDPI
                 : "Не удалось остановить AmneziaVPN";
         }
 
-        private async Task ToggleWarp()
+        private async Task ToggleWarp(bool automatic = false)
         {
-            if (!CanChangeNetwork()) return;
+            if (!automatic && !CanChangeNetwork()) return;
             try
             {
                 bool stop = WarpTunnel.Status().HasValue;
@@ -2562,8 +2957,13 @@ namespace GoyDPI
                         else if (string.IsNullOrEmpty(routes) || routes == "telegram") WarpTunnel.ApplyRoutes(profile, routes);
                     }
                     catch { Toast("Проверьте профиль и подсети CIDR"); return; }
+                    if ((inverse || apps.Length > 0) && !WarpApps.CanUseDriver)
+                    {
+                        Toast("В этой сборке недоступен драйвер WARP для правил по приложениям");
+                        return;
+                    }
                     if (inverse && apps.Length == 0) { Toast("Добавьте хотя бы один .exe"); return; }
-                    if (!ConfirmWarp("Подключение WARP", "Подключить",
+                    if (!automatic && !ConfirmWarp("Подключение WARP", "Подключить",
                         inverse ? "Системный DNS Windows останется без изменений." :
                         customDns.Length > 0 ? "DNS WARP · " + customDns :
                         geoHide ? "DNS WARP · GeoHide" : "Windows применит DNS из профиля.",
@@ -2580,15 +2980,20 @@ namespace GoyDPI
                     if (customDns.Length > 0) WarpTunnel.ApplyDnsServers(routeProfile, customDns);
                     else if (geoHide) WarpTunnel.ApplyGeoHideDns(routeProfile);
                     unresolved = resolved.Item2;
-                    if (unresolved > 0 && !ConfirmWarp("Часть доменов не разрешилась", "Подключить",
+                    if (unresolved > 0 && (automatic || !ConfirmWarp("Часть доменов не разрешилась", "Подключить",
                         "DNS не вернул адреса для " + unresolved + " доменов.",
-                        "Подключить WARP с доступными маршрутами?")) return;
+                        "Подключить WARP с доступными маршрутами?"))) return;
                 }
                 string args = stop ? "--warp-stop" : "--warp-start \"" + warpProfilePath + "\"";
                 if (!stop) args += " --probe-timeout " + ProbeTimeoutMs / 1000;
                 if (!stop && customDns.Length > 0) args += " --warp-dns \"" + customDns + "\"";
                 else if (!stop && geoHide) args += " --warp-geohide";
                 if (!stop && endpoint.Length > 0) args += " --warp-endpoint " + endpoint;
+                if (!stop)
+                {
+                    var backup = SavedWarpBackups();
+                    if (backup.Length > 0) args += " --warp-backups \"" + string.Join(";", backup) + "\"";
+                }
                 if (!stop && inverse) args += " --warp-apps-only";
                 else if (!stop && routes.Length > 0) args += " --warp-routes \"" + routes + "\"";
                 if (!stop)
@@ -2609,7 +3014,7 @@ namespace GoyDPI
                         args += " --warp-apps " + WarpApps.Encode(apps);
                         if (!WarpApps.DriverPresent)
                         {
-                            if (!ConfirmWarp("Драйвер WARP", "Установить и подключить",
+                            if (!automatic && !ConfirmWarp("Драйвер WARP", "Установить и подключить",
                                 "Mullvad 1.3.0.0 · маршрутизация приложений",
                                 "Windows запросит права администратора.")) return;
                             args += " --install-warp-driver";

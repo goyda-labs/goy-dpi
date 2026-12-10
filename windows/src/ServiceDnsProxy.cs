@@ -56,8 +56,10 @@ namespace GoyDPI
                     }
                     if (!listening || active.HasExited)
                         throw new InvalidOperationException("Прокси не открыл 127.0.0.1:" + Port + " · возможно, порт занят.");
-                    if (GeoHideDns.ResolveUdp("chatgpt.com", 4000, "127.0.0.1", Port).Length == 0)
-                        throw new InvalidOperationException("Локальный прокси запущен, но выбранный DNS не вернул IPv4 для ChatGPT.");
+                    if (chatGpt.Length > 0 && GeoHideDns.ResolveUdp("chatgpt.com", 4000, "127.0.0.1", Port).Length == 0)
+                        throw new InvalidOperationException("DNS прокси не вернул IPv4 для ChatGPT.");
+                    if (gemini.Length > 0 && GeoHideDns.ResolveUdp("gemini.google.com", 4000, "127.0.0.1", Port).Length == 0)
+                        throw new InvalidOperationException("DNS прокси не вернул IPv4 для Gemini.");
                     return GeoHideDns.ResolveUdp("example.com", 4000, "127.0.0.1", Port).Length > 0;
                 });
             }

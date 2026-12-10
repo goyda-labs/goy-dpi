@@ -11,16 +11,16 @@
 | Платформа | Файл | Требования |
 | --- | --- | --- |
 | **Android** | [Скачать APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.0.2/GoyDPI-Android.apk) | Android 10 и новее |
-| **Windows** | [Скачать EXE x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.0.1/GoyDPI-Windows-x64.exe) | 64-битная Windows, .NET Framework 4.8 и права администратора для запуска сетевого движка |
+| **Windows** | [Скачать EXE x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.1.2/GoyDPI-Windows-x64.exe) | 64-битная Windows, .NET Framework 4.8 и права администратора для запуска сетевого движка |
 
-Для Android доступен [GoyDPI v1.0.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.0.2), для Windows — [GoyDPI v1.0.1](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.0.1). Все версии доступны в [Releases](https://github.com/goyda-labs/goy-dpi/releases). Для установки нужен APK или EXE из раздела **Assets**. Архив **Source code** пригодится для самостоятельной сборки.
+Для Android доступен [GoyDPI v1.0.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.0.2), для Windows — [GoyDPI v1.1.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.1.2). Все версии доступны в [Releases](https://github.com/goyda-labs/goy-dpi/releases). Для установки нужен APK или EXE из раздела **Assets**. Архив **Source code** пригодится для самостоятельной сборки.
 
 > **Предварительная версия.** Android APK подписан тестовым ключом, Windows EXE без Authenticode-подписи. Работу выбранной стратегии нужно проверять в своей сети. Даже на одном устройстве результат через Wi‑Fi и мобильную сеть может различаться.
 
 <details>
 <summary>Проверить скачанный файл по SHA‑256</summary>
 
-Скачайте SHA256SUMS.txt из того же выпуска, что и приложение. [Контрольные суммы Android](https://github.com/goyda-labs/goy-dpi/releases/download/v1.0.2/SHA256SUMS.txt) · [Контрольные суммы Windows](https://github.com/goyda-labs/goy-dpi/releases/download/v1.0.1/SHA256SUMS.txt). Откройте PowerShell в папке с файлами и выполните команду для своей сборки.
+Скачайте SHA256SUMS.txt из того же выпуска, что и приложение. [Контрольные суммы Android](https://github.com/goyda-labs/goy-dpi/releases/download/v1.0.2/SHA256SUMS.txt) · [Контрольные суммы Windows](https://github.com/goyda-labs/goy-dpi/releases/download/v1.1.2/SHA256SUMS.txt). Откройте PowerShell в папке с файлами и выполните команду для своей сборки.
 
 ```powershell
 Get-FileHash .\GoyDPI-Windows-x64.exe -Algorithm SHA256
@@ -80,6 +80,8 @@ Get-FileHash .\GoyDPI-Android.apk -Algorithm SHA256
 
 ## Windows
 
+На вкладке **Обзор** нажмите **Автоматически настроить GoyDPI**, чтобы сравнить zapret1 и zapret2, применить рекомендуемые списки и подобрать WARP, DNS и встроенный прокси Telegram. Ход проверки и результаты можно скопировать из отчёта.
+
 ### Движок, стратегия и результат проверки
 
 **Движок** — это zapret1 или zapret2. **Стратегия** — профиль параметров, который запускается внутри выбранного движка. Движок выбирается в **Ещё → Движок Zapret**, стратегия — на вкладке **Стратегии**. GoyDPI запоминает выбор отдельно для каждого движка. Если один из них уже работает, новый выбор применяется при следующем запуске стратегии.
@@ -122,6 +124,10 @@ Get-FileHash .\GoyDPI-Android.apk -Algorithm SHA256
 1. Откройте **Ещё → WARP**. Нажмите **Открыть .conf**, чтобы загрузить свой профиль, или **Создать профиль**.
 2. При необходимости настройте **Маршруты…**, **Приложения…** или **DNS WARP…**. Для первой проверки меняйте по одному параметру.
 3. После подключения проверьте маршрут на вкладке **Сеть**. Кнопка **Проверить WARP** запускает отдельную проверку WARP. Для сравнения остановите WARP и повторите тот же тест.
+
+Расширенный подбор WARP проверяет UDP-порты и MTU, подтверждает финалистов через HTTPS и сохраняет до двух резервных точек. При обрыве связи виджет может сменить точку в работающем туннеле.
+
+Проверка ChatGPT и Gemini сравнивает HTTPS через системный и выбранный DNS. Если сервис требует браузерной проверки, DNS WARP сохраняет прежний выбор. На вкладке **Сеть** можно задать IPv4-адрес или имя хоста для пинга.
 
 ## Списки Tachyon
 
@@ -230,6 +236,8 @@ powershell.exe -NoProfile -File .\build.ps1 -ZapretSource 'C:\path\to\zapret-dis
 ```
 
 Результат — `dist/GoyDPI.exe`. Скрипт ожидает архив драйвера контроллера WARP в `dist/route-test/WarpSplitVm.zip`.
+
+Для локальной отладки без архива драйвера передайте `-WithoutWarpAppsDriver`. Скрипт соберёт `dist/GoyDPI-Dev.exe`. Для проверки правил WARP по приложениям нужна обычная сборка с проверенным драйвером или уже установленный драйвер.
 
 </details>
 

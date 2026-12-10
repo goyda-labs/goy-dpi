@@ -24,6 +24,14 @@ namespace GoyDPI
         private const string DriverHash = "10CF25BBCFE51FD663A1FEC88A98E9B858F3A579589BB2EC496B66E4FDD1B201";
         internal const string DriverSource = "https://github.com/mullvad/win-split-tunnel/tree/v1.3.0.0";
         private static string DriverPath { get { return Path.Combine(Environment.SystemDirectory, "drivers", DriverService + ".sys"); } }
+        internal static bool CanUseDriver
+        {
+            get
+            {
+                return DriverPresent || Assembly.GetExecutingAssembly().GetManifestResourceInfo("GoyDPI.WarpApps.sys") != null;
+            }
+        }
+
         internal static bool DriverPresent { get { return File.Exists(DriverPath); } }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]

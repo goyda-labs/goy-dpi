@@ -50,9 +50,9 @@ namespace GoyDPI
 
         internal static string[] ServiceDomains()
         {
-            return TgBridge.RelayChoices().Concat(new[]
+            return TgBridge.RelayChoices().Concat(WarpTunnel.RegistrationHosts()).Concat(new[]
             {
-                "web.telegram.org", "warp-workers.warp-api.cfd", "api.github.com", "github.com",
+                "web.telegram.org", "warp-generation-config.github.io", "api.github.com", "github.com",
                 "raw.githubusercontent.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
                 "cdn.jsdelivr.net", "fastly.jsdelivr.net", "testingcf.jsdelivr.net", "gcore.jsdelivr.net"
             }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
