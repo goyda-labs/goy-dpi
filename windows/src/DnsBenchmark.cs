@@ -120,7 +120,7 @@ namespace GoyDPI
             internal string ChatGptCountry, ChatGptIp;
             internal int WebAnswers { get { return WebChecks.Count(index => Web[index] != null && Web[index].Ok); } }
             internal bool VerifiedForeignChatGpt { get { return IsForeignCountry(ChatGptCountry) &&
-                Web[2] != null && Web[2].Ok && IsEligibleRoute(Web[2].Route); } }
+                ServiceAvailable(this, 2); } }
             internal int ControlAnswers { get { return Answers[0] + Answers[1]; } }
             internal long Median;
         }
@@ -141,21 +141,90 @@ namespace GoyDPI
             return Resolvers.Where(row => IsPublicWebAddress(row[1])).ToArray();
         }
 
-        internal static Result[] Recommend(Result[] results)
+        internal static bool ServiceAvailable(Result row, int index, bool requireWarp = false)
+        {
+            ProbeResult web = row.Web[index];
+            return web != null && web.Ok && (requireWarp ? web.Route == "WARP" : IsEligibleRoute(web.Route)) &&
+                (index != 2 || row.ChatGptCountry != "RU");
+        }
+
+        internal static Result[] Recommend(Result[] results, bool requireWarp = false)
         {
             return results.Where(row => IsUdpServer(row.Address) && row.ControlAnswers == Attempts * 2 &&
-                    row.VerifiedForeignChatGpt && row.Web[4] != null && row.Web[4].Ok && IsEligibleRoute(row.Web[4].Route) &&
-                    row.Answers.Skip(2).All(count => count > 0))
-                .OrderByDescending(row => row.Answers.Sum()).ThenBy(row => row.Median)
+                    ServiceAvailable(row, 2, requireWarp) && ServiceAvailable(row, 4, requireWarp) &&
+                    row.Answers[2] == Attempts && row.Answers[4] == Attempts &&
+                    (!requireWarp || IsWarpAddress(row.Address)))
+                .OrderByDescending(row => row.VerifiedForeignChatGpt)
+                .ThenByDescending(row => row.Answers.Sum()).ThenBy(row => row.Median)
                 .ThenBy(row => row.Address, StringComparer.Ordinal).Take(2).ToArray();
         }
 
-        internal static async Task<Result[]> Run(int timeout, bool smartOnly, CancellationToken cancellation, IProgress<Result> progress)
+        private static bool IsWarpAddress(string value)
+        {
+            var adapter = Net.BestInterface(value);
+            return adapter != null && adapter.Name.Equals(WarpTunnel.Name, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static ProbeResult ProbeService(string host, IPAddress address, int timeout)
+        {
+            var elapsed = Stopwatch.StartNew();
+            var uri = new Uri("https://" + host + (host == "gemini.google.com" ? "/app" : "/"));
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            ProbeResult result = null;
+            while (visited.Count < 3 && visited.Add(uri.AbsoluteUri))
+            {
+                int remaining = timeout - (int)elapsed.ElapsedMilliseconds;
+                if (remaining <= 0) break;
+                result = ClassifyService(Net.ProbeAt(host, true, remaining, true, address,
+                    uri.PathAndQuery, captureBody: true));
+                Uri next;
+                if (result.HttpStatus < 300 || result.HttpStatus >= 400 ||
+                    result.Error == "Регион недоступен" || result.Error == "Требуется вход" ||
+                    string.IsNullOrEmpty(result.HttpLocation) || !Uri.TryCreate(uri, result.HttpLocation, out next) ||
+                    next.Scheme != Uri.UriSchemeHttps || !next.Host.Equals(host, StringComparison.OrdinalIgnoreCase) ||
+                    !next.IsDefaultPort || next.UserInfo.Length != 0) break;
+                uri = next;
+            }
+            return result ?? new ProbeResult { Error = "HTTPS · таймаут" };
+        }
+
+        internal static ProbeResult ClassifyService(ProbeResult result)
+        {
+            string body = result.ResponseBody ?? "";
+            string location = result.HttpLocation ?? "";
+            if (Regex.IsMatch(location, @"unsupported[-_]?country|country[-_]?not[-_]?supported|not[-_]?available[-_]?in[-_]?your",
+                    RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(body, @"""(?:code|error)""\s*:\s*""(?:unsupported_country(?:_region_territory)?|country_not_supported|region_not_supported)""",
+                    RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(body, @"<(title|h1)[^>]*>[^<]{0,100}(not available in your (country|region)|unsupported country)[^<]{0,100}</(title|h1)>",
+                    RegexOptions.IgnoreCase))
+            {
+                result.Ok = false;
+                result.Error = "Регион недоступен";
+            }
+            else if (result.HttpStatus >= 300 && result.HttpStatus < 400 &&
+                Regex.IsMatch(location, @"^https://(?:www\.)?google\.com/sorry(?:/|\?|$)", RegexOptions.IgnoreCase))
+            {
+                result.HttpChallenge = true;
+                result.Error = "Проверка Google";
+            }
+            else if (result.HttpChallenge)
+                result.Error = "Проверка браузера";
+            else if (result.HttpStatus >= 300 && result.HttpStatus < 400 &&
+                Regex.IsMatch(location, @"^https://(?:accounts\.google\.com|auth\.openai\.com)(?:/|$)", RegexOptions.IgnoreCase))
+                result.Error = "Требуется вход";
+            return result;
+        }
+
+        internal static async Task<Result[]> Run(int timeout, bool smartOnly, CancellationToken cancellation, IProgress<Result> progress,
+            bool warpAuto = false)
         {
             var webCache = new ConcurrentDictionary<string, Lazy<ProbeResult>>();
             using (var gate = new SemaphoreSlim(16))
             {
-                var tasks = Resolvers.Where(row => !smartOnly || SmartEndpoints.Contains(row[1])).Select(async entry =>
+                var tasks = Resolvers.Where(row => !smartOnly || SmartEndpoints.Contains(row[1]) ||
+                    (warpAuto && (row[1] == "1.1.1.1" || row[1] == "8.8.8.8" || row[1] == "9.9.9.9")))
+                    .Where(row => !warpAuto || IsUdpServer(row[1])).Select(async entry =>
                 {
                     await gate.WaitAsync(cancellation).ConfigureAwait(false);
                     try
@@ -178,6 +247,31 @@ namespace GoyDPI
             }
         }
 
+        internal static Result CheckServices(Func<string, IPAddress[]> resolve, int timeout, CancellationToken token)
+        {
+            var result = new Result();
+            foreach (int index in WebChecks)
+            {
+                token.ThrowIfCancellationRequested();
+                result.Addresses[index] = string.Join(", ", resolve(Hosts[index]).Select(address => address.ToString()));
+            }
+            CheckWeb(result, timeout, token, new ConcurrentDictionary<string, Lazy<ProbeResult>>());
+            return result;
+        }
+
+        private static int ServicePriority(ProbeResult result, int index, string country)
+        {
+            if (result == null) return 0;
+            if (result.Ok && IsEligibleRoute(result.Route))
+            {
+                if (index != 2 || IsForeignCountry(country)) return 6;
+                return country == null ? 5 : 4;
+            }
+            if (result.Ok) return 3;
+            if (result.Error == "Регион недоступен" || result.HttpChallenge || result.HttpStatus != 0) return 2;
+            return 1;
+        }
+
         private static void CheckWeb(Result row, int timeout, CancellationToken cancellation,
             ConcurrentDictionary<string, Lazy<ProbeResult>> cache)
         {
@@ -186,27 +280,23 @@ namespace GoyDPI
                 if (string.IsNullOrEmpty(row.Addresses[index])) continue;
                 string host = Hosts[index];
                 foreach (string value in row.Addresses[index].Split(new[] { ", " }, StringSplitOptions.RemoveEmptyEntries)
-                    .Where(IsPublicWebAddress).Take(index == 2 ? 8 : 2))
+                    .Where(IsPublicWebAddress).Take(8))
                 {
                     cancellation.ThrowIfCancellationRequested();
                     row.WebAttempts[index]++;
                     var probe = cache.GetOrAdd(host + "|" + value, key => new Lazy<ProbeResult>(
-                        () => Net.ProbeAt(host, true, timeout, true, IPAddress.Parse(value),
-                            host == "gemini.google.com" ? "/app" : "/"))).Value;
+                        () => ProbeService(host, IPAddress.Parse(value), timeout))).Value;
                     string country = null, exitIp = null;
-                    if (index == 2 && probe.HttpStatus != 0)
+                    if (index == 2 && (probe.Ok || probe.HttpChallenge))
                     {
                         var trace = cache.GetOrAdd(host + "|trace|" + value, key => new Lazy<ProbeResult>(
                             () => Net.ProbeAt(host, true, timeout, true, IPAddress.Parse(value), "/cdn-cgi/trace", true))).Value;
                         if (trace.Ok && trace.Route == probe.Route)
                             ReadServiceLocation(trace.ResponseBody, out country, out exitIp);
                     }
-                    var previous = row.Web[index];
-                    bool preferred = probe.Ok && IsEligibleRoute(probe.Route) && (index != 2 || IsForeignCountry(country));
-                    if (preferred || previous == null || (probe.Ok && (!previous.Ok || (index == 2 &&
-                            country != null && row.ChatGptCountry == null))) ||
-                        (!previous.Ok && (probe.HttpChallenge || (previous.HttpStatus == 0 && probe.HttpStatus != 0) ||
-                            (index == 2 && country != null && row.ChatGptCountry == null))))
+                    int priority = ServicePriority(probe, index, country);
+                    int previous = ServicePriority(row.Web[index], index, index == 2 ? row.ChatGptCountry : null);
+                    if (priority > previous)
                     {
                         row.Web[index] = probe;
                         row.WebAddress[index] = value;
@@ -216,7 +306,7 @@ namespace GoyDPI
                             row.ChatGptIp = exitIp;
                         }
                     }
-                    if (preferred) break;
+                    if (priority == 6) break;
                 }
             }
         }
@@ -458,7 +548,7 @@ namespace GoyDPI
                     {
                         localStatus.Text = "Запуск локального DNS…";
                         bool generalReady = await serviceDns.Start(chatDns, geminiDns, generalDns);
-                        localStatus.Text = "127.0.0.1:" + ServiceDnsProxy.Port + " · DNS ChatGPT ответил" +
+                        localStatus.Text = "127.0.0.1:" + ServiceDnsProxy.Port + " · DNS сервисов ответил" +
                             (generalReady ? " · общий DNS ответил" : " · общий DNS не ответил");
                     }
                 }
@@ -466,7 +556,7 @@ namespace GoyDPI
                 finally
                 {
                     localButton.Content = serviceDns.Running ? "Остановить DNS" : "Запустить DNS";
-                    localButton.IsEnabled = serviceDns.Running || chatDns.Length > 0;
+                    localButton.IsEnabled = serviceDns.Running || chatDns.Length > 0 || geminiDns.Length > 0;
                     start.IsEnabled = true;
                 }
             };
@@ -566,20 +656,21 @@ namespace GoyDPI
                         .ThenBy(row => row.Median).ToArray();
                     generalDns = responsive.Where(row => DnsBenchmark.IsUdpServer(row.Address))
                         .Select(row => row.Address).FirstOrDefault() ?? "1.1.1.1";
-                    chatDns = responsive.Where(row => row.VerifiedForeignChatGpt).Take(2).Select(row => row.Address).ToArray();
-                    geminiDns = responsive.Where(row => row.Web[4] != null && row.Web[4].Ok && row.Web[4].Route == "WARP")
+                    chatDns = responsive.Where(row => DnsBenchmark.ServiceAvailable(row, 2))
+                        .OrderByDescending(row => row.VerifiedForeignChatGpt).Take(2).Select(row => row.Address).ToArray();
+                    geminiDns = responsive.Where(row => DnsBenchmark.ServiceAvailable(row, 4))
                         .Take(2).Select(row => row.Address).ToArray();
-                    if (!serviceDns.Running) localStatus.Text = chatDns.Length > 0
+                    if (!serviceDns.Running) localStatus.Text = chatDns.Length > 0 || geminiDns.Length > 0
                         ? "DNS по сервисам готов к запуску · Windows DNS без изменений"
-                        : "DNS по сервисам · зарубежный выход ChatGPT не подтверждён";
+                        : "DNS по сервисам · HTTPS не подтверждён";
                     string first = best.Length == 0 ? primary.SelectedValue as string : best[0].Address;
                     string second = best.Length == 0 ? secondary.SelectedValue as string : best.Length == 2 ? best[1].Address : "";
                     FillWarpDnsOptions(primary, "Из профиля", first, results);
                     FillWarpDnsOptions(secondary, "Без резервного", second, results);
-                    if (best.Length > 0) savePair(first, second);
-                    else dnsHint.Text = results.Any(row => row.VerifiedForeignChatGpt)
-                        ? "Есть зарубежный выход для ChatGPT · ни один IPv4 DNS не прошёл остальные проверки"
-                        : "Зарубежный выход для ChatGPT без стороннего VPN не подтверждён · DNS не изменён";
+                    if (best.Length > 0) dnsHint.Text = "DNS рекомендован · нажмите «Сохранить»";
+                    else if (results.Any(row => row.ControlAnswers > 0 && row.Web.Any(probe => probe != null && probe.HttpChallenge)))
+                        dnsHint.Text = "DNS отвечает · нужна проверка в браузере";
+                    else dnsHint.Text = "HTTPS обоих сервисов не подтверждён";
                     status.Text = "DNS ответил: " + results.Count(row => row.Answers.Any(count => count > 0)) + " / " + results.Length
                         + " · зарубежный ChatGPT: " + results.Count(row => row.VerifiedForeignChatGpt)
                         + " · Gemini HTTPS: " + results.Count(row => row.Web[4] != null && row.Web[4].Ok);
@@ -608,7 +699,7 @@ namespace GoyDPI
                         scope.IsEnabled = true;
                         copyReport.IsEnabled = displayedResults.Count > 0;
                         primary.IsEnabled = secondary.IsEnabled = saveDns.IsEnabled = true;
-                        localButton.IsEnabled = serviceDns.Running || chatDns.Length > 0;
+                        localButton.IsEnabled = serviceDns.Running || chatDns.Length > 0 || geminiDns.Length > 0;
                     }
                 }
             };
@@ -708,7 +799,7 @@ namespace GoyDPI
                     if (host == 2 || host == 4)
                     {
                         var web = result.Web[host];
-                        bool verified = host == 2 ? result.VerifiedForeignChatGpt : web != null && web.Ok && web.Route == "WARP";
+                        bool verified = DnsBenchmark.ServiceAvailable(result, host);
                         cell.Foreground = B(verified ? "#79E5B6" :
                             web != null && (web.HttpChallenge || (host == 2 && web.HttpStatus == 403) ||
                                 (web.Ok && (host != 2 || result.ChatGptCountry != "RU")))
@@ -742,8 +833,10 @@ namespace GoyDPI
         {
             var probe = row.Web[2];
             if (probe == null || row.ChatGptCountry == null)
-                return probe != null && probe.HttpStatus == 403 ? "403 · ?" : DnsWebLabel(probe);
-            if (probe.Ok) return row.ChatGptCountry;
+                return DnsWebLabel(probe);
+            if (probe.Error == "Регион недоступен" || probe.HttpChallenge || probe.Error == "Требуется вход")
+                return DnsWebLabel(probe);
+            if (probe.Ok) return row.ChatGptCountry == "RU" ? "HTTPS · RU" : "HTTPS · " + row.ChatGptCountry;
             return row.ChatGptCountry + (probe.HttpStatus >= 300 ? " · " + probe.HttpStatus : " · ?");
         }
 
@@ -751,7 +844,9 @@ namespace GoyDPI
         {
             if (probe == null) return "—";
             if (probe.Ok) return "HTTPS ✓";
-            if (probe.HttpChallenge) return "Браузер";
+            if (probe.Error == "Регион недоступен" || probe.Error == "Требуется вход" ||
+                probe.Error == "Проверка Google") return probe.Error;
+            if (probe.HttpChallenge) return "Проверка браузера";
             if (probe.HttpStatus >= 300) return "HTTP " + probe.HttpStatus;
             return probe.Error == "TCP" || probe.Error == "TLS" ? probe.Error : "HTTPS —";
         }

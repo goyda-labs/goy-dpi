@@ -2,48 +2,40 @@
 param(
     [string]$ZapretSource = 'D:\zapret-discord-youtube-1.10.4',
     [string]$OutputName = 'GoyDPI.exe',
-    [string]$Zapret2Archive
+    [string]$Zapret2Archive,
+    [switch]$WithoutWarpAppsDriver
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $src = Join-Path $here 'src'
 $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $wpf = Join-Path $fw 'WPF'
-$ico = Join-Path $src 'app.ico'
+$dist = Join-Path $here 'dist'
+New-Item -ItemType Directory -Force -Path $dist | Out-Null
+if ($WithoutWarpAppsDriver -and $OutputName -eq 'GoyDPI.exe') { $OutputName = 'GoyDPI-Dev.exe' }
+$ico = Join-Path $dist 'app.ico'
+$launcherIcon = Join-Path (Split-Path $here -Parent) 'android/app/src/main/res/drawable-nodpi/goydpi_launcher.png'
 
 Add-Type -AssemblyName System.Drawing
 $sizes = 16, 24, 32, 48, 256
-$images = foreach ($s in $sizes) {
-    $bmp = New-Object Drawing.Bitmap $s, $s
-    $g = [Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = 'AntiAlias'
-    $r = [single]($s * 0.22)
-    $d = $r * 2
-    $m = [single]($s - 1)
-    $path = New-Object Drawing.Drawing2D.GraphicsPath
-    $path.AddArc(0, 0, $d, $d, 180, 90)
-    $path.AddArc($m - $d, 0, $d, $d, 270, 90)
-    $path.AddArc($m - $d, $m - $d, $d, $d, 0, 90)
-    $path.AddArc(0, $m - $d, $d, $d, 90, 90)
-    $path.CloseFigure()
-    $bg = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(76, 194, 255))
-    $g.FillPath($bg, $path)
-    $bolt = @(
-        (New-Object Drawing.PointF ($s * 0.57), ($s * 0.12)),
-        (New-Object Drawing.PointF ($s * 0.26), ($s * 0.56)),
-        (New-Object Drawing.PointF ($s * 0.47), ($s * 0.56)),
-        (New-Object Drawing.PointF ($s * 0.41), ($s * 0.88)),
-        (New-Object Drawing.PointF ($s * 0.74), ($s * 0.42)),
-        (New-Object Drawing.PointF ($s * 0.53), ($s * 0.42))
-    )
-    $fg = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(6, 32, 46))
-    $g.FillPolygon($fg, [Drawing.PointF[]]$bolt)
-    $g.Dispose()
-    $ms = New-Object IO.MemoryStream
-    $bmp.Save($ms, [Drawing.Imaging.ImageFormat]::Png)
-    $bmp.Dispose()
-    , $ms.ToArray()
-}
+$launcher = [Drawing.Image]::FromFile($launcherIcon)
+try {
+    $images = foreach ($s in $sizes) {
+        $bmp = New-Object Drawing.Bitmap $s, $s
+        $g = [Drawing.Graphics]::FromImage($bmp)
+        $ms = New-Object IO.MemoryStream
+        try {
+            $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $g.DrawImage($launcher, 0, 0, $s, $s)
+            $bmp.Save($ms, [Drawing.Imaging.ImageFormat]::Png)
+            , $ms.ToArray()
+        } finally {
+            $ms.Dispose()
+            $g.Dispose()
+            $bmp.Dispose()
+        }
+    }
+} finally { $launcher.Dispose() }
 $out = New-Object IO.MemoryStream
 $w = New-Object IO.BinaryWriter $out
 $w.Write([uint16]0); $w.Write([uint16]1); $w.Write([uint16]$sizes.Count)
@@ -81,8 +73,6 @@ try {
     }
 } finally { $zip.Dispose() }
 
-$dist = Join-Path $here 'dist'
-New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $exe = Join-Path $dist $OutputName
 # Package the pinned upstream binaries and translate the two upstream example launchers
 # to argument files consumed directly by the elevated helper.
@@ -142,18 +132,23 @@ if ($LASTEXITCODE -ne 0) { throw "WARP controller build failed with code $LASTEX
 Remove-Item -LiteralPath $obj
 $cscArgs = @('/nologo', '/target:winexe', '/optimize+', '/platform:x64', '/codepage:65001', '/warn:3',
     "/out:`"$exe`"", "/win32icon:`"$ico`"", "/win32manifest:`"$src\app.manifest`"",
-    "/resource:`"$src\Main.xaml`",GoyDPI.Main.xaml", "/resource:`"$payload`",GoyDPI.Payload.zip") + $refs + @("`"$src\Core.cs`"", "`"$src\Lists.cs`"", "`"$src\Widget.cs`"", "`"$src\ListsPage.cs`"", "`"$src\Telegram.cs`"", "`"$src\TgBridge.cs`"", "`"$src\TelegramCard.cs`"", "`"$src\Warp.cs`"")
-$driver = Join-Path $dist 'route-test\WarpSplitVm.zip'
-$driverFile = Join-Path $dist 'mullvad-split-tunnel.sys'
-$driverZip = [IO.Compression.ZipFile]::OpenRead($driver)
-try {
-    [IO.Compression.ZipFileExtensions]::ExtractToFile($driverZip.GetEntry('mullvad-split-tunnel.sys'), $driverFile, $true)
-} finally { $driverZip.Dispose() }
-if ((Get-FileHash -LiteralPath $driverFile -Algorithm SHA256).Hash -ne '10CF25BBCFE51FD663A1FEC88A98E9B858F3A579589BB2EC496B66E4FDD1B201') {
-    throw 'Mullvad driver checksum mismatch.'
+    "/resource:`"$src\Main.xaml`",GoyDPI.Main.xaml", "/resource:`"$payload`",GoyDPI.Payload.zip") + $refs + @("`"$src\Core.cs`"", "`"$src\Lists.cs`"", "`"$src\Widget.cs`"", "`"$src\ListsPage.cs`"", "`"$src\Telegram.cs`"", "`"$src\TgBridge.cs`"", "`"$src\TelegramCard.cs`"", "`"$src\Warp.cs`"", "`"$src\WarpFailover.cs`"")
+if ($WithoutWarpAppsDriver) {
+    Write-Warning 'Development build: embedded WARP application driver omitted.'
+} else {
+    $driver = Join-Path $dist 'route-test\WarpSplitVm.zip'
+    $driverFile = Join-Path $dist 'mullvad-split-tunnel.sys'
+    $driverZip = [IO.Compression.ZipFile]::OpenRead($driver)
+    try {
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($driverZip.GetEntry('mullvad-split-tunnel.sys'), $driverFile, $true)
+    } finally { $driverZip.Dispose() }
+    if ((Get-FileHash -LiteralPath $driverFile -Algorithm SHA256).Hash -ne '10CF25BBCFE51FD663A1FEC88A98E9B858F3A579589BB2EC496B66E4FDD1B201') {
+        throw 'Mullvad driver checksum mismatch.'
+    }
+    $cscArgs += "/resource:`"$driverFile`",GoyDPI.WarpApps.sys"
 }
 $cscArgs += "/resource:`"$zapret2Payload`",GoyDPI.Zapret2.zip"
-$cscArgs += '/define:WIDGET', "/resource:`"$driverFile`",GoyDPI.WarpApps.sys",
+$cscArgs += '/define:WIDGET',
     "/resource:`"$controller`",GoyDPI.WarpApps.exe", "`"$src\WarpApps.cs`"", "`"$src\SplitVmSetup.cs`""
 $rsp = Join-Path $env:TEMP 'goydpi-build.rsp'
 $relay = Join-Path $dist 'ZapretTelegramRelay.exe'

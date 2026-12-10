@@ -26,8 +26,8 @@ using Microsoft.Win32;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.6.2")]
 [assembly: AssemblyTitle("GoyDPI")]
 [assembly: AssemblyProduct("GoyDPI")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
 
 namespace GoyDPI
 {
@@ -89,9 +89,18 @@ namespace GoyDPI
     {
         public string Name;
         public string Path;
+        internal readonly List<string> Aliases = new List<string>();
+
+        internal bool MatchesName(string name)
+        {
+            return string.Equals(Name, name, StringComparison.OrdinalIgnoreCase) ||
+                Aliases.Contains(name, StringComparer.OrdinalIgnoreCase);
+        }
+
         public int DiscordOk, DiscordTotal, YoutubeOk, YoutubeTotal, OtherOk, OtherTotal;
         public bool HasScore, IsBest, Picked;
         public int LatencyMs;
+        internal int ReachableHosts;
         public int Score { get { return DiscordOk * 3 + YoutubeOk * 3 + OtherOk; } }
 
         public string ShortName
@@ -127,7 +136,7 @@ namespace GoyDPI
         public bool Ok;
         public int TcpMs, TlsMs, HttpStatus;
         public bool HttpChallenge;
-        internal string ResponseBody;
+        internal string ResponseBody, HttpLocation;
         public string Error = "";
         public string Route = "";
     }
@@ -137,6 +146,7 @@ namespace GoyDPI
         public string Tag, ZipUrl, Sha256, PageUrl;
         public long Size;
         public bool IsNewer;
+        internal UpdateInfo Flowseal;
     }
 
     public static class Zapret
@@ -176,13 +186,45 @@ namespace GoyDPI
             if (zapret2) list.AddRange(Bundle.Zapret2Strategies());
             else if (IsRoot(root))
                 foreach (string f in Directory.GetFiles(root, "general*.bat"))
-                    list.Add(new StrategyInfo { Name = Path.GetFileNameWithoutExtension(f), Path = f });
+                {
+                    if (TryReadLauncher(f, false) != null)
+                        list.Add(new StrategyInfo { Name = Path.GetFileNameWithoutExtension(f), Path = f });
+                }
             ApplyPickResults(list, zapret2);
-            return list
-                .OrderByDescending(s => s.IsBest)
+            var ordered = list.OrderByDescending(s => s.IsBest)
                 .ThenByDescending(s => s.HasScore ? s.Score : -1)
-                .ThenBy(s => Regex.Replace(s.Name, @"\d+", m => m.Value.PadLeft(6, '0')), StringComparer.OrdinalIgnoreCase)
-                .ToList();
+                .ThenBy(s => Regex.Replace(s.Name, @"\d+", m => m.Value.PadLeft(6, '0')), StringComparer.OrdinalIgnoreCase);
+            return DeduplicateStrategies(ordered, strategy => zapret2 ? Bundle.ReadZapret2Args(root, strategy)
+                : BuildArgs(root, strategy.Path));
+        }
+
+        internal static List<StrategyInfo> DeduplicateStrategies(IEnumerable<StrategyInfo> strategies,
+            Func<StrategyInfo, string> readArgs)
+        {
+            var unique = new List<StrategyInfo>();
+            var byArguments = new Dictionary<string, StrategyInfo>(StringComparer.Ordinal);
+            foreach (var strategy in strategies)
+            {
+                string args;
+                try { args = readArgs(strategy); }
+                catch (IOException) { unique.Add(strategy); continue; }
+                catch (UnauthorizedAccessException) { unique.Add(strategy); continue; }
+                catch (InvalidOperationException) { unique.Add(strategy); continue; }
+
+                // Preserve whitespace within quotes and all argument ordering. WireGuard remains manual.
+                string key = Regex.Replace(args.Trim(), @"""[^""]*""|[ 	]+", match =>
+                    match.Value[0] == '"' ? match.Value : " ");
+                if (strategy.Name == Bundle.Zapret2WireGuard) key = "wireguard|" + key;
+                StrategyInfo first;
+                if (byArguments.TryGetValue(key, out first))
+                    first.Aliases.Add(strategy.Name);
+                else
+                {
+                    byArguments.Add(key, strategy);
+                    unique.Add(strategy);
+                }
+            }
+            return unique;
         }
 
         private static void ApplyPickResults(List<StrategyInfo> list, bool zapret2)
@@ -235,13 +277,21 @@ namespace GoyDPI
         }
 
         /// <summary>Returns the winws arguments from a strategy .bat, expanded exactly as cmd.exe would.</summary>
+        internal static string TryReadLauncher(string path, bool zapret2)
+        {
+            string text = Regex.Replace(File.ReadAllText(path, Encoding.UTF8), @"\^[ \t]*\r?\n", " ");
+            string exe = zapret2 ? "winws2" : "winws";
+            Match launch = Regex.Match(text, "^start \"zapret: %~n0\" /min \"%BIN%" + exe + "\\.exe\"[ \t]+(.+?)\\s*$",
+                RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            return launch.Success ? launch.Groups[1].Value : null;
+        }
+
         public static string BuildArgs(string root, string batPath)
         {
-            string text = Regex.Replace(File.ReadAllText(batPath, Encoding.UTF8), @"\^\r?\n", "");
-            Match m = Regex.Match(text, "^start \"zapret: %~n0\" /min \"%BIN%winws\\.exe\"\\s*(.+?)\\s*$", RegexOptions.Multiline);
-            if (!m.Success) throw new InvalidOperationException("Не удалось разобрать стратегию " + Path.GetFileName(batPath));
+            string launcher = TryReadLauncher(batPath, false);
+            if (launcher == null) throw new InvalidOperationException("Не удалось разобрать стратегию " + Path.GetFileName(batPath));
             string full = root.TrimEnd('\\') + "\\";
-            string args = m.Groups[1].Value
+            string args = launcher
                 .Replace("%BIN%", full + "bin\\")
                 .Replace("%LISTS%", full + "lists\\")
                 .Replace("%GameFilterTCP%", "12")
@@ -440,7 +490,7 @@ namespace GoyDPI
         }
 
         // Blocks often pass the TLS handshake and then freeze after ~16 KB, so "deep" also reads real data.
-        private static bool ReadBody(SslStream stream, string host, int timeout, bool requireHttpSuccess, string path, ProbeResult result, bool captureBody)
+        private static bool ReadBody(SslStream stream, string host, int timeout, bool requireHttpSuccess, string path, ProbeResult result, bool captureBody, bool detectBlockPage)
         {
             try
             {
@@ -458,7 +508,7 @@ namespace GoyDPI
                     {
                         int n = stream.Read(buffer, 0, buffer.Length);
                         if (n <= 0) break;
-                        if (requireHttpSuccess && headers != null && headers.Length < readLimit)
+                        if ((requireHttpSuccess || detectBlockPage) && headers != null && headers.Length < readLimit)
                         {
                             headers.Append(Encoding.ASCII.GetString(buffer, 0, Math.Min(n, readLimit - headers.Length)));
                             string response = headers.ToString();
@@ -468,9 +518,14 @@ namespace GoyDPI
                                 var status = Regex.Match(response, @"^HTTP/1\.[01] (\d{3})(?: |\r\n)");
                                 int code;
                                 if (status.Success && int.TryParse(status.Groups[1].Value, out code)) result.HttpStatus = code;
-                                result.HttpChallenge = Regex.IsMatch(response.Substring(0, end),
+                                string header = response.Substring(0, end);
+                                var location = Regex.Match(header, @"^Location:[ 	]*([^\r\n]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                                if (location.Success) result.HttpLocation = location.Groups[1].Value.Trim();
+                                result.HttpChallenge = Regex.IsMatch(header,
                                     @"^cf-mitigated:[ \t]*challenge[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-                                if (result.HttpStatus >= 300 || result.HttpChallenge) return false;
+                                if (result.HttpChallenge || (requireHttpSuccess && result.HttpStatus >= 300) ||
+                                    (detectBlockPage && (result.HttpStatus == 403 || result.HttpStatus == 451 || result.HttpStatus >= 500)))
+                                    return false;
                                 if (body != null) body.Append(response.Substring(end + 4));
                                 headers = null;
                             }
@@ -479,8 +534,9 @@ namespace GoyDPI
                             body.Append(Encoding.ASCII.GetString(buffer, 0, n));
                         total += n;
                     }
-                    if (body != null && total < readLimit) result.ResponseBody = body.ToString();
-                    return total > 0 && (!requireHttpSuccess || (result.HttpStatus >= 200 && result.HttpStatus < 300));
+                    if (body != null && headers == null) result.ResponseBody = body.ToString();
+                    return total > 0 && (!detectBlockPage || result.HttpStatus > 0) &&
+                        (!requireHttpSuccess || (result.HttpStatus >= 200 && result.HttpStatus < 300));
                 });
                 return read.Wait(timeout) && read.Result;
             }
@@ -500,7 +556,7 @@ namespace GoyDPI
         }
 
         internal static ProbeResult ProbeAt(string host, bool deep, int timeout, bool requireHttpSuccess, IPAddress selectedAddress,
-            string path = "/", bool captureBody = false)
+            string path = "/", bool captureBody = false, bool detectBlockPage = false, IPAddress sourceAddress = null)
         {
             var deadline = Stopwatch.StartNew();
             Func<int> remaining = () => Math.Max(0, timeout - (int)deadline.ElapsedMilliseconds);
@@ -523,6 +579,7 @@ namespace GoyDPI
                         : IsVpn(adapter) ? "VPN" : "напрямую";
 
                 client = new TcpClient(AddressFamily.InterNetwork);
+                if (sourceAddress != null) client.Client.Bind(new IPEndPoint(sourceAddress, 0));
                 client.ReceiveTimeout = timeout;
                 client.SendTimeout = timeout;
                 Stopwatch sw = Stopwatch.StartNew();
@@ -538,7 +595,7 @@ namespace GoyDPI
                 Task auth = Task.Run(() => stream.AuthenticateAsClient(host, null, protocols, false));
                 if (!auth.Wait(remaining())) { r.Error = "TLS"; return r; }
                 r.TlsMs = (int)sw.ElapsedMilliseconds;
-                if (deep && !ReadBody(stream, host, remaining(), requireHttpSuccess, path, r, captureBody))
+                if (deep && !ReadBody(stream, host, remaining(), requireHttpSuccess, path, r, captureBody, detectBlockPage))
                 {
                     r.Error = r.HttpChallenge ? "Проверка браузера" :
                         r.HttpStatus >= 300 ? "HTTP " + r.HttpStatus : "HTTP / данные";
@@ -581,11 +638,12 @@ namespace GoyDPI
             return bits.ToString("0") + " бит/с";
         }
 
-        public static string Size(long bytes)
+        public static string Size(long bytes, bool binaryUnits = false)
         {
-            if (bytes >= 1L << 30) return (bytes / (double)(1L << 30)).ToString("0.00") + " ГБ";
-            if (bytes >= 1L << 20) return (bytes / (double)(1L << 20)).ToString("0.0") + " МБ";
-            if (bytes >= 1L << 10) return (bytes / (double)(1L << 10)).ToString("0") + " КБ";
+            if (binaryUnits && bytes >= 1L << 40) return (bytes / (double)(1L << 40)).ToString("0.00") + " ТиБ";
+            if (bytes >= 1L << 30) return (bytes / (double)(1L << 30)).ToString("0.00") + (binaryUnits ? " ГиБ" : " ГБ");
+            if (bytes >= 1L << 20) return (bytes / (double)(1L << 20)).ToString("0.0") + (binaryUnits ? " МиБ" : " МБ");
+            if (bytes >= 1L << 10) return (bytes / (double)(1L << 10)).ToString("0") + (binaryUnits ? " КиБ" : " КБ");
             return bytes + " Б";
         }
     }
@@ -599,8 +657,15 @@ namespace GoyDPI
         public const string Zapret2WireGuard = "zapret2 (WireGuard)";
         private const string Zapret2Payload = "GoyDPI.Zapret2.zip";
 
-        internal static List<StrategyInfo> Zapret2Strategies()
+        internal static List<StrategyInfo> Zapret2Strategies(string runtime = null)
         {
+            string active = runtime ?? FindZapret2(DefaultBase);
+            string directory = active == null ? null : Path.Combine(active, "strategies");
+            if (directory != null && Directory.Exists(directory))
+                return Directory.GetFiles(directory, "*.args")
+                    .Select(path => new StrategyInfo { Name = Path.GetFileNameWithoutExtension(path),
+                        Path = Path.Combine("strategies", Path.GetFileName(path)) }).ToList();
+
             using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(Zapret2Payload))
             using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
                 return zip.Entries.Where(e => e.FullName.StartsWith("strategies/", StringComparison.Ordinal)
@@ -657,15 +722,24 @@ namespace GoyDPI
             return current == null ? BundledZapret2Version : Path.GetFileName(current).Substring("zapret2-v".Length).Split('-')[0];
         }
 
-        private static void UpdateZapret2(string baseDir, string expectedTag)
+        internal static string FlowsealVersion(string baseDir)
+        {
+            string runtime = FindZapret2(baseDir);
+            if (runtime == null) return "";
+            try { return File.ReadAllText(Path.Combine(runtime, "flowseal-version.txt")).Trim(); }
+            catch (IOException) { return ""; }
+            catch (UnauthorizedAccessException) { return ""; }
+        }
+
+        private static void UpdateZapret2(string baseDir, string expectedTag, string expectedFlowseal)
         {
             LockBase(baseDir);
             using (FileStream updateLock = new FileStream(Path.Combine(baseDir, "zapret2-update.lock"),
                 FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
             {
                 string local = Zapret2Version(baseDir);
-                UpdateInfo info = Updater.Check(local, true).GetAwaiter().GetResult();
-                if (!info.IsNewer || info.Tag != expectedTag)
+                UpdateInfo info = Updater.CheckZapret2(local, FlowsealVersion(baseDir)).GetAwaiter().GetResult();
+                if (!info.IsNewer || info.Tag != expectedTag || info.Flowseal.Tag != expectedFlowseal)
                     throw new InvalidOperationException("Релиз изменился. Проверьте обновления ещё раз.");
                 if (!Regex.IsMatch(info.Tag ?? "", @"\Av[0-9]+(?:\.[0-9]+){1,3}\z"))
                     throw new InvalidOperationException("Неожиданный формат версии zapret2");
@@ -684,7 +758,9 @@ namespace GoyDPI
                     using (var embedded = new ZipArchive(stream, ZipArchiveMode.Read))
                         Updater.Extract(embedded, staging, requireServiceMarker: false);
                     Updater.InstallZapret2Files(info, staging).GetAwaiter().GetResult();
-                    foreach (StrategyInfo strategy in Zapret2Strategies())
+                    Updater.InstallFlowsealStrategies(info.Flowseal, staging).GetAwaiter().GetResult();
+                    foreach (StrategyInfo strategy in Zapret.DeduplicateStrategies(Zapret2Strategies(staging),
+                        item => BuildZapret2Args(listRoot, staging, item)))
                     {
                         string args = BuildZapret2Args(listRoot, staging, strategy);
                         using (Process test = Process.Start(new ProcessStartInfo(Path.Combine(staging, "winws2.exe"), "--dry-run " + args)
@@ -715,7 +791,9 @@ namespace GoyDPI
                         if (previous.Running && previous.ImageName == "winws2.exe")
                         {
                             restarted = true;
-                            StartHidden(listRoot, previous.Strategy, baseDir, target, previous);
+                            string selected = Zapret2Strategies(target).Any(item => item.Name == previous.Strategy)
+                                ? previous.Strategy : Zapret2Default;
+                            StartHidden(listRoot, selected, baseDir, target, previous);
                         }
                         if (File.Exists(marker)) File.Replace(pendingMarker, marker, null);
                         else File.Move(pendingMarker, marker);
@@ -886,13 +964,17 @@ namespace GoyDPI
             string baseDir = Program.Arg(args, "--base") ?? DefaultBase;
             try
             {
+                if (Array.IndexOf(args, "--auto-config-dpi") >= 0)
+                    return AutoConfigureDpi(baseDir, Program.Arg(args, "--pending"), Program.Arg(args, "--cancel-file"),
+                        Net.ProbeTimeout(Program.Arg(args, "--probe-timeout")));
+
                 if (Array.IndexOf(args, "--auto-pick") >= 0)
                     return AutoPick(baseDir, Program.Arg(args, "--cancel-file"), Net.ProbeTimeout(Program.Arg(args, "--probe-timeout")),
                         Program.Arg(args, "--targets"), Array.IndexOf(args, "--zapret2") >= 0);
 
                 if (Array.IndexOf(args, "--update-runtime") >= 0 && Array.IndexOf(args, "--zapret2") >= 0)
                 {
-                    UpdateZapret2(baseDir, Program.Arg(args, "--tag"));
+                    UpdateZapret2(baseDir, Program.Arg(args, "--tag"), Program.Arg(args, "--flowseal-tag"));
                     ClearError(baseDir);
                     return 0;
                 }
@@ -929,7 +1011,7 @@ namespace GoyDPI
 
                 string start = Program.Arg(args, "--start");
                 bool removedByLegacyUpdate = Array.IndexOf(args, "--update-runtime") >= 0
-                    && !string.IsNullOrEmpty(start) && !Zapret.LoadStrategies(dest).Any(s => s.Name == start);
+                    && !string.IsNullOrEmpty(start) && !Zapret.LoadStrategies(dest).Any(s => s.MatchesName(start));
                 if (!string.IsNullOrEmpty(start) && !removedByLegacyUpdate)
                     StartHidden(dest, start, baseDir);
                 ClearError(baseDir);
@@ -944,7 +1026,8 @@ namespace GoyDPI
 
         internal static string PickFile(string baseDir, string name, bool zapret2)
         {
-            return Path.Combine(baseDir, name + (zapret2 ? "-zapret2-" + Zapret2Version(baseDir) : "") + ".txt");
+            return Path.Combine(baseDir, name + (zapret2 ? "-zapret2-" + Zapret2Version(baseDir) + "-" + FlowsealVersion(baseDir)
+                : "-zapret1-" + Zapret.ReadVersion(Find(baseDir))) + ".txt");
         }
 
         private static bool IsZapret2Strategy(string name)
@@ -1023,9 +1106,9 @@ namespace GoyDPI
             string executable = zapret2 ? "winws2.exe" : "winws.exe";
             if (zapret2)
             {
-                var preset = Zapret2Strategies().SingleOrDefault(s => s.Name == strategy);
-                if (preset == null) throw new InvalidOperationException("Стратегия zapret2 не найдена");
                 bin = zapret2Runtime ?? PrepareZapret2(baseDir);
+                var preset = Zapret2Strategies(bin).SingleOrDefault(s => s.Name == strategy);
+                if (preset == null) throw new InvalidOperationException("Стратегия zapret2 не найдена");
                 args = BuildZapret2Args(root, bin, preset);
             }
             else
@@ -1074,6 +1157,22 @@ namespace GoyDPI
             }
         }
 
+        internal static string ReadZapret2Args(string root, StrategyInfo strategy)
+        {
+            string runtime = FindZapret2(DefaultBase);
+            if (runtime != null && File.Exists(Path.Combine(runtime, strategy.Path)))
+                return BuildZapret2Args(root, runtime, strategy);
+
+            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(Zapret2Payload))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+            {
+                var entry = zip.GetEntry(strategy.Path.Replace('\\', '/'));
+                if (entry == null) throw new InvalidDataException("Стратегия zapret2 не найдена");
+                using (var reader = new StreamReader(entry.Open()))
+                    return reader.ReadToEnd();
+            }
+        }
+
         internal static string BuildZapret2Args(string root, string bin, StrategyInfo strategy)
         {
             string args = File.ReadAllText(Path.Combine(bin, strategy.Path)).Trim();
@@ -1086,7 +1185,9 @@ namespace GoyDPI
 
             if (strategy.Name != Zapret2WireGuard)
             {
-                const string youtube = " --hostlist=\"files\\list-youtube.txt\"";
+                string hostlist = strategy.Name.StartsWith("zapret2 (Flowseal ", StringComparison.Ordinal)
+                    ? " --hostlist=\"flowseal\\lists\\list-general.txt\""
+                    : " --hostlist=\"files\\list-youtube.txt\"";
                 string domains = option(ListTools.General, "--hostlist") + option(ListTools.TachyonDomains, "--hostlist")
                     + option(ListTools.WidgetServices, "--hostlist");
                 string subnets = option(ListTools.TachyonSubnets, "--ipset");
@@ -1094,9 +1195,9 @@ namespace GoyDPI
                 for (int i = 1; i < profiles.Length; i++)
                 {
                     string profile = profiles[i];
-                    if (!profile.Contains(youtube)) continue;
-                    profiles[i] = profile.Replace(youtube, youtube + domains);
-                    if (subnets.Length > 0) profiles[i] += " --new " + profile.Replace(youtube, subnets);
+                    if (!profile.Contains(hostlist)) continue;
+                    profiles[i] = profile.Replace(hostlist, hostlist + domains);
+                    if (subnets.Length > 0) profiles[i] += " --new " + profile.Replace(hostlist, subnets);
                 }
                 args = string.Join(" --new ", profiles);
             }
@@ -1138,7 +1239,7 @@ namespace GoyDPI
         {
             var result = new StrategyInfo { Name = name, DiscordTotal = discord, YoutubeTotal = youtube,
                 OtherTotal = hosts.Length - discord - youtube };
-            var tasks = hosts.Select(host => Task.Run(() => Net.Probe(host, true, timeout, strict))).ToArray();
+            var tasks = hosts.Select(host => Task.Run(() => Net.ProbeAt(host, true, timeout, strict, null, detectBlockPage: true))).ToArray();
             Task.WaitAll(tasks);
             var latency = new List<int>();
             for (int i = 0; i < tasks.Length; i++)
@@ -1148,6 +1249,7 @@ namespace GoyDPI
                     throw new InvalidOperationException("Маршрут проверки сменился на VPN");
                 report.Add(name + " | " + hosts[i] + " | " + (probe.Ok ? "OK " + (probe.TcpMs + probe.TlsMs) + " ms" : probe.Error));
                 if (!probe.Ok) continue;
+                result.ReachableHosts |= 1 << i;
                 latency.Add(probe.TcpMs + probe.TlsMs);
                 if (i < discord) result.DiscordOk++;
                 else if (i < discord + youtube) result.YoutubeOk++;
@@ -1157,7 +1259,53 @@ namespace GoyDPI
             return result;
         }
 
-        private static int AutoPick(string baseDir, string cancelFile, int timeout, string customTargets, bool zapret2)
+        internal static string AutoConfigDpiReport { get { return Path.Combine(DefaultBase, "auto-config-dpi.txt"); } }
+
+        private static int AutoConfigureDpi(string baseDir, string pending, string cancelFile, int timeout)
+        {
+            LockBase(baseDir);
+            string root = Find(baseDir) ?? PrepareListRoot(baseDir);
+            string reportPath = Path.Combine(baseDir, "auto-config-dpi.txt");
+            var report = new List<string> { "" };
+            File.WriteAllText(reportPath, "", Encoding.UTF8);
+            try
+            {
+                if (PickNetworkChanged() || Zapret.ReadProcess().IsService)
+                    throw new InvalidOperationException("Перед настройкой отключите VPN, WARP и внешнюю службу zapret");
+                if (File.Exists(cancelFile)) return 0;
+                ListTools.ApplyPending(root, pending);
+                report.Add("Списки применены");
+                StrategyInfo first = null, second = null;
+                AutoPick(baseDir, cancelFile, timeout, "", false, false, value => first = value);
+                if (File.Exists(cancelFile)) return 0;
+                AutoPick(baseDir, cancelFile, timeout, "", true, false, value => second = value);
+                if (File.Exists(cancelFile)) return 0;
+                foreach (var candidate in new[] { first, second })
+                    if (candidate != null) report.Add(string.Join("|", IsZapret2Strategy(candidate.Name) ? "zapret2" : "zapret1",
+                        candidate.Name, candidate.Score, candidate.LatencyMs));
+                var winner = new[] { first, second }.Where(item => item != null)
+                    .OrderByDescending(item => item.Score).ThenBy(item => item.LatencyMs).FirstOrDefault();
+                if (winner == null)
+                {
+                    report.Add("Улучшение относительно прямого подключения не подтверждено");
+                    return 0;
+                }
+                var previous = Zapret.ReadProcess();
+                try { StartHidden(root, winner.Name, baseDir); }
+                catch
+                {
+                    if (previous.Running && !string.IsNullOrEmpty(previous.Strategy))
+                        StartHidden(root, previous.Strategy, baseDir);
+                    throw;
+                }
+                report[0] = winner.Name;
+                return 0;
+            }
+            finally { File.WriteAllLines(reportPath, report, Encoding.UTF8); }
+        }
+
+        private static int AutoPick(string baseDir, string cancelFile, int timeout, string customTargets, bool zapret2,
+            bool applyWinner = true, Action<StrategyInfo> onWinner = null)
         {
             string root = Find(baseDir);
             if (zapret2 && root == null) root = PrepareListRoot(baseDir);
@@ -1182,9 +1330,23 @@ namespace GoyDPI
             string scoresPath = PickFile(baseDir, "autopick", zapret2);
             string winnerPath = PickFile(baseDir, "autopick-winner", zapret2);
             var chart = new Dictionary<string, StrategyInfo>();
-            var report = new List<string>();
+            var report = new List<string> { (zapret2 ? "zapret2" : "zapret1") + " · " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm zzz") };
             Func<bool> cancelled = () => !string.IsNullOrEmpty(cancelFile) && File.Exists(cancelFile);
-            Action verifyNetwork = () => { if (PickNetworkChanged()) throw new InvalidOperationException("Отключите VPN и WARP"); };
+            Func<string> route = () =>
+            {
+                var adapter = Net.BestInterface("1.1.1.1");
+                if (adapter == null) return "";
+                var ip = adapter.GetIPProperties();
+                return adapter.Id + "|" + string.Join(",", ip.GatewayAddresses.Select(item => item.Address.ToString())) +
+                    "|" + string.Join(",", ip.UnicastAddresses.Where(item => item.Address.AddressFamily ==
+                        AddressFamily.InterNetwork).Select(item => item.Address.ToString()));
+            };
+            string initialRoute = route();
+            Action verifyNetwork = () =>
+            {
+                if (PickNetworkChanged() || initialRoute.Length == 0 || route() != initialRoute)
+                    throw new InvalidOperationException("Сеть или маршрут изменились во время автоподбора");
+            };
             Action publish = () =>
             {
                 string temp = scoresPath + ".new";
@@ -1199,6 +1361,7 @@ namespace GoyDPI
                 File.WriteAllText(winnerPath, "", Encoding.UTF8);
                 publish();
                 File.WriteAllText(progress, prefix + "baseline||", Encoding.UTF8);
+                verifyNetwork();
                 KillWinws();
                 var baseline = PickMeasure("baseline", hosts, discord, youtube, timeout, strict, report);
                 verifyNetwork();
@@ -1214,7 +1377,9 @@ namespace GoyDPI
                     publish();
                 }
                 int needed = strict ? hosts.Length : Math.Max(1, baseline.Score + 1);
-                var top = chart.Values.Where(r => r.Score >= needed).OrderByDescending(r => r.Score)
+                Func<StrategyInfo, bool> qualifies = r =>
+                    r.Score >= needed && (r.ReachableHosts & baseline.ReachableHosts) == baseline.ReachableHosts;
+                var top = chart.Values.Where(qualifies).OrderByDescending(r => r.Score)
                     .ThenBy(r => r.LatencyMs).Take(3).ToArray();
                 var confirmed = new List<StrategyInfo>();
                 foreach (var candidate in top)
@@ -1226,15 +1391,22 @@ namespace GoyDPI
                     catch { report.Add(candidate.Name + " | повторный запуск не удался"); continue; }
                     var repeated = PickMeasure(candidate.Name + " [repeat]", hosts, discord, youtube, timeout, strict, report);
                     verifyNetwork();
-                    if (repeated.Score < needed) continue;
+                    if (!qualifies(repeated)) continue;
                     repeated.Name = candidate.Name;
-                    if (repeated.Score > candidate.Score) repeated = candidate;
+                    if (repeated.Score > candidate.Score ||
+                        (repeated.Score == candidate.Score && repeated.LatencyMs < candidate.LatencyMs)) repeated = candidate;
                     confirmed.Add(repeated);
                 }
                 if (!cancelled())
                 {
                     var best = confirmed.OrderByDescending(r => r.Score).ThenBy(r => r.LatencyMs).FirstOrDefault();
-                    if (best != null) winner = best.Name;
+                    if (best != null)
+                    {
+                        winner = best.Name;
+                        if (onWinner != null) onWinner(best);
+                        chart[winner] = best;
+                        publish();
+                    }
                 }
             }
             finally
@@ -1242,13 +1414,13 @@ namespace GoyDPI
                 try
                 {
                     File.WriteAllText(progress, prefix + "finish||", Encoding.UTF8);
-                    string selected = winner.Length > 0 ? winner : target;
+                    string selected = applyWinner && winner.Length > 0 ? winner : target;
                     if (selected.Length > 0)
                     {
                         try { StartHidden(root, selected, baseDir); }
                         catch
                         {
-                            if (winner.Length > 0 && target.Length > 0 && target != selected) StartHidden(root, target, baseDir);
+                            if (applyWinner && winner.Length > 0 && target.Length > 0 && target != selected) StartHidden(root, target, baseDir);
                             throw;
                         }
                     }
@@ -1257,7 +1429,8 @@ namespace GoyDPI
                 }
                 finally
                 {
-                    File.WriteAllLines(Path.Combine(baseDir, "autopick-detail.txt"), report, Encoding.UTF8);
+                    report.Add(cancelled() ? "Подбор отменён" : winner.Length > 0 ? "Лучший профиль: " + winner : "Улучшение не подтверждено");
+                    File.WriteAllLines(PickFile(baseDir, "autopick-detail", zapret2), report, Encoding.UTF8);
                     try { File.Delete(progress); } catch { }
                 }
             }
@@ -1297,9 +1470,16 @@ namespace GoyDPI
             using (WebClient w = NewClient())
             {
                 w.Headers[HttpRequestHeader.Accept] = "application/vnd.github+json";
-                json = await w.DownloadStringTaskAsync("https://api.github.com/repos/" + (zapret2 ? Zapret2Repo : Repo) + "/releases/latest");
+                json = await w.DownloadStringTaskAsync("https://api.github.com/repos/" + (zapret2 ? Zapret2Repo : Repo) + (zapret2 ? "/releases/latest" : "/releases?per_page=100"));
             }
-            var root = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<Dictionary<string, object>>(json);
+            var serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            var root = zapret2 ? serializer.Deserialize<Dictionary<string, object>>(json)
+                : serializer.Deserialize<Dictionary<string, object>[]>(json)
+                    .Where(release => !Convert.ToBoolean(release["draft"]) && !Convert.ToBoolean(release["prerelease"]))
+                    .Where(release => IsZapret1Tag(Convert.ToString(release["tag_name"])))
+                    .OrderByDescending(release => new Version(Convert.ToString(release["tag_name"]).TrimStart('v', 'V')))
+                    .FirstOrDefault();
+            if (root == null) throw new InvalidOperationException("Стабильный выпуск zapret1 не найден");
             var info = new UpdateInfo { Tag = Convert.ToString(root["tag_name"]), PageUrl = Convert.ToString(root["html_url"]) };
             var assets = root["assets"] as System.Collections.ArrayList;
             if (assets != null)
@@ -1307,7 +1487,7 @@ namespace GoyDPI
                 {
                     string name = Convert.ToString(a["name"]);
                     if (zapret2 ? name != "zapret2-" + info.Tag + ".zip"
-                        : !name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) continue;
+                        : !name.Equals("zapret-discord-youtube-" + info.Tag + ".zip", StringComparison.OrdinalIgnoreCase)) continue;
                     info.ZipUrl = Convert.ToString(a["browser_download_url"]);
                     info.Size = Convert.ToInt64(a["size"]);
                     object digest;
@@ -1322,6 +1502,12 @@ namespace GoyDPI
             info.IsNewer = Version.TryParse(info.Tag.TrimStart('v', 'V'), out remote)
                 && (!Version.TryParse(localVersion, out local) || remote > local);
             return info;
+        }
+
+        private static bool IsZapret1Tag(string tag)
+        {
+            Version version;
+            return Version.TryParse((tag ?? "").TrimStart('v', 'V'), out version) && version.Major == 1;
         }
 
         internal static async Task InstallZapret2Files(UpdateInfo info, string staging)
@@ -1363,6 +1549,115 @@ namespace GoyDPI
             }
         }
 
+        internal static async Task<UpdateInfo> CheckZapret2(string localVersion, string localFlowseal)
+        {
+            UpdateInfo engine = await Check(localVersion, true).ConfigureAwait(false);
+            string json;
+            using (var client = NewClient())
+                json = await client.DownloadStringTaskAsync("https://api.github.com/repos/" + Repo + "/releases/latest").ConfigureAwait(false);
+            var release = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            string tag = Convert.ToString(release["tag_name"]);
+            Version flows, installed;
+            if (!Version.TryParse(tag, out flows) || flows.Major != 2)
+                throw new InvalidDataException("Стабильный выпуск стратегий Flowseal для zapret2 не найден");
+
+            string package = "zapret-discord-youtube-" + tag;
+            string url = "https://github.com/" + Repo + "/releases/download/" + tag + "/" + package + ".zip";
+            var asset = (release["assets"] as System.Collections.ArrayList ?? new System.Collections.ArrayList())
+                .Cast<Dictionary<string, object>>().SingleOrDefault(item =>
+                    string.Equals(Convert.ToString(item["browser_download_url"]), url, StringComparison.OrdinalIgnoreCase));
+            object digest;
+            if (asset == null || !asset.TryGetValue("digest", out digest) ||
+                !Regex.IsMatch(Convert.ToString(digest), @"\Asha256:[0-9a-f]{64}\z"))
+                throw new InvalidOperationException("Нет проверяемого архива стратегий Flowseal");
+            long size = Convert.ToInt64(asset["size"]);
+            if (size <= 0 || size > 25 * 1024 * 1024) throw new InvalidDataException("Недопустимый размер архива Flowseal");
+
+            engine.Flowseal = new UpdateInfo { Tag = tag, ZipUrl = url, Size = size,
+                Sha256 = Convert.ToString(digest).Substring(7) };
+            Version remoteEngine, localEngine;
+            if (Version.TryParse(engine.Tag.TrimStart('v', 'V'), out remoteEngine) &&
+                Version.TryParse(localVersion, out localEngine) && remoteEngine == localEngine &&
+                (!Version.TryParse(localFlowseal, out installed) || flows > installed))
+                engine.IsNewer = true;
+            return engine;
+        }
+
+        internal static async Task InstallFlowsealStrategies(UpdateInfo release, string staging)
+        {
+            string package = "zapret-discord-youtube-" + release.Tag;
+            string archive = Path.Combine(staging, "flowseal-update.zip");
+            try
+            {
+                using (var client = NewClient())
+                    await client.DownloadFileTaskAsync(release.ZipUrl, archive).ConfigureAwait(false);
+                using (var file = File.OpenRead(archive))
+                using (var sha = SHA256.Create())
+                {
+                    string actual = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
+                    if (file.Length != release.Size || actual != release.Sha256)
+                        throw new InvalidDataException("Не совпала контрольная сумма архива Flowseal");
+                }
+                using (var zip = ZipFile.OpenRead(archive))
+                    ImportFlowsealStrategies(zip, package + "/", staging);
+                File.WriteAllText(Path.Combine(staging, "flowseal-version.txt"), release.Tag, Encoding.ASCII);
+            }
+            finally
+            {
+                if (File.Exists(archive)) File.Delete(archive);
+            }
+        }
+
+        internal static void ImportFlowsealStrategies(ZipArchive zip, string prefix, string staging)
+        {
+            string data = Path.Combine(staging, "flowseal");
+            foreach (string folder in new[] { "lua", "lists" })
+                Directory.CreateDirectory(Path.Combine(data, folder));
+
+            foreach (var entry in zip.Entries)
+            {
+                if (!entry.FullName.StartsWith(prefix, StringComparison.Ordinal) || entry.Name.Length == 0) continue;
+                string relative = entry.FullName.Substring(prefix.Length);
+                if (Regex.IsMatch(relative, @"\Abin/[a-zA-Z0-9_]+\.bin\z"))
+                    ExtractZapret2File(zip, entry.FullName, Path.Combine(staging, entry.Name));
+                else if (Regex.IsMatch(relative, @"\A(?:lua/[a-zA-Z0-9_-]+\.lua|lists/[a-zA-Z0-9_-]+\.txt)\z"))
+                    ExtractZapret2File(zip, entry.FullName, Path.Combine(data, relative.Replace('/', '\\')));
+            }
+
+            var defaults = new Dictionary<string, string>
+            {
+                { "ipset-exclude-user.txt", "203.0.113.113/32" },
+                { "list-general-user.txt", "domain.example.abc" },
+                { "list-exclude-user.txt", "domain.example.abc" }
+            };
+            foreach (var item in defaults)
+                File.WriteAllText(Path.Combine(data, "lists", item.Key), item.Value + Environment.NewLine, Encoding.ASCII);
+
+            string launcherFile = Path.Combine(data, "strategy.bat");
+            int count = 0;
+            try
+            {
+                foreach (var entry in zip.Entries)
+                {
+                    if (!entry.FullName.StartsWith(prefix, StringComparison.Ordinal) ||
+                        !Regex.IsMatch(entry.FullName.Substring(prefix.Length), @"\Ageneral(?: \([A-Za-z0-9 ]+\))?\.bat\z")) continue;
+                    ExtractZapret2File(zip, entry.FullName, launcherFile);
+                    string args = Zapret.TryReadLauncher(launcherFile, true);
+                    if (args == null) continue;
+                    args = args.Replace("%BIN%", "").Replace("%LUA%", @"flowseal\lua\")
+                        .Replace("%LISTS%", @"flowseal\lists\").Replace("%GameFilterTCP%", "12")
+                        .Replace("%GameFilterUDP%", "12").Replace("%YoutubeWSOptions%", "").Replace("%YoutubeWSProfile%", "");
+                    if (args.IndexOfAny(new[] { '%', '^', '\r', '\n' }) >= 0) continue;
+                    string name = "zapret2 (Flowseal " + Path.GetFileNameWithoutExtension(entry.Name).Substring("general".Length).Trim(' ', '(', ')') + ")";
+                    if (name == "zapret2 (Flowseal )") name = "zapret2 (Flowseal general)";
+                    File.WriteAllText(Path.Combine(staging, "strategies", name + ".args"), args, new UTF8Encoding(false));
+                    count++;
+                }
+            }
+            finally { if (File.Exists(launcherFile)) File.Delete(launcherFile); }
+            if (count == 0) throw new InvalidDataException("В выпуске Flowseal нет совместимых стратегий zapret2");
+        }
+
         private static void ExtractZapret2File(ZipArchive zip, string name, string destination)
         {
             ZipArchiveEntry entry = zip.GetEntry(name);
@@ -1374,8 +1669,9 @@ namespace GoyDPI
         /// <summary>Downloads the release zip, verifies SHA-256, unpacks next to the current folder and copies user lists.</summary>
         public static async Task<string> Install(UpdateInfo info, string currentRoot, string baseDir)
         {
-            string prefix = "https://github.com/" + Repo + "/releases/download/";
-            if (string.IsNullOrEmpty(info.ZipUrl) || !info.ZipUrl.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            string expectedUrl = "https://github.com/" + Repo + "/releases/download/" + info.Tag
+                + "/zapret-discord-youtube-" + info.Tag + ".zip";
+            if (!IsZapret1Tag(info.Tag) || !string.Equals(info.ZipUrl, expectedUrl, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Неожиданный адрес загрузки");
             if (string.IsNullOrEmpty(info.Sha256))
                 throw new InvalidOperationException("GitHub не указал контрольную сумму, установка отменена");
@@ -1404,7 +1700,8 @@ namespace GoyDPI
 
                     if (Directory.Exists(staging)) Directory.Delete(staging, true);
                     using (ZipArchive archive = ZipFile.OpenRead(zip)) Extract(archive, staging);
-                    if (!Zapret.IsRoot(staging)) throw new InvalidOperationException("В архиве нет ожидаемых файлов zapret");
+                    if (!Zapret.IsRoot(staging) || !Zapret.LoadStrategies(staging).Any())
+                        throw new InvalidOperationException("В архиве нет zapret1 с совместимыми стратегиями");
                     string noUpdateFlag = Path.Combine(staging, "utils", "check_updates.enabled");
                     if (File.Exists(noUpdateFlag)) File.Delete(noUpdateFlag);
 
