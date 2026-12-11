@@ -598,14 +598,6 @@ namespace GoyDPI
             7156, 7281, 7559, 8319, 8742, 8854, 8886
         };
 
-        internal static string[] WarpGenerationEndpointSample(Random random, bool variedPorts, int profilePort)
-        {
-            return new[] { "8.34.70.6:" + (variedPorts ? 2408 : profilePort) }.Concat(
-                WarpGenerationPrefixes.Select(prefix => prefix + "." + random.Next(1, 11) + ":" +
-                    (variedPorts ? WarpGenerationPorts[random.Next(WarpGenerationPorts.Length)] : profilePort)))
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        }
-
         internal static string BuildWarpGenerationProfile(string json, string server, int variant)
         {
             if (variant < 1 || variant > 3) throw new ArgumentOutOfRangeException("variant");
@@ -2045,22 +2037,32 @@ namespace GoyDPI
             if (shotPath == null && routeVpn) { Toast("Отключи активный VPN перед подбором"); return null; }
             if (shotPath == null && !WarpTunnel.HasKeyTool) { Toast("Для подбора установи AmneziaWG"); return null; }
 
-            string template = null, templateEndpoint = null;
+            string current = null, templateEndpoint = null;
+            bool canRegenerate = false;
             if (warpProfilePath != null)
             {
                 try
                 {
-                    template = WarpTunnel.ReadProfile(warpProfilePath);
-                    templateEndpoint = ProfileEndpoint(settings.Get("warpEndpoint"));
-                    WarpTunnel.ApplyGenerationTemplate(template, template, templateEndpoint);
+                    current = WarpTunnel.OverrideEndpoint(WarpTunnel.ReadProfile(warpProfilePath), settings.Get("warpEndpoint"));
                 }
-                catch { template = null; }
+                catch (InvalidDataException) { }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                if (current != null)
+                {
+                    templateEndpoint = WarpTunnel.ReadGenerationEndpoint(current);
+                    try
+                    {
+                        WarpTunnel.ApplyGenerationTemplate(current, current, templateEndpoint);
+                        canRegenerate = !WarpTunnel.IsWarpGenerationRegion(templateEndpoint.Substring(0, templateEndpoint.LastIndexOf(':')));
+                    }
+                    catch (InvalidDataException) { }
+                }
             }
 
-            bool useCurrent = template != null;
-            bool useTemplate = template != null;
+            bool useCurrent = current != null;
+            bool useTemplate = false;
             int[] ports = RecommendedWarpPorts;
-            bool variedPorts = true;
             int[] mtus = RecommendedWarpMtus;
             if (!automatic)
             {
@@ -2069,7 +2071,7 @@ namespace GoyDPI
                 var includeCurrent = WarpSwitch("Текущий профиль", useCurrent);
                 includeCurrent.IsEnabled = useCurrent;
                 var includeTemplate = WarpSwitch("Новый профиль из шаблона", false);
-                includeTemplate.IsEnabled = useCurrent;
+                includeTemplate.IsEnabled = canRegenerate;
                 var includeExternal = WarpSwitch("WARP Generation", false);
                 includeExternal.ToolTip = "Внешний сервис знает ключ выданного профиля.";
                 panel.Children.Add(includeCurrent);
@@ -2101,7 +2103,6 @@ namespace GoyDPI
                 };
                 panel.Children.Add(start);
                 if (!ShowWidgetModal(dialog, panel) || shotPath != null) return null;
-                variedPorts = portMode.SelectedIndex == 0;
                 settings.Set("warpPortMode", portMode.SelectedIndex.ToString());
                 settings.Set("warpMtuMode", mtuMode.SelectedIndex.ToString());
                 settings.Set("warpTrialPorts", portInput.Text);
@@ -2115,16 +2116,7 @@ namespace GoyDPI
 
             int timeout = ProbeTimeoutMs;
             const string host = "engage.cloudflareclient.com";
-            var generators = new List<KeyValuePair<string, Func<string>>>
-            {
-                new KeyValuePair<string, Func<string>>("Cloudflare", () => WarpTunnel.GenerateDirectProfile(host, timeout))
-            };
-            if (useCurrent)
-                generators.Insert(0, new KeyValuePair<string, Func<string>>("Текущий профиль",
-                    () => WarpTunnel.OverrideEndpoint(template, settings.Get("warpEndpoint"))));
-            if (useTemplate)
-                generators.Add(new KeyValuePair<string, Func<string>>("Шаблон .conf",
-                    () => WarpTunnel.GenerateDirectProfile(host, timeout, template, templateEndpoint)));
+            var generators = new List<KeyValuePair<string, Func<string>>>();
             if (external)
             {
                 var registration = new Lazy<string>(() => WarpTunnel.FetchWarpGenerationRegistration(timeout));
@@ -2135,19 +2127,20 @@ namespace GoyDPI
                         () => WarpTunnel.BuildWarpGenerationProfile(registration.Value, host, variant)));
                 }
             }
+            if (useTemplate)
+                generators.Add(new KeyValuePair<string, Func<string>>("Шаблон .conf",
+                    () => WarpTunnel.GenerateDirectProfile(host, timeout, current, templateEndpoint)));
+            generators.Add(new KeyValuePair<string, Func<string>>("Cloudflare",
+                () => WarpTunnel.GenerateDirectProfile(host, timeout)));
 
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ZapretWidget", "WARP");
             var temporary = new List<string>();
             var status = G<TextBlock>("WarpStatus");
             var pick = G<Button>("BtnWarpAutoPick");
-            var candidates = new List<Tuple<int, string, string, string>>();
-            int profilesTested = 0;
-            var random = new Random(Guid.NewGuid().GetHashCode());
-            string lastFailure = null;
             var report = new List<string> { "Подбор WARP · " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm zzz"),
-                "Проверка TCP · тайм-аут " + timeout / 1000 + " с" };
+                "Проверка родного endpoint · тайм-аут " + timeout / 1000 + " с" };
             warpPickReport = null;
-            bool telegramRoutes = !WarpAppsOnly && !settings.GetBool("warpRoutesOff") && settings.Get("warpRoutes") == "telegram";
+            bool telegramRoutes = WarpAppsOnly || !settings.GetBool("warpRoutesOff") && settings.Get("warpRoutes") == "telegram";
             warpBusy = true;
             UpdateReportButtons();
             pick.IsEnabled = G<Button>("BtnWarpGenerate").IsEnabled = G<Button>("BtnWarpImport").IsEnabled =
@@ -2155,192 +2148,118 @@ namespace GoyDPI
             try
             {
                 Directory.CreateDirectory(dir);
-                if (automatic && useCurrent && !external && SavedWarpBackups().Length > 0)
-                {
-                    string selectedEndpoint = settings.Get("warpEndpoint");
-                    var endpoint = new[] { string.IsNullOrEmpty(selectedEndpoint) ? "profile" : selectedEndpoint };
-                    bool stable = true;
-                    for (int attempt = 0; attempt < 2; attempt++)
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        if (progress != null) progress("Проверяю текущий WARP…");
-                        int result = 5;
-                        int exit = await ProbeWarpEndpoints(warpProfilePath, endpoint, timeout, telegramRoutes || WarpAppsOnly,
-                            (index, code) => result = code, https: true);
-                        report.Add("Текущий профиль | " + templateEndpoint + " | " + EndpointProbeResult(exit == 0 ? result : exit));
-                        if (exit != 0) return null;
-                        if (result < WarpTunnel.ProbeHttpsBase) { stable = false; break; }
-                    }
-                    cancellation.ThrowIfCancellationRequested();
-                    if (stable)
-                    {
-                        report.Add("Текущий профиль подтверждён");
-                        return warpProfilePath;
-                    }
-                }
-                foreach (var generator in generators)
+                Func<string, string, bool, Task<int>> probe = async (label, profile, https) =>
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    string profile;
-                    status.Text = generator.Key + " · получаю профиль…";
-                    if (progress != null) progress(status.Text);
-                    try { profile = await Task.Run(generator.Value); }
-                    catch (WebException ex)
-                    {
-                        var response = ex.Response as HttpWebResponse;
-                        lastFailure = generator.Key + " · " + (response == null ? ex.Status.ToString() : "HTTP " + (int)response.StatusCode);
-                        report.Add(lastFailure);
-                        if (ex.Response != null) ex.Response.Close();
-                        continue;
-                    }
-                    catch (InvalidDataException) { lastFailure = generator.Key + " · некорректный профиль"; report.Add(lastFailure); continue; }
-                    catch (ArgumentException) { lastFailure = generator.Key + " · некорректные данные"; report.Add(lastFailure); continue; }
-                    catch (IOException) { lastFailure = generator.Key + " · сервис профилей недоступен"; report.Add(lastFailure); continue; }
-                    profilesTested++;
-
-                    var variants = new[] { Tuple.Create(0, 0) }
-                        .Concat(ports.Select(port => Tuple.Create(port, 0)))
-                        .Concat(mtus.Select(mtu => Tuple.Create(0, mtu)));
-                    var seenProfiles = new HashSet<string>(StringComparer.Ordinal);
-                    foreach (var variant in variants)
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        string trial = WarpTrialProfile(profile, variant.Item1, variant.Item2);
-                        if (!seenProfiles.Add(trial)) continue;
-                        string path = Path.Combine(dir, ".probe-" + Guid.NewGuid().ToString("N") + ".conf");
-                        temporary.Add(path);
-                        WarpTunnel.SaveGeneratedProfile(path, trial);
-                        string endpoint = WarpTunnel.ReadGenerationEndpoint(trial);
-                        string mtu = Regex.Match(trial, @"(?im)^[ 	]*MTU[ 	]*=[ 	]*(\d+)").Groups[1].Value;
-                        bool baseVariant = variant.Item1 == 0 && variant.Item2 == 0;
-                        bool siteProfile = generator.Key.StartsWith("WARP Generation", StringComparison.Ordinal);
-                        string rememberedEndpoint = baseVariant && variedPorts ? templateEndpoint : "";
-                        IEnumerable<string> pool = new[] { "profile", host, rememberedEndpoint };
-                        if (baseVariant && siteProfile)
-                        {
-                            int port = int.Parse(endpoint.Substring(endpoint.LastIndexOf(':') + 1));
-                            pool = pool.Concat(WarpTunnel.WarpGenerationEndpointSample(random, variedPorts, port));
-                        }
-                        else if (baseVariant) pool = pool.Concat(WarpServerCandidates);
-                        else if (siteProfile) pool = pool.Concat(new[] { "8.34.70.6", "162.159.195.1" });
-                        string[] endpoints = pool.Where(value => !string.IsNullOrEmpty(value)).ToArray();
-                        endpoints = endpoints.GroupBy(item => item == "profile" ? endpoint :
-                            WarpTunnel.ReadGenerationEndpoint(WarpTunnel.OverrideEndpoint(trial, item)),
-                            StringComparer.OrdinalIgnoreCase).Select(group => group.First()).ToArray();
-                        if (baseVariant)
-                            report.Add("Пул | " + generator.Key + " | " + (siteProfile ? "WARP Generation" : "профиль и адреса WARP"));
-                        int exit = await ProbeWarpEndpoints(path, endpoints, timeout, telegramRoutes, (index, result) =>
-                        {
-                            string actual = endpoints[index] == "profile" ? endpoint :
-                                WarpTunnel.ReadGenerationEndpoint(WarpTunnel.OverrideEndpoint(trial, endpoints[index]));
-                            lastFailure = generator.Key + " · " + EndpointProbeResult(result);
-                            report.Add(generator.Key + " | " + actual + " | MTU " + (mtu.Length > 0 ? mtu : "авто") + " | " + EndpointProbeResult(result));
-                            status.Text = (index + 1) + "/" + endpoints.Length + " · " + lastFailure;
-                            if (progress != null) progress(status.Text);
-                            if (result >= WarpTunnel.ProbeTcpBase)
-                                candidates.Add(Tuple.Create(result, path, endpoints[index], generator.Key));
-                        });
-                        if (exit != 0)
-                        {
-                            report.Add(EndpointProbeResult(exit));
-                            Toast(EndpointProbeResult(exit));
-                            return null;
-                        }
-                    }
-                }
-                var finalists = candidates.OrderBy(item => item.Item1).Select(item => new
-                {
-                    Profile = WarpTunnel.OverrideEndpoint(WarpTunnel.ReadProfile(item.Item2),
-                        item.Item3 == "profile" ? "" : item.Item3),
-                    Trial = item
-                }).Select(item => new
-                {
-                    item.Profile, item.Trial,
-                    Endpoint = WarpTunnel.ReadGenerationEndpoint(item.Profile),
-                    Pool = WarpTunnel.WarpPoolFingerprint(item.Profile, true)
-                }).GroupBy(item => item.Pool + "|" + item.Endpoint).Select(group => group.First()).ToList();
-                var verified = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                Func<string, string, Task<int>> confirm = async (label, profile) =>
-                {
-                    cancellation.ThrowIfCancellationRequested();
-                    status.Text = "Проверяю HTTPS…";
+                    string endpoint = WarpTunnel.ReadGenerationEndpoint(profile);
+                    string mtu = Regex.Match(profile, @"(?im)^MTU = (\d+)").Groups[1].Value;
+                    status.Text = "Проверяю " + label + "…";
                     if (progress != null) progress(status.Text);
                     string path = Path.Combine(dir, ".probe-" + Guid.NewGuid().ToString("N") + ".conf");
                     temporary.Add(path);
                     WarpTunnel.SaveGeneratedProfile(path, profile);
                     int result = 5;
-                    int exit = await ProbeWarpEndpoints(path, new[] { "profile" }, timeout, telegramRoutes || WarpAppsOnly,
-                        (index, code) => result = code, https: true);
-                    report.Add("Финал | " + label + " | " + WarpTunnel.ReadGenerationEndpoint(profile) + " | " +
-                        EndpointProbeResult(exit == 0 ? result : exit));
+                    int exit = await ProbeWarpEndpoints(path, new[] { "profile" }, timeout, telegramRoutes,
+                        (index, code) => result = code, https);
+                    report.Add(label + " | " + endpoint + " | MTU " + (mtu.Length > 0 ? mtu : "авто") + " | " +
+                        (https ? "HTTPS · " : "TCP · ") + EndpointProbeResult(exit == 0 ? result : exit));
+                    cancellation.ThrowIfCancellationRequested();
                     if (exit != 0) throw new InvalidOperationException(EndpointProbeResult(exit));
                     return result;
                 };
+                Func<string, string, Task<int>> confirm = async (label, profile) =>
+                {
+                    int tcp = await probe(label, profile, false);
+                    if (tcp < WarpTunnel.ProbeTcpBase) return tcp;
+                    int https = await probe(label, profile, true);
+                    return https >= WarpTunnel.ProbeHttpsBase ? https : await probe(label + " · повтор", profile, false);
+                };
 
-                var httpsFinalists = finalists.GroupBy(item => item.Endpoint, StringComparer.OrdinalIgnoreCase)
-                    .Select(group => group.First()).Take(5).ToList();
-                foreach (var candidate in httpsFinalists)
-                    verified[candidate.Pool + "|" + candidate.Endpoint] = await confirm(candidate.Trial.Item4, candidate.Profile);
-                var winner = finalists.Where(item => verified.ContainsKey(item.Pool + "|" + item.Endpoint) &&
-                        verified[item.Pool + "|" + item.Endpoint] >= WarpTunnel.ProbeHttpsBase)
-                    .OrderBy(item => verified[item.Pool + "|" + item.Endpoint]).FirstOrDefault();
-                bool httpsConfirmed = winner != null;
+                var profiles = new List<KeyValuePair<string, string>>();
+                if (useCurrent)
+                {
+                    int result = await confirm("Текущий профиль", current);
+                    if (result >= WarpTunnel.ProbeTcpBase)
+                    {
+                        report.Add("Текущий профиль подтверждён · " + EndpointProbeResult(result));
+                        Toast("Текущий WARP работает");
+                        return warpProfilePath;
+                    }
+                    profiles.Add(new KeyValuePair<string, string>("Текущий профиль", current));
+                }
+
+                string winner = null, source = null;
+                int confirmed = 0;
+                foreach (var generator in generators)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    string profile;
+                    try { profile = await Task.Run(generator.Value); }
+                    catch (WebException ex)
+                    {
+                        var response = ex.Response as HttpWebResponse;
+                        report.Add(generator.Key + " · " + (response == null ? ex.Status.ToString() : "HTTP " + (int)response.StatusCode));
+                        if (ex.Response != null) ex.Response.Close();
+                        continue;
+                    }
+                    catch (InvalidDataException) { report.Add(generator.Key + " · некорректный профиль"); continue; }
+                    catch (ArgumentException) { report.Add(generator.Key + " · некорректные данные"); continue; }
+                    catch (IOException) { report.Add(generator.Key + " · сервис профилей недоступен"); continue; }
+                    profiles.Add(new KeyValuePair<string, string>(generator.Key, profile));
+                    confirmed = await confirm(generator.Key, profile);
+                    if (confirmed < WarpTunnel.ProbeTcpBase) continue;
+                    winner = profile;
+                    source = generator.Key;
+                    break;
+                }
+
                 if (winner == null)
                 {
-                    foreach (var candidate in httpsFinalists.Take(3))
+                    foreach (var item in profiles)
                     {
-                        cancellation.ThrowIfCancellationRequested();
-                        string path = Path.Combine(dir, ".probe-" + Guid.NewGuid().ToString("N") + ".conf");
-                        temporary.Add(path);
-                        WarpTunnel.SaveGeneratedProfile(path, candidate.Profile);
-                        int code = 5;
-                        int exit = await ProbeWarpEndpoints(path, new[] { "profile" }, timeout, telegramRoutes || WarpAppsOnly,
-                            (index, result) => code = result);
-                        report.Add("Повтор TCP | " + candidate.Endpoint + " | " + EndpointProbeResult(exit == 0 ? code : exit));
-                        if (exit != 0) throw new InvalidOperationException(EndpointProbeResult(exit));
-                        if (code < WarpTunnel.ProbeTcpBase) continue;
-                        verified[candidate.Pool + "|" + candidate.Endpoint] = code;
-                        winner = candidate;
-                        break;
+                        var trials = ports.Select(port => WarpTrialProfile(item.Value, port, 0))
+                            .Concat(mtus.Select(mtu => WarpTrialProfile(item.Value, 0, mtu)))
+                            .Distinct(StringComparer.Ordinal).Where(profile => profile != item.Value);
+                        foreach (string trial in trials)
+                        {
+                            confirmed = await confirm(item.Key, trial);
+                            if (confirmed < WarpTunnel.ProbeTcpBase) continue;
+                            winner = trial;
+                            source = item.Key;
+                            break;
+                        }
+                        if (winner != null) break;
                     }
                 }
                 if (winner == null)
                 {
                     report.Add("Профиль не выбран");
-                    Toast(profilesTested == 0 ? "Не получен ни один профиль" :
-                        (finalists.Count > 0 ? "HTTPS через WARP недоступен" : lastFailure ?? "WARP не ответил"));
+                    Toast("WARP не прошёл проверку");
                     return null;
                 }
+
                 var backups = new List<string>();
-                var alternatives = finalists.Where(item => item.Pool == winner.Pool &&
-                    !item.Endpoint.Equals(winner.Endpoint, StringComparison.OrdinalIgnoreCase))
-                    .Select(item => item.Profile)
-                    .Concat(WarpServerCandidates.Select(address => WarpTunnel.OverrideEndpoint(winner.Profile, address)))
-                    .GroupBy(WarpTunnel.ReadGenerationEndpoint, StringComparer.OrdinalIgnoreCase)
-                    .Where(group => !group.Key.Equals(winner.Endpoint, StringComparison.OrdinalIgnoreCase))
-                    .Select(group => group.First()).Take(6);
-                foreach (string profile in httpsConfirmed ? alternatives : Enumerable.Empty<string>())
+                string endpointWinner = WarpTunnel.ReadGenerationEndpoint(winner);
+                if (confirmed >= WarpTunnel.ProbeHttpsBase)
                 {
-                    string endpoint = WarpTunnel.ReadGenerationEndpoint(profile);
-                    int result;
-                    if (!verified.TryGetValue(winner.Pool + "|" + endpoint, out result))
-                        result = await confirm("Резерв", profile);
-                    if (result < WarpTunnel.ProbeHttpsBase) continue;
-                    backups.Add(endpoint);
-                    if (backups.Count == 2) break;
+                    foreach (string alternative in ports.Select(port => WarpTrialProfile(winner, port, 0))
+                        .Distinct(StringComparer.Ordinal).Where(profile => profile != winner).Take(2))
+                    {
+                        if (await probe("Резервный порт", alternative, true) >= WarpTunnel.ProbeHttpsBase)
+                            backups.Add(WarpTunnel.ReadGenerationEndpoint(alternative));
+                    }
                 }
                 cancellation.ThrowIfCancellationRequested();
                 string target = Path.Combine(dir, "WARP-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" +
                     Guid.NewGuid().ToString("N").Substring(0, 6) + ".conf");
-                WarpTunnel.SaveGeneratedProfile(target, winner.Profile);
+                WarpTunnel.SaveGeneratedProfile(target, winner);
                 warpProfilePath = target;
                 settings.Set("warpProfilePath", target);
                 settings.Set("warpEndpoint", "");
-                settings.Set("warpFailover", WarpTunnel.WarpPoolFingerprint(winner.Profile) + "|" + string.Join(";", backups));
+                settings.Set("warpFailover", WarpTunnel.WarpPoolFingerprint(winner) + "|" + string.Join(";", backups));
                 G<TextBlock>("WarpProfile").Text = Path.GetFileName(target);
-                string outcome = EndpointProbeResult(verified[winner.Pool + "|" + winner.Endpoint]);
-                report.Add("Победитель: " + winner.Trial.Item4 + " · " + winner.Endpoint + " · " + outcome);
-                if (!httpsConfirmed) report.Add("Профиль подтверждён повтором TCP; HTTPS не подтверждён.");
+                string outcome = EndpointProbeResult(confirmed);
+                report.Add("Победитель: " + source + " · " + endpointWinner + " · " + outcome);
                 report.Add("Резерв: " + (backups.Count == 0 ? "нет" : string.Join(", ", backups)));
                 Toast(outcome + " · резерв " + backups.Count + "/2");
                 return target;
