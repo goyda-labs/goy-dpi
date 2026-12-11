@@ -303,7 +303,7 @@ namespace GoyDPI
                 else if (captureModal == "amnezia") ChooseAmneziaInstallSource();
                 else if (captureModal == "strategy-picker") ToggleAutoPick();
                 else if (captureModal == "warp-picker") { var capture = AutoPickWarp(); }
-                else if (captureModal == "auto-config") { var capture = ConfigureAutomatically(); }
+                else if (captureModal == "auto-config") ShowAutoConfigure();
                 else if (captureModal == "exit") ConfirmExit();
                 else if (captureModal == "tachyon")
                     ChooseTachyonSets(LoadTachyonCatalog(2000).Where(CanUseTachyonWithZapret).ToArray(),
@@ -433,12 +433,8 @@ namespace GoyDPI
             {
                 if (!warpBusy && !autoConfiguring) ExportReport(ReadWarpPickReport(), "warp");
             };
-            G<Button>("BtnAutoConfigureReport").Click += (s, e) =>
-            {
-                if (!autoConfiguring) ExportReport(autoConfigurationReport, "auto");
-            };
             UpdateReportButtons();
-            G<Button>("BtnAutoConfigure").Click += async (s, e) => await ConfigureAutomatically();
+            G<Button>("BtnAutoConfigure").Click += (s, e) => ShowAutoConfigure();
             G<TextBox>("PingTargetInput").Text = settings.Get("pingTarget", DefaultPingTarget);
             G<Button>("BtnPingTarget").Click += async (s, e) => await ApplyPingTarget();
             G<TextBox>("PingTargetInput").KeyDown += async (s, e) =>
@@ -640,8 +636,6 @@ namespace GoyDPI
         {
             G<Button>("BtnWarpPickReport").IsEnabled = !warpBusy && !autoConfiguring &&
                 !string.IsNullOrWhiteSpace(ReadWarpPickReport());
-            G<Button>("BtnAutoConfigureReport").IsEnabled = !autoConfiguring &&
-                !string.IsNullOrWhiteSpace(autoConfigurationReport);
             G<Button>("BtnZapretPickReport").IsEnabled = !picking && !autoConfiguring &&
                 IO.File.Exists(Bundle.PickFile(Bundle.DefaultBase, "autopick-detail", UseZapret2));
         }
@@ -1055,70 +1049,141 @@ namespace GoyDPI
 
         // ---------- Actions ----------
         private bool autoConfiguring;
-        private CancellationTokenSource autoConfigureCancellation;
         private string autoConfigurationReport;
-        private string autoConfigureCancelFile;
 
         private async Task<int> RunSetupHelper(string args)
         {
             return await Task.Run(() => Zapret.RunElevatedWait(Assembly.GetExecutingAssembly().Location, args));
         }
 
-        private async Task ConfigureAutomatically()
+        private void ShowAutoConfigure()
         {
-            var button = G<Button>("BtnAutoConfigure");
-            var status = G<TextBlock>("AutoConfigureStatus");
-            var copy = G<Button>("BtnAutoConfigureReport");
-            if (autoConfiguring)
-            {
-                autoConfigureCancellation.Cancel();
-                try { IO.File.WriteAllText(autoConfigureCancelFile, "cancel"); } catch (IO.IOException) { }
-                button.IsEnabled = false;
-                status.Text = "Останавливаю после текущей проверки…";
-                return;
-            }
-            if (!CanChangeNetwork()) return;
-            if (shotPath == null && listsDirty) { Toast("Сохраните или отмените изменения списков перед автонастройкой"); return; }
-            RefreshRoute();
-            bool warpWasRunning = WarpTunnel.Status().HasValue;
-            if (shotPath == null && ((routeVpn && !warpWasRunning) || Zapret.ReadProcess().IsService))
-            {
-                Toast("Перед настройкой отключите сторонний VPN и внешнюю службу zapret");
-                return;
-            }
-            var dialog = WidgetModal("Автоматически настроить GoyDPI", 480);
-            var panel = ModalBody(dialog, warpWasRunning ? "WARP временно отключится." : "Windows запросит права администратора.");
+            var dialog = WidgetModal("Автонастройка GoyDPI", 460);
+            var panel = ModalBody(dialog, "Стратегии, списки, WARP, DNS и прокси Telegram.");
+            var setup = new StackPanel();
+            panel.Children.Add(setup);
             var external = WarpSwitch("Внешний генератор WARP", false);
-            external.ToolTip = "Сервис знает ключ профиля.";
-            panel.Children.Add(external);
-            var start = new Button { Content = "Начать", IsDefault = true, Margin = new Thickness(0, 8, 0, 0),
-                Style = (Style)win.FindResource("PrimaryBtn") };
-            start.Click += (sender, args) => dialog.DialogResult = true;
-            panel.Children.Add(start);
-            if (!ShowWidgetModal(dialog, panel) || shotPath != null) return;
-            if (external.IsChecked == true && !ConfirmWarp("Внешний генератор WARP", "Продолжить",
-                "Сервис знает ключ профиля.")) return;
+            external.ToolTip = "Сервис получает закрытый ключ профиля.";
+            setup.Children.Add(external);
+            var hint = new TextBlock { Text = WarpTunnel.Status().HasValue ? "WARP временно отключится." :
+                "Windows запросит права администратора.", Foreground = Muted, Margin = new Thickness(0, 8, 0, 0) };
+            setup.Children.Add(hint);
 
+            var status = new TextBlock { Foreground = Text, TextTrimming = TextTrimming.CharacterEllipsis };
+            status.SetBinding(FrameworkElement.ToolTipProperty, new System.Windows.Data.Binding("Text") { Source = status });
+            var progressBar = new ProgressBar { Height = 3, Margin = new Thickness(0, 10, 0, 0),
+                IsIndeterminate = true, Foreground = Blue, Background = B("#1CFFFFFF"), BorderThickness = new Thickness(0) };
+            var progressContent = new StackPanel();
+            progressContent.Children.Add(status);
+            progressContent.Children.Add(progressBar);
+            var progress = new Border { Background = B("#171A22"), CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 10, 12, 10), Child = progressContent, Visibility = Visibility.Collapsed };
+            panel.Children.Add(progress);
+
+            var actions = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 14, 0, 0) };
+            var report = new Button { Content = "Экспорт отчёта .txt", Style = (Style)win.FindResource("Btn"),
+                Visibility = string.IsNullOrWhiteSpace(autoConfigurationReport) ? Visibility.Collapsed : Visibility.Visible };
+            report.Click += (sender, args) => ExportReport(autoConfigurationReport, "auto", dialog);
+            actions.Children.Add(report);
+            var start = new Button { Content = "Начать настройку", IsDefault = true,
+                Style = (Style)win.FindResource("PrimaryBtn") };
+            DockPanel.SetDock(start, Dock.Right);
+            actions.Children.Add(start);
+            var cancel = new Button { Content = "Остановить", Style = (Style)win.FindResource("Btn"),
+                Visibility = Visibility.Collapsed };
+            DockPanel.SetDock(cancel, Dock.Right);
+            actions.Children.Add(cancel);
+            panel.Children.Add(actions);
+
+            CancellationTokenSource cancellation = null;
+            bool finished = false;
+            Action requestCancel = () =>
+            {
+                if (cancellation == null || cancellation.IsCancellationRequested) return;
+                cancellation.Cancel();
+                cancel.IsEnabled = false;
+                status.Text = "Останавливаю после текущей проверки…";
+            };
+            cancel.Click += (sender, args) => requestCancel();
+            dialog.Closing += (sender, args) =>
+            {
+                if (cancellation == null) return;
+                args.Cancel = true;
+                requestCancel();
+            };
+            dialog.PreviewKeyDown += (sender, args) =>
+            {
+                if (args.Key != System.Windows.Input.Key.Escape) return;
+                args.Handled = true;
+                dialog.Close();
+            };
+            start.Click += async (sender, args) =>
+            {
+                if (finished) { dialog.Close(); return; }
+                if (shotPath != null || cancellation != null) return;
+                RefreshRoute();
+                bool warpWasRunning = WarpTunnel.Status().HasValue;
+                string blocker = null;
+                if (NetworkChangeInProgress) blocker = "Дождитесь завершения сетевой операции.";
+                else if (listsDirty) blocker = "Сохраните или отмените изменения списков.";
+                else if ((routeVpn && !warpWasRunning) || Zapret.ReadProcess().IsService)
+                    blocker = "Отключите сторонний VPN и службу zapret.";
+                if (blocker != null)
+                {
+                    hint.Text = blocker;
+                    hint.Foreground = Amber;
+                    return;
+                }
+                bool useExternal = external.IsChecked == true;
+                if (useExternal && !ConfirmWarp(dialog, "Внешний генератор WARP", "Продолжить",
+                    "Сервис получает закрытый ключ профиля.")) return;
+
+                cancellation = new CancellationTokenSource();
+                setup.Visibility = start.Visibility = report.Visibility = Visibility.Collapsed;
+                progress.Visibility = cancel.Visibility = Visibility.Visible;
+                cancel.Focus();
+                try
+                {
+                    await ConfigureAutomatically(warpWasRunning, useExternal, status, cancellation.Token);
+                }
+                finally
+                {
+                    cancellation.Dispose();
+                    cancellation = null;
+                    finished = true;
+                    progressBar.Visibility = cancel.Visibility = Visibility.Collapsed;
+                    start.Content = "Закрыть";
+                    start.Visibility = Visibility.Visible;
+                    report.Visibility = string.IsNullOrWhiteSpace(autoConfigurationReport) ? Visibility.Collapsed : Visibility.Visible;
+                    start.Focus();
+                }
+            };
+            ShowWidgetModal(dialog, panel);
+        }
+
+        private async Task ConfigureAutomatically(bool warpWasRunning, bool useExternal, TextBlock status, CancellationToken token)
+        {
             var report = new List<string> { "Настройка GoyDPI · " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm zzz") };
             string pending = IO.Path.Combine(IO.Path.GetTempPath(), "goydpi-setup-" + Guid.NewGuid().ToString("N"));
-            autoConfigureCancelFile = pending + ".cancel";
-            var cancellation = new CancellationTokenSource();
-            autoConfigureCancellation = cancellation;
+            string cancelFile = pending + ".cancel";
+            var cancelRegistration = token.Register(() =>
+            {
+                try { IO.File.WriteAllText(cancelFile, "cancel"); }
+                catch (IO.IOException) { }
+                catch (UnauthorizedAccessException) { }
+            });
             autoConfiguring = true;
             autoConfigurationReport = null;
             UpdateReportButtons();
-            status.Visibility = Visibility.Visible;
-            copy.Visibility = Visibility.Collapsed;
-            button.Content = "Отменить настройку";
             var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             string stage = "Готовлю списки и проверяю zapret1 и zapret2…";
             timer.Tick += (sender, args) =>
             {
-                if (cancellation.IsCancellationRequested || !stage.StartsWith("Готовлю", StringComparison.Ordinal)) return;
+                if (token.IsCancellationRequested || !stage.StartsWith("Готовлю", StringComparison.Ordinal)) return;
                 try
                 {
                     var fields = IO.File.ReadAllText(Bundle.PickProgressPath).Trim().Split('|');
-                    if (fields.Length != 4 || fields[0] != IO.Path.GetFileName(autoConfigureCancelFile)) return;
+                    if (fields.Length != 4 || fields[0] != IO.Path.GetFileName(cancelFile)) return;
                     status.Text = fields[1] == "baseline" ? "Сравниваю с подключением без движка…" :
                         fields[3].Length == 0 ? stage : "Проверяю " + fields[3];
                 }
@@ -1139,17 +1204,17 @@ namespace GoyDPI
                     status.Text = "Временно отключаю WARP…";
                     suspendedWarp = await RunSetupHelper("--warp-stop") == 0;
                     if (!suspendedWarp) throw new InvalidOperationException("Не удалось временно отключить WARP");
-                    cancellation.Token.ThrowIfCancellationRequested();
+                    token.ThrowIfCancellationRequested();
                     RefreshRoute();
                     if (routeVpn) throw new InvalidOperationException("Сторонний VPN всё ещё активен");
                 }
                 status.Text = stage;
                 IO.Directory.CreateDirectory(pending);
                 ListTools.WritePending(pending, ListTools.WidgetServices, new string[0], ListTools.ServiceDomains());
-                var recommended = await StageRecommendedLists(pending, report, cancellation.Token);
-                cancellation.Token.ThrowIfCancellationRequested();
+                var recommended = await StageRecommendedLists(pending, report, token);
+                token.ThrowIfCancellationRequested();
                 int code = await RunSetupHelper("--auto-config-dpi --pending \"" + pending + "\" --cancel-file \"" +
-                    autoConfigureCancelFile + "\" --probe-timeout " + ProbeTimeoutMs / 1000);
+                    cancelFile + "\" --probe-timeout " + ProbeTimeoutMs / 1000);
                 if (code == -1) throw new OperationCanceledException();
                 string[] summary = IO.File.Exists(Bundle.AutoConfigDpiReport)
                     ? IO.File.ReadAllLines(Bundle.AutoConfigDpiReport) : new string[0];
@@ -1164,7 +1229,7 @@ namespace GoyDPI
                     }
                 }
                 SetRoot(Bundle.Find(), true);
-                cancellation.Token.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 if (code == 0)
                 {
 
@@ -1208,41 +1273,40 @@ namespace GoyDPI
                         report.Add("AmneziaWG: код установки " + install);
                     }
                     catch (Exception ex) { report.Add("AmneziaWG: " + ex.GetType().Name); }
-                    cancellation.Token.ThrowIfCancellationRequested();
+                    token.ThrowIfCancellationRequested();
                 }
                 string profile = null;
                 if (WarpTunnel.HasKeyTool)
                 {
-                    profile = await AutoPickWarp(true, external.IsChecked == true, cancellation.Token,
-                        message => { if (!cancellation.IsCancellationRequested) status.Text = message; });
+                    profile = await AutoPickWarp(true, useExternal, token,
+                        message => { if (!token.IsCancellationRequested) status.Text = message; });
                     if (!string.IsNullOrEmpty(warpPickReport)) report.Add(warpPickReport);
                     if (profile != null && !warpWasRunning)
                         report.Add("WARP: профиль выбран · подключение выключено");
                 }
                 else report.Add("WARP: AmneziaWG недоступен");
-                cancellation.Token.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 if (profile != null)
                 {
                     status.Text = "Проверяю DNS через WARP…";
-                    await ConfigureWarpDns(profile, report, cancellation.Token);
+                    await ConfigureWarpDns(profile, report, token);
                 }
 
-                cancellation.Token.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 status.Text = "Подбираю прокси Telegram Desktop…";
-                await ConfigureTelegramRelay(report, cancellation.Token);
-                cancellation.Token.ThrowIfCancellationRequested();
+                await ConfigureTelegramRelay(report, token);
+                token.ThrowIfCancellationRequested();
                 configured = true;
-                status.Text = code != 0 || profile == null ? "Настройка завершена частично. Подробности в отчёте."
-                    : "Настройка завершена. Результаты по этапам в отчёте.";
+                status.Text = code != 0 || profile == null ? "Настройка завершена частично." : "Настройка завершена.";
             }
             catch (OperationCanceledException) { status.Text = "Настройка отменена"; report.Add(status.Text); }
             catch (Exception ex) { status.Text = "Настройка остановлена: " + ex.Message; report.Add(status.Text); }
             timer.Stop();
+            string finalStatus = status.Text;
             try
             {
                 if (suspendedWarp && !WarpTunnel.Status().HasValue)
                 {
-                    string finalStatus = status.Text;
                     status.Text = "Восстанавливаю WARP…";
                     if (configured)
                         await ToggleWarp(true);
@@ -1259,29 +1323,24 @@ namespace GoyDPI
                         if (previousProfile != null) await ToggleWarp(true);
                     }
                     report.Add(WarpTunnel.Status().HasValue ? "WARP подключён снова" : "WARP: не удалось восстановить подключение");
-                    status.Text = finalStatus;
                 }
             }
             catch (Exception ex) { report.Add("Восстановление WARP: " + ex.GetType().Name); }
             finally
             {
+                status.Text = finalStatus;
                 autoConfigurationReport = string.Join(Environment.NewLine, report);
-                copy.Visibility = Visibility.Visible;
+                cancelRegistration.Dispose();
                 try
                 {
-                    IO.File.Delete(autoConfigureCancelFile);
+                    IO.File.Delete(cancelFile);
                     foreach (string file in IO.Directory.GetFiles(pending)) IO.File.Delete(file);
                     IO.Directory.Delete(pending);
                 }
                 catch (IO.IOException) { }
                 catch (UnauthorizedAccessException) { }
-                autoConfigureCancelFile = null;
-                autoConfigureCancellation = null;
-                cancellation.Dispose();
                 autoConfiguring = false;
                 UpdateReportButtons();
-                button.IsEnabled = true;
-                button.Content = "Автоматически настроить GoyDPI";
                 RefreshWarp();
                 RefreshSoon();
             }

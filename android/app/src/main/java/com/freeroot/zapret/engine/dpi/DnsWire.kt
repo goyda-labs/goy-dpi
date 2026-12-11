@@ -1,6 +1,9 @@
 package com.freeroot.zapret.engine.dpi
 
 import android.net.InetAddresses
+import android.os.Build
+import android.system.Os
+import android.system.OsConstants
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.net.DatagramPacket
@@ -13,8 +16,17 @@ import kotlin.random.Random
 internal object DnsWire {
     data class Query(val id: Int, val hostname: String, val type: Int, val bytes: ByteArray)
 
-    fun ipv4Literal(value: String): Inet4Address? =
-        runCatching { InetAddresses.parseNumericAddress(value.trim()) as? Inet4Address }.getOrNull()
+    fun ipLiteral(value: String): InetAddress? {
+        val address = value.trim()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return runCatching { InetAddresses.parseNumericAddress(address) }.getOrNull()
+        }
+        val literal = address.removeSurrounding("[", "]")
+        val family = if (':' in literal) OsConstants.AF_INET6 else OsConstants.AF_INET
+        return Os.inet_pton(family, literal)
+    }
+
+    fun ipv4Literal(value: String): Inet4Address? = ipLiteral(value) as? Inet4Address
 
     fun query(hostname: String, type: Int = 1): Query {
         val host = hostname.trimEnd('.').lowercase()

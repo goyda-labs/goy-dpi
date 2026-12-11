@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.os.Build
 import android.os.SystemClock
 import com.freeroot.zapret.data.model.AmneziaWgNoiseParams
 import com.freeroot.zapret.data.model.AmneziaWgProfile
@@ -31,6 +32,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.InetAddress
 import java.net.Proxy
+import java.net.URI
 import java.util.concurrent.TimeUnit
 import java.net.URL
 import java.time.Instant
@@ -73,55 +75,74 @@ class WarpGenerator {
         check(ZapretVpnService.instance == null) {
             "Перед подбором отключите активное подключение Zapret"
         }
-        val profile = if (previous == null) {
-            registerThroughByeDpi(context, onProgress).also { saveRegistration(it.copy(id = REGISTERED_PROFILE_ID)) }
-        } else {
-            onProgress(WarpGenerationState.Generating("Используем сохранённый профиль WARP…", 0.05f))
-            previous
-        }
-        check(!hasVpn(networks)) {
-            "Профиль WARP сохранён. Отключите сторонний VPN и повторите подбор серверов."
+        if (hasVpn(networks)) {
+            if (previous == null) {
+                val registered = registerThroughByeDpi(context, onProgress)
+                saveRegistration(registered.copy(id = REGISTERED_PROFILE_ID))
+            }
+            error("Отключите сторонний VPN и повторите подбор WARP.")
         }
         check(VpnService.prepare(context) == null) { "Подтвердите разрешение Android на VPN" }
-        val candidates = (profile.endpoints + DEFAULT_ENDPOINTS).distinct()
         val results = mutableListOf<WarpEndpointTestResult>()
         val tunnel = WarpBackend(context)
-        for ((index, endpoint) in candidates.withIndex()) {
-            coroutineContext.ensureActive()
-            onProgress(WarpGenerationState.Generating(
-                "Проверка туннеля $endpoint · ${index + 1}/${candidates.size}", index.toFloat() / candidates.size))
-            results += testEndpoint(profile, endpoint, networks, tunnel)
-        }
-        var winningProfile = profile
-        var best = results.filter { it.isWorking }.minByOrNull { it.latencyMs }
-        if (best == null && profile.noiseParams.i1 == null) {
-            val compatibility = listOf(
-                "1" to listOf("engage.cloudflareclient.com:8854", "162.159.192.10:8854", "162.159.192.1:8854"),
-                "3" to listOf("188.114.97.1:4500", "162.159.192.5:4500", "162.159.192.10:4500", "162.159.192.1:4500")
-            )
-            for ((preset, endpoints) in compatibility) {
-                val compatibilityProfile = profile.copy(noiseParams = loadCompatibility(context, profile.noiseParams, preset))
-                val presetResults = endpoints.mapIndexed { index, endpoint ->
-                    coroutineContext.ensureActive()
-                    onProgress(WarpGenerationState.Generating(
-                        "AWG 2.0 №$preset · $endpoint · ${index + 1}/${endpoints.size}",
-                        index.toFloat() / endpoints.size
-                    ))
-                    testEndpoint(compatibilityProfile, endpoint, networks, tunnel)
-                        .copy(compatibilityPreset = preset)
-                }
-                results += presetResults
-                val candidate = presetResults.filter { it.isWorking }.minByOrNull { it.latencyMs }
-                if (candidate != null && (best == null || candidate.latencyMs < best.latencyMs)) {
-                    best = candidate
-                    winningProfile = compatibilityProfile
+        val tested = mutableSetOf<AmneziaWgProfile>()
+
+        suspend fun tryProfile(
+            profile: AmneziaWgProfile,
+            label: String,
+            progress: Float,
+            preset: String? = null,
+            retryMtu: Boolean = false
+        ): WarpGenerationResult? {
+            for (endpoint in profile.endpoints.distinct()) {
+                coroutineContext.ensureActive()
+                val candidate = profile.copy(endpoints = listOf(endpoint))
+                if (!retryMtu && !tested.add(candidate)) continue
+                onProgress(WarpGenerationState.Generating("$label · $endpoint", progress))
+                val result = testEndpoint(candidate, networks, tunnel, retryMtu)
+                    .copy(compatibilityPreset = preset)
+                results += result
+                if (result.isWorking) {
+                    if (profile !== previous && previous != null)
+                        saveRegistration(candidate.copy(id = REGISTERED_PROFILE_ID, mtu = result.mtu))
+                    return WarpGenerationResult(
+                        candidate.copy(id = AUTO_PROFILE_ID, name = "WARP Auto", mtu = result.mtu),
+                        endpoint, result.latencyMs, results.toList()
+                    )
                 }
             }
+            return null
         }
-        checkNotNull(best) { "Ни один сервер не подтвердил WARP по HTTPS. Текущий профиль сохранён." }
-        WarpGenerationResult(winningProfile.copy(id = AUTO_PROFILE_ID, name = "WARP Auto",
-            endpoints = listOf(best.endpoint), mtu = best.mtu),
-            best.endpoint, best.latencyMs, results)
+
+        if (previous != null) {
+            tryProfile(previous, "Текущий профиль", 0.1f)?.let { return@withContext it }
+        }
+
+        var registrationError: IOException? = null
+        val registered = try {
+            registerThroughByeDpi(context, onProgress)
+        } catch (e: IOException) {
+            if (previous == null) throw e
+            registrationError = e
+            null
+        }
+        if (registered != null) {
+            if (previous == null) saveRegistration(registered.copy(id = REGISTERED_PROFILE_ID))
+            tryProfile(registered, "Cloudflare", 0.45f)?.let { return@withContext it }
+        }
+
+        for (profile in listOfNotNull(previous, registered).distinct()) {
+            if (profile.mtu > 1200 && (profile.addresses + profile.allowedIPs).none { ':' in it }) {
+                tryProfile(profile, "Проверка MTU", 0.65f, retryMtu = true)?.let { return@withContext it }
+            }
+        }
+        if (registered != null) {
+            for (preset in listOf("1", "3")) {
+                val profile = registered.copy(noiseParams = loadCompatibility(context, registered.noiseParams, preset))
+                tryProfile(profile, "AWG 2.0 №$preset", 0.85f, preset)?.let { return@withContext it }
+            }
+        }
+        throw IOException("WARP не прошёл HTTPS-проверку. Прежний профиль оставлен.", registrationError)
     }
 
     private fun loadCompatibility(
@@ -137,15 +158,12 @@ class WarpGenerator {
 
     private suspend fun testEndpoint(
         profile: AmneziaWgProfile,
-        endpoint: String,
         networks: ConnectivityManager,
-        tunnel: WarpBackend
+        tunnel: WarpBackend,
+        retryMtu: Boolean
     ): WarpEndpointTestResult {
-        val mtuOptions = if (profile.mtu > 1200 && profile.allowedIPs.none { ':' in it }) {
-            listOf(profile.mtu, 1200, 960)
-        } else {
-            listOf(profile.mtu)
-        }
+        val endpoint = profile.endpoints.single()
+        val mtuOptions = if (retryMtu) listOf(1200, 960) else listOf(profile.mtu)
         for (mtu in mtuOptions) {
             val startedAt = SystemClock.elapsedRealtime()
             var traffic: WarpBackend.Traffic? = null
@@ -211,11 +229,10 @@ class WarpGenerator {
                     client.newCall(request).execute().use { reply ->
                         val source = reply.body?.source()
                         if (reply.code == 200 && source != null && !source.request(8193)) {
-                            val warp = source.readUtf8().lineSequence().any {
-                                it == "warp=on" || it == "warp=plus"
-                            }
+                            val trace = source.readUtf8().lineSequence().toList()
                             val traffic = tunnel.sample()
-                            if (warp && traffic != null && traffic.handshakeAt > 0 && traffic.received > 0) {
+                            if (trace.any { it.startsWith("ip=") } && trace.any { it.startsWith("warp=") } &&
+                                traffic != null && traffic.handshakeAt > 0 && traffic.received > before) {
                                 android.util.Log.i("WarpRegistration", "WARP confirmed through Cloudflare trace")
                                 return true
                             }
@@ -253,7 +270,7 @@ class WarpGenerator {
             Triple("native:fake-ttl-8", "162.159.138.105", TlsVersion.TLS_1_3),
             Triple("native:fake-split", "172.66.3.170", TlsVersion.TLS_1_2),
             Triple("native:disorder-tls", "162.159.143.174", TlsVersion.TLS_1_2)
-        )
+        ).filter { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q || it.third == TlsVersion.TLS_1_2 }
         val clientBuilder = OkHttpClient.Builder()
             .useLocalSocks(REGISTRATION_PORT)
             .connectTimeout(4, TimeUnit.SECONDS)
@@ -348,17 +365,16 @@ class WarpGenerator {
                 networks.getNetworkCapabilities(networks.activeNetwork)
                     ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
             }
-        private val DEFAULT_ENDPOINTS = listOf(
-            "162.159.192.1:2408", "162.159.192.2:2408", "162.159.192.4:2408",
-            "162.159.192.10:8854", "162.159.192.1:4500",
-            "162.159.192.10:2408", "162.159.192.1:500", "162.159.192.1:1701"
-        )
-
-        internal fun canReuse(profile: AmneziaWgProfile): Boolean =
-            "0.0.0.0/0" in profile.allowedIPs && profile.endpoints.any { endpoint ->
-                val host = endpoint.substringBeforeLast(':').lowercase()
-                host == "engage.cloudflareclient.com" ||
-                    DEFAULT_ENDPOINTS.any { it.substringBeforeLast(':') == host }
+        internal fun canReuse(profile: AmneziaWgProfile): Boolean {
+            val fullIpv4 = "0.0.0.0/0" in profile.allowedIPs ||
+                profile.allowedIPs.containsAll(listOf("0.0.0.0/1", "128.0.0.0/1"))
+            return fullIpv4 && profile.endpoints.isNotEmpty() && profile.endpoints.all { endpoint ->
+                runCatching {
+                    val uri = URI("udp://$endpoint")
+                    uri.host != null && uri.port in 1..65535 && uri.userInfo == null &&
+                        uri.rawPath.isNullOrEmpty() && uri.rawQuery == null && uri.rawFragment == null
+                }.getOrDefault(false)
             }
+        }
     }
 }

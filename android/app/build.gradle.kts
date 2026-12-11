@@ -13,10 +13,10 @@ android {
 
     defaultConfig {
         applicationId = "com.freeroot.zapret"
-        minSdk = 29
+        minSdk = 28
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.1.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
