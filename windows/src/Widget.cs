@@ -428,9 +428,16 @@ namespace GoyDPI
             G<Button>("BtnQuickTest").Click += async (s, e) => await RunProbes();
             G<Button>("BtnRunProbes").Click += async (s, e) => await RunProbes();
             G<Button>("BtnRunSuite").Click += (s, e) => ToggleAutoPick();
-            G<Button>("BtnZapretPickReport").Click += (s, e) => CopyZapretReport();
-            G<Button>("BtnWarpPickReport").Click += (s, e) => CopyReport(ReadWarpPickReport());
-            G<Button>("BtnAutoConfigureReport").Click += (s, e) => CopyReport(autoConfigurationReport);
+            G<Button>("BtnZapretPickReport").Click += (s, e) => ExportZapretReport();
+            G<Button>("BtnWarpPickReport").Click += (s, e) =>
+            {
+                if (!warpBusy && !autoConfiguring) ExportReport(ReadWarpPickReport(), "warp");
+            };
+            G<Button>("BtnAutoConfigureReport").Click += (s, e) =>
+            {
+                if (!autoConfiguring) ExportReport(autoConfigurationReport, "auto");
+            };
+            UpdateReportButtons();
             G<Button>("BtnAutoConfigure").Click += async (s, e) => await ConfigureAutomatically();
             G<TextBox>("PingTargetInput").Text = settings.Get("pingTarget", DefaultPingTarget);
             G<Button>("BtnPingTarget").Click += async (s, e) => await ApplyPingTarget();
@@ -609,17 +616,42 @@ namespace GoyDPI
             finally { button.IsEnabled = true; }
         }
 
-        private void CopyReport(string report)
+        private bool ExportReport(string report, string kind, Window owner = null)
         {
-            if (string.IsNullOrWhiteSpace(report)) { Toast("Сначала запустите автоподбор"); return; }
-            try { Clipboard.SetText(report); Toast("Отчёт скопирован"); }
-            catch (ExternalException) { Toast("Буфер обмена занят"); }
+            if (string.IsNullOrWhiteSpace(report)) { Toast("Отчёт ещё не готов"); return false; }
+            var save = new Microsoft.Win32.SaveFileDialog
+            {
+                FileName = "GoyDPI-" + kind + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt",
+                DefaultExt = ".txt", AddExtension = true, Filter = "Текстовый отчёт (*.txt)|*.txt",
+                OverwritePrompt = true
+            };
+            if (save.ShowDialog(owner ?? win) != true) return false;
+            try
+            {
+                IO.File.WriteAllText(save.FileName, report, System.Text.Encoding.UTF8);
+                return true;
+            }
+            catch (IO.IOException) { Toast("Не удалось сохранить отчёт"); }
+            catch (UnauthorizedAccessException) { Toast("Нет доступа к файлу"); }
+            return false;
         }
 
-        private void CopyZapretReport()
+        private void UpdateReportButtons()
         {
-            try { CopyReport(IO.File.ReadAllText(Bundle.PickFile(Bundle.DefaultBase, "autopick-detail", UseZapret2))); }
-            catch (IO.IOException) { Toast("Сначала запустите автоподбор для этого движка"); }
+            G<Button>("BtnWarpPickReport").IsEnabled = !warpBusy && !autoConfiguring &&
+                !string.IsNullOrWhiteSpace(ReadWarpPickReport());
+            G<Button>("BtnAutoConfigureReport").IsEnabled = !autoConfiguring &&
+                !string.IsNullOrWhiteSpace(autoConfigurationReport);
+            G<Button>("BtnZapretPickReport").IsEnabled = !picking && !autoConfiguring &&
+                IO.File.Exists(Bundle.PickFile(Bundle.DefaultBase, "autopick-detail", UseZapret2));
+        }
+
+        private void ExportZapretReport()
+        {
+            if (picking || autoConfiguring) return;
+            try { ExportReport(IO.File.ReadAllText(Bundle.PickFile(Bundle.DefaultBase, "autopick-detail", UseZapret2)),
+                UseZapret2 ? "zapret2" : "zapret1"); }
+            catch (IO.IOException) { Toast("Отчёт ещё не готов"); }
             catch (UnauthorizedAccessException) { Toast("Отчёт недоступен"); }
         }
 
@@ -1073,6 +1105,8 @@ namespace GoyDPI
             var cancellation = new CancellationTokenSource();
             autoConfigureCancellation = cancellation;
             autoConfiguring = true;
+            autoConfigurationReport = null;
+            UpdateReportButtons();
             status.Visibility = Visibility.Visible;
             copy.Visibility = Visibility.Collapsed;
             button.Content = "Отменить настройку";
@@ -1182,6 +1216,8 @@ namespace GoyDPI
                     profile = await AutoPickWarp(true, external.IsChecked == true, cancellation.Token,
                         message => { if (!cancellation.IsCancellationRequested) status.Text = message; });
                     if (!string.IsNullOrEmpty(warpPickReport)) report.Add(warpPickReport);
+                    if (profile != null && !warpWasRunning)
+                        report.Add("WARP: профиль выбран · подключение выключено");
                 }
                 else report.Add("WARP: AmneziaWG недоступен");
                 cancellation.Token.ThrowIfCancellationRequested();
@@ -1243,6 +1279,7 @@ namespace GoyDPI
                 autoConfigureCancellation = null;
                 cancellation.Dispose();
                 autoConfiguring = false;
+                UpdateReportButtons();
                 button.IsEnabled = true;
                 button.Content = "Автоматически настроить GoyDPI";
                 RefreshWarp();
@@ -1512,6 +1549,7 @@ namespace GoyDPI
             catch { Toast("Не удалось подготовить автоподбор"); return; }
             pickCancelFile = cancelFile;
             picking = true;
+            UpdateReportButtons();
             pickText = "Запрашиваю разрешение…";
             G<TextBlock>("StrategyHint").Text = pickText;
             button.Content = "Отменить";
@@ -1563,6 +1601,7 @@ namespace GoyDPI
                 bool wasCancelled = IO.File.Exists(cancelFile);
                 poll.Stop();
                 picking = false;
+                UpdateReportButtons();
                 if (root == null && UseZapret2) SetRoot(Bundle.Find(), false);
                 else ReloadStrategies();
                 if (code == -1) Toast("Действие отменено");
@@ -1585,6 +1624,7 @@ namespace GoyDPI
             {
                 poll.Stop();
                 picking = false;
+                UpdateReportButtons();
                 pickCancelFile = null;
                 pickStrategy = null;
                 try { IO.File.Delete(cancelFile); } catch { }
@@ -1628,6 +1668,7 @@ namespace GoyDPI
         private void ReloadStrategies()
         {
             strategies = Zapret.LoadStrategies(root, UseZapret2);
+            UpdateReportButtons();
             renderedStrategyKey = "";
             var candidates = strategies.Where(s => s.Name != Bundle.Zapret2WireGuard).ToList();
             int picked = candidates.Count(s => s.Picked);
@@ -1887,12 +1928,12 @@ namespace GoyDPI
                 foreach (string line in report)
                     panel.Children.Add(new TextBlock { Text = line, ToolTip = line, TextTrimming = TextTrimming.CharacterEllipsis,
                         Foreground = Text, Margin = new Thickness(0, 3, 0, 3) });
-                var copy = new Button { Content = "Скопировать", Style = (Style)win.FindResource("Btn"),
+                var copy = new Button { Content = "Экспорт .txt", Style = (Style)win.FindResource("Btn"),
                     HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
                 copy.Click += (s, e) =>
                 {
-                    try { Clipboard.SetText(string.Join(Environment.NewLine, report)); copy.Content = "Скопировано"; }
-                    catch (ExternalException) { copy.Content = "Буфер недоступен"; }
+                    if (ExportReport(string.Join(Environment.NewLine, report), "github", dialog))
+                        copy.Content = "Сохранено";
                 };
                 panel.Children.Add(copy);
                 ShowWidgetModal(dialog, panel);

@@ -474,7 +474,7 @@ namespace GoyDPI
                 Margin = new Thickness(8, 0, 0, 0), Width = 148, Height = 32, Padding = new Thickness(10, 0, 10, 0) };
             DockPanel.SetDock(start, Dock.Right);
             footer.Children.Add(start);
-            var copyReport = new Button { Content = "Копировать отчёт", Style = (Style)win.FindResource("Btn"),
+            var copyReport = new Button { Content = "Экспорт .txt", Style = (Style)win.FindResource("Btn"),
                 Height = 32, Margin = new Thickness(8, 0, 0, 0), IsEnabled = false };
             DockPanel.SetDock(copyReport, Dock.Right);
             footer.Children.Add(copyReport);
@@ -492,8 +492,8 @@ namespace GoyDPI
                         row.ChatGptCountry, chat == null ? "" : chat.Route, row.WebAddress[2], DnsWebLabel(row.Web[4]) }
                         .Concat(new[] { 3, 5, 6, 7, 8, 9 }.Select(index => row.Answers[index] + "/2"))));
                 }
-                try { Clipboard.SetText(string.Join(Environment.NewLine, report)); copyReport.Content = "Скопировано"; }
-                catch (System.Runtime.InteropServices.ExternalException) { copyReport.Content = "Буфер недоступен"; }
+                if (ExportReport(string.Join(Environment.NewLine, report), "dns-warp", dialog))
+                    copyReport.Content = "Сохранено";
             };
             var dnsPanel = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
             var saveDns = new Button { Content = "Сохранить вручную", Style = (Style)win.FindResource("Btn"),
@@ -602,7 +602,7 @@ namespace GoyDPI
                 run = cancellation;
                 rows.Children.Clear();
                 displayedResults.Clear();
-                copyReport.Content = "Копировать отчёт";
+                copyReport.Content = "Экспорт .txt";
                 copyReport.IsEnabled = false;
                 start.Content = "Остановить";
                 egressFlag.Visibility = Visibility.Collapsed;
