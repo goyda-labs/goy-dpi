@@ -11,16 +11,16 @@
 | Платформа | Файл | Требования |
 | --- | --- | --- |
 | **Android** | [Скачать APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.0.2/GoyDPI-Android.apk) | Android 10 и новее |
-| **Windows** | [Скачать EXE x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.1.3/GoyDPI-Windows-x64.exe) | 64-битная Windows, .NET Framework 4.8 и права администратора для запуска сетевого движка |
+| **Windows** | [Скачать EXE x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.1.4/GoyDPI-Windows-x64.exe) | 64-битная Windows, .NET Framework 4.8 и права администратора для запуска сетевого движка |
 
-Для Android доступен [GoyDPI v1.0.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.0.2), для Windows — [GoyDPI v1.1.3](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.1.3). Все версии доступны в [Releases](https://github.com/goyda-labs/goy-dpi/releases). Для установки нужен APK или EXE из раздела **Assets**. Архив **Source code** пригодится для самостоятельной сборки.
+Для Android доступен [GoyDPI v1.0.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.0.2), для Windows — [GoyDPI v1.1.4](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.1.4). Все версии доступны в [Releases](https://github.com/goyda-labs/goy-dpi/releases). Для установки нужен APK или EXE из раздела **Assets**. Архив **Source code** пригодится для самостоятельной сборки.
 
 > **Предварительная версия.** Android APK подписан тестовым ключом, Windows EXE без Authenticode-подписи. Работу выбранной стратегии нужно проверять в своей сети. Даже на одном устройстве результат через Wi‑Fi и мобильную сеть может различаться.
 
 <details>
 <summary>Проверить скачанный файл по SHA‑256</summary>
 
-Скачайте SHA256SUMS.txt из того же выпуска, что и приложение. [Контрольные суммы Android](https://github.com/goyda-labs/goy-dpi/releases/download/v1.0.2/SHA256SUMS.txt) · [Контрольные суммы Windows](https://github.com/goyda-labs/goy-dpi/releases/download/v1.1.3/SHA256SUMS.txt). Откройте PowerShell в папке с файлами и выполните команду для своей сборки.
+Скачайте SHA256SUMS.txt из того же выпуска, что и приложение. [Контрольные суммы Android](https://github.com/goyda-labs/goy-dpi/releases/download/v1.0.2/SHA256SUMS.txt) · [Контрольные суммы Windows](https://github.com/goyda-labs/goy-dpi/releases/download/v1.1.4/SHA256SUMS.txt). Откройте PowerShell в папке с файлами и выполните команду для своей сборки.
 
 ```powershell
 Get-FileHash .\GoyDPI-Windows-x64.exe -Algorithm SHA256
@@ -125,7 +125,7 @@ Get-FileHash .\GoyDPI-Android.apk -Algorithm SHA256
 2. При необходимости настройте **Маршруты…**, **Приложения…** или **DNS WARP…**. Для первой проверки меняйте по одному параметру.
 3. После подключения проверьте маршрут на вкладке **Сеть**. Кнопка **Проверить WARP** запускает отдельную проверку WARP. Для сравнения остановите WARP и повторите тот же тест.
 
-Расширенный подбор WARP проверяет UDP-порты и MTU, использует подсети и порты WARP Generation и сохраняет до двух резервных точек после проверки HTTPS. При обрыве связи виджет может сменить точку в работающем туннеле.
+Подбор WARP сначала проверяет endpoint из профиля. При сбое он пробует другие профили и выбранные значения UDP-порта и MTU. Резервные порты сохраняются после проверки HTTPS. При обрыве связи виджет может сменить точку в работающем туннеле.
 
 Проверка ChatGPT и Gemini сравнивает HTTPS через системный и выбранный DNS. Если сервис требует браузерной проверки, DNS WARP сохраняет прежний выбор. На вкладке **Сеть** можно задать IPv4-адрес или имя хоста для пинга.
 
