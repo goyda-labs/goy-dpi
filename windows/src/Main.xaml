@@ -262,7 +262,7 @@
             <Button x:Name="BtnAutoConfigure" Style="{StaticResource PrimaryBtn}"
                     Content="Автоматически настроить GoyDPI" Padding="10,12" Margin="0,0,0,5"/>
             <TextBlock x:Name="AutoConfigureStatus" Style="{StaticResource Caption}" TextWrapping="Wrap" Visibility="Collapsed"/>
-            <Button x:Name="BtnAutoConfigureReport" Style="{StaticResource Btn}" Content="Копировать отчёт настройки"
+            <Button x:Name="BtnAutoConfigureReport" Style="{StaticResource Btn}" Content="Экспорт настройки .txt"
                     Margin="0,5,0,8" Visibility="Collapsed"/>
             <UniformGrid Rows="1" Columns="3" Margin="-3,0,-3,5">
               <Border Style="{StaticResource CardBox}" Margin="3,0,3,3" Padding="12,10"><StackPanel><TextBlock Style="{StaticResource Caption}" Text="Пинг"/><TextBlock x:Name="MPing" Style="{StaticResource Metric}" Text="—"/></StackPanel></Border>
@@ -359,7 +359,7 @@
                 <Button x:Name="BtnRunSuite" Grid.Column="1" Style="{StaticResource Btn}" Content="Автоподбор" VerticalAlignment="Center"/>
               </Grid>
             </Border>
-            <Button x:Name="BtnZapretPickReport" Style="{StaticResource Btn}" Content="Копировать отчёт автоподбора" Margin="0,0,0,8"/>
+            <Button x:Name="BtnZapretPickReport" Style="{StaticResource Btn}" Content="Экспорт подбора .txt" Margin="0,0,0,8"/>
             <StackPanel x:Name="StrategyList"/>
           </StackPanel>
         </ScrollViewer>
@@ -492,7 +492,7 @@
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Text="Профиль AmneziaWG не выбран"/>
                     <Button x:Name="BtnWarpAutoPick" Style="{StaticResource PrimaryBtn}" Content="Подобрать WARP"
                             Padding="6,7" Margin="0,0,0,6"/>
-                    <Button x:Name="BtnWarpPickReport" Style="{StaticResource Btn}" Content="Копировать отчёт подбора WARP"
+                    <Button x:Name="BtnWarpPickReport" Style="{StaticResource Btn}" Content="Экспорт подбора WARP .txt"
                             Margin="0,0,0,6"/>
                     <UniformGrid Rows="1" Columns="2">
                       <Button x:Name="BtnWarpGenerate" Style="{StaticResource Btn}" Content="Создать профиль" Padding="6,7" Margin="0,0,3,0"/>
