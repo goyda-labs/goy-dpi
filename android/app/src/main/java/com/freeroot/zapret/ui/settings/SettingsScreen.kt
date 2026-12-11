@@ -208,7 +208,7 @@ fun SettingsScreen(
                 }
 
                 Text(
-                    text = "Регистрирует ключ в Cloudflare и проверяет серверы по HTTPS через временный туннель.",
+                    text = "WARP Generation выдаёт профиль и знает его закрытый ключ.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

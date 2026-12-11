@@ -2,6 +2,7 @@ package com.freeroot.zapret.engine.dpi
 
 import android.content.Context
 import android.os.SystemClock
+import android.util.Log
 import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -24,11 +25,13 @@ internal class CiadpiProcess(context: Context) {
         while (child.isAlive && SystemClock.elapsedRealtime() < deadline) {
             try {
                 Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 50) }
-                return child.isAlive
+                if (child.isAlive) return true
             } catch (_: IOException) {
                 SystemClock.sleep(30)
             }
         }
+        val reason = if (child.isAlive) "нет ответа на порту $port" else "код выхода ${child.exitValue()}"
+        Log.w("ZapretVpn", "Процесс ByeDPI не запустился: $reason")
         stop()
         return false
     }

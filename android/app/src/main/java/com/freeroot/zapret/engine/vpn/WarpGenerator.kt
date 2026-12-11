@@ -77,7 +77,7 @@ class WarpGenerator {
         }
         if (hasVpn(networks)) {
             if (previous == null) {
-                val registered = registerThroughByeDpi(context, onProgress)
+                val registered = registerWarp(context, onProgress)
                 saveRegistration(registered.copy(id = REGISTERED_PROFILE_ID))
             }
             error("Отключите сторонний VPN и повторите подбор WARP.")
@@ -103,7 +103,7 @@ class WarpGenerator {
                     .copy(compatibilityPreset = preset)
                 results += result
                 if (result.isWorking) {
-                    if (profile !== previous && previous != null)
+                    if (profile !== previous)
                         saveRegistration(candidate.copy(id = REGISTERED_PROFILE_ID, mtu = result.mtu))
                     return WarpGenerationResult(
                         candidate.copy(id = AUTO_PROFILE_ID, name = "WARP Auto", mtu = result.mtu),
@@ -118,11 +118,29 @@ class WarpGenerator {
             tryProfile(previous, "Текущий профиль", 0.1f)?.let { return@withContext it }
         }
 
+        val generated = try {
+            WarpGenerationClient.register { mirror, count ->
+                onProgress(WarpGenerationState.Generating("WARP Generation · зеркало $mirror/$count", 0.2f))
+            }
+        } catch (e: IOException) {
+            android.util.Log.w("WarpRegistration", "WARP Generation: ${e.message}")
+            null
+        }
+        if (generated != null) {
+            for (endpoint in generated.endpoints) {
+                for (preset in listOf("1", "3")) {
+                    val profile = generated.copy(endpoints = listOf(endpoint),
+                        noiseParams = loadCompatibility(context, generated.noiseParams, preset))
+                    tryProfile(profile, "WARP Generation · AWG $preset", 0.35f, preset)?.let { return@withContext it }
+                }
+            }
+        }
+
         var registrationError: IOException? = null
         val registered = try {
-            registerThroughByeDpi(context, onProgress)
+            registerWarp(context, onProgress)
         } catch (e: IOException) {
-            if (previous == null) throw e
+            if (previous == null && generated == null) throw e
             registrationError = e
             null
         }
@@ -142,7 +160,7 @@ class WarpGenerator {
                 tryProfile(profile, "AWG 2.0 №$preset", 0.85f, preset)?.let { return@withContext it }
             }
         }
-        throw IOException("WARP не прошёл HTTPS-проверку. Прежний профиль оставлен.", registrationError)
+        throw IOException("WARP не прошёл HTTPS-проверку.", registrationError)
     }
 
     private fun loadCompatibility(
@@ -257,11 +275,28 @@ class WarpGenerator {
         return false
     }
 
-    private suspend fun registerThroughByeDpi(
+    private suspend fun registerWarp(
         context: Context,
         onProgress: (WarpGenerationState) -> Unit
     ): AmneziaWgProfile {
         val keys = KeyPair()
+        val direct = OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .callTimeout(5, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        onProgress(WarpGenerationState.Generating("Регистрация WARP в Cloudflare…", 0.05f))
+        val directFailure = try {
+            return registerProfile(keys, direct)
+        } catch (e: IOException) {
+            android.util.Log.w("WarpRegistration", "Прямая регистрация: ${e.javaClass.simpleName}")
+            e
+        } finally {
+            direct.connectionPool.evictAll()
+        }
+        coroutineContext.ensureActive()
         val proxy = NativeByeDpi(context)
         val attempts = listOf(
             Triple(CiadpiProcess.PROFILE_FLAGS, "162.159.143.174", TlsVersion.TLS_1_3),
@@ -290,10 +325,16 @@ class WarpGenerator {
             .retryOnConnectionFailure(false)
             .followRedirects(false)
             .followSslRedirects(false)
-        var failure: IOException? = null
+        if (NativeByeDpi.isInUse()) {
+            throw IOException("Остановите активный ByeDPI или дождитесь подбора стратегий.", directFailure)
+        }
+        var failure = directFailure
+        var proxyStarted = false
+        val failedStrategies = mutableSetOf<String>()
         for ((index, attempt) in attempts.withIndex()) {
             val (strategy, address, tls) = attempt
             coroutineContext.ensureActive()
+            if (strategy in failedStrategies) continue
             onProgress(WarpGenerationState.Generating(
                 "Регистрация через ByeDPI · ${index + 1}/${attempts.size}", 0.05f))
             val client = clientBuilder
@@ -305,9 +346,15 @@ class WarpGenerator {
                     .tlsVersions(tls).build()))
                 .build()
             try {
-                check(proxy.start(DpiStrategy(customFlags = strategy), REGISTRATION_PORT)) {
-                    "ByeDPI занят или не запустился. Остановите прокси или подбор стратегий и повторите."
+                if (!proxy.start(DpiStrategy(customFlags = strategy), REGISTRATION_PORT)) {
+                    if (NativeByeDpi.isInUse()) {
+                        throw IOException("Остановите активный ByeDPI или дождитесь подбора стратегий.", failure)
+                    }
+                    android.util.Log.w("WarpRegistration", "ByeDPI не запустился для попытки ${index + 1}")
+                    failedStrategies += strategy
+                    continue
                 }
+                proxyStarted = true
                 return registerProfile(keys, client)
             } catch (e: IOException) {
                 failure = e
@@ -316,7 +363,8 @@ class WarpGenerator {
                 proxy.stop()
             }
         }
-        throw IOException("Регистрация через ByeDPI не удалась: ${failure?.localizedMessage ?: "сетевая ошибка"}.", failure)
+        if (!proxyStarted) throw IOException("Не удалось запустить локальный прокси ByeDPI.", failure)
+        throw IOException("Cloudflare недоступен для регистрации. Можно импортировать профиль WARP (.conf).", failure)
     }
 
     private fun registerProfile(keys: KeyPair, client: OkHttpClient): AmneziaWgProfile {
