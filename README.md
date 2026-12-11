@@ -10,19 +10,19 @@
 
 | Платформа | Файл | Требования |
 | --- | --- | --- |
-| **Android** | [Скачать APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.1.5/GoyDPI-Android.apk) | Android 9 и новее |
+| **Android** | [Скачать APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.1.6/GoyDPI-Android.apk) | Android 9 и новее |
 | **Windows** | [Скачать EXE x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.1.5/GoyDPI-Windows-x64.exe) | 64-битная Windows, .NET Framework 4.8 и права администратора для запуска сетевого движка |
 
-Обе сборки входят в [GoyDPI v1.1.5](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.1.5). Все версии доступны в [Releases](https://github.com/goyda-labs/goy-dpi/releases). Для установки нужен APK или EXE из раздела **Assets**. Архив **Source code** пригодится для самостоятельной сборки.
+Актуальные выпуски — [Android v1.1.6](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.1.6) и [Windows v1.1.5](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.1.5). Все версии доступны в [Releases](https://github.com/goyda-labs/goy-dpi/releases). Для установки нужен APK или EXE из раздела **Assets**. Архив **Source code** пригодится для самостоятельной сборки.
 
 **Переход с Android 1.0.2 и более ранних версий.** У APK новый ключ подписи. Сохраните нужные профили и настройки перед удалением старого приложения, затем установите новый APK.
 
-> **Предварительная версия.** Android APK подписан тестовым ключом, Windows EXE без Authenticode-подписи. Работу выбранной стратегии нужно проверять в своей сети. Даже на одном устройстве результат через Wi‑Fi и мобильную сеть может различаться.
+> **Предварительная версия.** Windows EXE без Authenticode-подписи. Работу выбранной стратегии нужно проверять в своей сети. Даже на одном устройстве результат через Wi‑Fi и мобильную сеть может различаться.
 
 <details>
 <summary>Проверить скачанный файл по SHA‑256</summary>
 
-Скачайте [SHA256SUMS.txt](https://github.com/goyda-labs/goy-dpi/releases/download/v1.1.5/SHA256SUMS.txt) вместе с приложением. Откройте PowerShell в папке с файлами и выполните команду для своей сборки.
+Скачайте контрольные суммы для [Android](https://github.com/goyda-labs/goy-dpi/releases/download/v1.1.6/SHA256SUMS.txt) или [Windows](https://github.com/goyda-labs/goy-dpi/releases/download/v1.1.5/SHA256SUMS.txt). Откройте PowerShell в папке с файлами и выполните команду для своей сборки.
 
 ```powershell
 Get-FileHash .\GoyDPI-Windows-x64.exe -Algorithm SHA256
