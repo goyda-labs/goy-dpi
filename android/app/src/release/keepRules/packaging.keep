@@ -1,0 +1,2 @@
+# Preserve package-private inheritance in Kotlin stdlib on Android 9.
+-dontrepackage

@@ -15,8 +15,8 @@ android {
         applicationId = "com.freeroot.zapret"
         minSdk = 28
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.1.5"
+        versionCode = 5
+        versionName = "1.1.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
