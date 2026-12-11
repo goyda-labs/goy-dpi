@@ -1,7 +1,6 @@
 package com.freeroot.zapret.engine.dpi
 
 import android.content.Context
-import android.net.InetAddresses
 import com.freeroot.zapret.service.ZapretVpnService
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -256,7 +255,7 @@ class SmartDnsTester {
                 when (item.protocol) {
                     "DoH" -> testDoH(item.address, query)
                     "DoT" -> testDoT(item.address, query)
-                    else -> DnsWire.udp(InetAddresses.parseNumericAddress(item.address), query, DNS_TIMEOUT_MS)
+                    else -> DnsWire.udp(requireNotNull(DnsWire.ipLiteral(item.address)), query, DNS_TIMEOUT_MS)
                 }
             }.getOrDefault(emptyList())
             if (addresses.isEmpty()) null else ((System.nanoTime() - start) / 1_000_000).toInt()

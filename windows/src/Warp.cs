@@ -2651,7 +2651,13 @@ namespace GoyDPI
 
         private bool ConfirmWarp(string title, string action, params string[] lines)
         {
+            return ConfirmWarp(win, title, action, lines);
+        }
+
+        private bool ConfirmWarp(Window owner, string title, string action, params string[] lines)
+        {
             var dialog = WidgetModal(title, 460);
+            dialog.Owner = owner;
             var panel = ModalBody(dialog);
             foreach (string line in lines)
                 panel.Children.Add(new TextBlock { Text = line, Foreground = Muted, FontSize = 12,
