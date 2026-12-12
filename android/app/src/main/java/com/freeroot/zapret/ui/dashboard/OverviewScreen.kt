@@ -120,6 +120,9 @@ fun OverviewScreen(
 
         // 1. Состояние подключения (Header)
         ConnectionHeader(connectionState = connectionState)
+        (connectionState as? ConnectionState.Error)?.let {
+            Text(it.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
 
         // 2. Кнопка подключения (1-Tap Connect)
         BigConnectButton(
@@ -456,6 +459,10 @@ private fun ModeSelectorCard(
                         )
                     )
                 }
+            }
+            if (currentMode == ConnectionMode.VPN_WITH_ZAPRET || currentMode == ConnectionMode.COMBINED_ALL) {
+                Text("WARP — VPN, ByeDPI — SOCKS5 127.0.0.1:10808",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

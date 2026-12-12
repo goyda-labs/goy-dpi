@@ -136,7 +136,7 @@ object TgRelayAutoSelector {
                 throw java.io.IOException("неверный Sec-WebSocket-Accept")
             }
             val route = when {
-                network != null -> "WARP"
+                network != null || (!viaByeDpi && ZapretVpnService.usesOwnWarpForTelegram()) -> "WARP"
                 viaByeDpi -> "ByeDPI"
                 externalVpn -> "активный внешний VPN"
                 else -> "системный маршрут"

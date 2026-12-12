@@ -1,6 +1,5 @@
 package com.freeroot.zapret.service
 
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -222,9 +221,7 @@ class ZapretVpnService : VpnService() {
                 val appConfigRepo = AppConfigRepositoryImpl(applicationContext, connStateRepo, networkProfileId)
                 val tgProxyRepo = TgWsProxyRepositoryImpl(db.tgWsProxyDao())
 
-                val modeFromConfig = appConfigRepo.activeConnectionMode.first()
-                val mode = modeFromConfig
-                activeConnectionMode = mode
+                val mode = activeConnectionMode
 
                 val isZapretNeeded = mode in listOf(ConnectionMode.ZAPRET_ONLY, ConnectionMode.VPN_WITH_ZAPRET, ConnectionMode.COMBINED_ALL, ConnectionMode.TG_WS_PROXY_ONLY)
                 val isTgProxyNeeded = mode in listOf(ConnectionMode.TG_WS_PROXY_ONLY, ConnectionMode.COMBINED_ALL)
@@ -434,10 +431,6 @@ class ZapretVpnService : VpnService() {
                 val isTgProxyNeeded = mode in listOf(ConnectionMode.TG_WS_PROXY_ONLY, ConnectionMode.COMBINED_ALL)
 
                 val dnsOverride = appConfigRepo.dnsOverride.first().mapNotNull(DnsWire::ipv4Literal)
-                check(!isVpnNeeded || mode == ConnectionMode.VPN_ONLY) {
-                    "Для AmneziaWG выберите режим «Только WARP»"
-                }
-
                 val splitMode = appConfigRepo.splitTunnelMode.first()
                 val selectedApps = if (splitMode == SplitTunnelMode.ALL_APPS) emptySet()
                 else appConfigRepo.selectedPackages.first().filterTo(mutableSetOf()) { app ->
@@ -575,64 +568,7 @@ class ZapretVpnService : VpnService() {
     private fun updateModeDynamically(newMode: ConnectionMode) {
         serviceScope.launch {
             if (activeConnectionMode == newMode) return@launch
-            if (activeConnectionMode == ConnectionMode.VPN_ONLY ||
-                activeConnectionMode == ConnectionMode.ZAPRET_ONLY || newMode != ConnectionMode.TG_WS_PROXY_ONLY) {
-                stopVpn()
-                return@launch
-            }
-
-            activeConnectionMode = newMode
-            Log.d(TAG, "Динамическое переключение режима подключения на: $newMode")
-
-            val isVpnNeeded = newMode in listOf(ConnectionMode.VPN_ONLY, ConnectionMode.VPN_WITH_ZAPRET, ConnectionMode.COMBINED_ALL)
-            val isZapretNeeded = newMode in listOf(ConnectionMode.ZAPRET_ONLY, ConnectionMode.VPN_WITH_ZAPRET, ConnectionMode.COMBINED_ALL, ConnectionMode.TG_WS_PROXY_ONLY)
-            val isTgProxyNeeded = newMode in listOf(ConnectionMode.TG_WS_PROXY_ONLY, ConnectionMode.COMBINED_ALL)
-
-            // ByeDPI
-            if (isZapretNeeded && !dpiEngineManager.isEngineRunning()) {
-                val baseStrategy = activeZapretProfile?.let { DpiStrategyParser.parse(it) } ?: DpiStrategy()
-                val effectiveStrategy = baseStrategy.copy(
-                    hostList = baseStrategy.hostList + activeByedpiDomains + telegramRelayDomains(newMode),
-                    disorder = newMode == ConnectionMode.TG_WS_PROXY_ONLY || baseStrategy.disorder,
-                    ipSet = baseStrategy.ipSet + activeByedpiIps,
-                    directHostList = baseStrategy.directHostList + activeDirectDomains,
-                    directIpSet = baseStrategy.directIpSet + activeDirectIps,
-                    warpHostList = activeWarpDomains,
-                    warpIpSet = activeWarpIps
-                )
-                dpiEngineManager.start(effectiveStrategy)
-                if (!dpiEngineManager.isEngineRunning()) {
-                    stopVpn(ConnectionState.Error("Не удалось запустить SOCKS5 ByeDPI на порту 10808"))
-                    return@launch
-                }
-            } else if (!isZapretNeeded && dpiEngineManager.isEngineRunning()) {
-                dpiEngineManager.stop()
-            }
-
-            // TG-WS-Proxy
-            if (isTgProxyNeeded) {
-                val profile = activeTgProxyProfile
-                if (profile == null || !tgWsProxyManager.start(profile)) {
-                    stopVpn(ConnectionState.Error(tgWsProxyManager.lastError.ifBlank {
-                        "Не удалось запустить Telegram-прокси"
-                    }))
-                    return@launch
-                }
-            } else {
-                tgWsProxyManager.stop()
-            }
-
-            // AmneziaWG
-            if (isVpnNeeded) {
-                activeAmneziaProfile?.let { amneziaWgManager.configureProfile(it) }
-            }
-
-            val modeTitle = getModeTitle(newMode)
-            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.notify(
-                GoyDPIVpnNotificationHelper.NOTIFICATION_ID,
-                GoyDPIVpnNotificationHelper.buildNotification(this@ZapretVpnService, "Подключено ($modeTitle)", activeProfileName)
-            )
+            stopVpn()
         }
     }
 
@@ -904,6 +840,10 @@ class ZapretVpnService : VpnService() {
             return manager.getNetworkCapabilities(manager.activeNetwork)
                 ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
         }
+
+        internal fun usesOwnWarpForTelegram(): Boolean =
+            instance?.let { it.activeConnectionMode == ConnectionMode.COMBINED_ALL &&
+                it.warpBackend.sample() != null } == true
 
         fun protectSocket(socket: Socket?): Boolean {
             if (socket == null) return false
