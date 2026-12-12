@@ -119,7 +119,7 @@ namespace GoyDPI
         private readonly AppSettings settings = new AppSettings();
         private readonly Window win;
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        private readonly DispatcherTimer toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+        private readonly DispatcherTimer toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(9) };
         private WF.NotifyIcon tray;
         private WF.ToolStripMenuItem trayPower;
 
@@ -320,6 +320,8 @@ namespace GoyDPI
             timer.Tick += (s, e) => OnTick();
             timer.Start();
             var ignored = RunProbes();
+            string shotToast = Program.Arg(args, "--shot-toast");
+            if (shotToast != null) Toast(shotToast);
             if (Array.IndexOf(args, "--find-tg") >= 0) { var findRun = FindPublicProxies(); }
             if (Array.IndexOf(args, "--simulate-change") >= 0)
             {
@@ -486,7 +488,8 @@ namespace GoyDPI
                 settings.Set("top", ((int)win.Top).ToString());
             };
             win.Closing += (s, e) => { if (shotPath == null && !exiting) { e.Cancel = true; win.Hide(); } };
-            toastTimer.Tick += (s, e) => { toastTimer.Stop(); G<UIElement>("Toast").Visibility = Visibility.Collapsed; };
+            toastTimer.Tick += (s, e) => DismissToast();
+            G<Button>("BtnDismissToast").Click += (s, e) => DismissToast();
         }
 
         private void PlaceWindow()
@@ -1717,6 +1720,12 @@ namespace GoyDPI
             G<UIElement>("Toast").Visibility = Visibility.Visible;
             toastTimer.Stop();
             toastTimer.Start();
+        }
+
+        private void DismissToast()
+        {
+            toastTimer.Stop();
+            G<UIElement>("Toast").Visibility = Visibility.Collapsed;
         }
 
         private void SetRoot(string value, bool save)
