@@ -14,15 +14,16 @@ import com.freeroot.zapret.data.repository.TgWsProxyRepositoryImpl
 import com.freeroot.zapret.data.repository.ZapretRepositoryImpl
 
 class ViewModelFactory(
-    private val context: Context
+    private val context: Context,
+    private val networkProfileId: String
 ) : ViewModelProvider.Factory {
 
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         val appContext = context.applicationContext
-        val db = GoyDPIDatabase.getInstance(appContext)
+        val db = GoyDPIDatabase.getInstance(appContext, networkProfileId)
         val connStateRepo = ConnectionStateRepositoryImpl.getInstance()
-        val appConfigRepo = AppConfigRepositoryImpl(appContext, connStateRepo)
+        val appConfigRepo = AppConfigRepositoryImpl(appContext, connStateRepo, networkProfileId)
         val profileRepo = ConnectionProfileRepositoryImpl(db.connectionProfileDao())
         val amneziaRepo = AmneziaWgRepositoryImpl(db.amneziaWgDao(), appContext, connStateRepo)
         val zapretRepo = ZapretRepositoryImpl(db.zapretDao(), appContext, connStateRepo)

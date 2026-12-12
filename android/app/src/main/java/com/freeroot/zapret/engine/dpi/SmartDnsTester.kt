@@ -22,6 +22,7 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
@@ -115,14 +116,42 @@ class SmartDnsTester {
         if (list.isEmpty()) {
             list.addAll(getBuiltInFallbackResolvers())
         }
-        return list
+        return nameResolvers(list)
+    }
+
+    private fun nameResolvers(resolvers: List<DnsResolverItem>): List<DnsResolverItem> {
+        fun key(name: String) = name.lowercase(Locale.ROOT)
+        val names = resolvers.groupingBy { key(it.name) }.eachCount()
+        val labeled = resolvers.map { resolver ->
+            val suffix = when {
+                names.getValue(key(resolver.name)) < 2 || resolver.protocol == "UDP IPv4" -> ""
+                resolver.protocol == "UDP IPv6" -> "IPv6"
+                resolver.address.startsWith("quic://", ignoreCase = true) -> "DoQ"
+                resolver.address.startsWith("sdns://", ignoreCase = true) -> "DNSCrypt"
+                resolver.address.startsWith("h3://", ignoreCase = true) -> "DoH3"
+                else -> resolver.protocol
+            }
+            if (suffix.isBlank() || resolver.name.endsWith(" $suffix", ignoreCase = true)) resolver
+            else resolver.copy(name = "${resolver.name} $suffix")
+        }
+        val totals = labeled.groupingBy { key(it.name) }.eachCount()
+        val numbered = mutableMapOf<String, Int>()
+        return labeled.map { resolver ->
+            val name = key(resolver.name)
+            if (totals.getValue(name) < 2) resolver else {
+                val number = numbered.getOrDefault(name, 0) + 1
+                numbered[name] = number
+                resolver.copy(name = "${resolver.name} № $number")
+            }
+        }
     }
 
     private fun detectProtocol(addr: String): String {
         return when {
             addr.startsWith("https://", ignoreCase = true) -> "DoH"
             addr.startsWith("tls://", ignoreCase = true) -> "DoT"
-            addr.startsWith("quic://", ignoreCase = true) || addr.startsWith("sdns://", ignoreCase = true) -> "QUIC"
+            addr.startsWith("quic://", ignoreCase = true) || addr.startsWith("sdns://", ignoreCase = true) ||
+                addr.startsWith("h3://", ignoreCase = true) -> "QUIC"
             addr.contains(":") -> "UDP IPv6"
             else -> "UDP IPv4"
         }

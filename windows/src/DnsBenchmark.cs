@@ -5,6 +5,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -18,6 +20,7 @@ namespace GoyDPI
     {
         internal const int Attempts = 2;
         private static readonly int[] WebChecks = { 2, 4 };
+        private static readonly int[] AutoChecks = { 0, 1, 2, 4 };
         internal static readonly string[] Hosts = { "google.com", "yandex.ru", "chatgpt.com", "claude.ai",
             "gemini.google.com", "chat.qwen.ai", "chat.deepseek.com", "telegram.org", "www.youtube.com", "discord.com" };
 
@@ -30,6 +33,7 @@ namespace GoyDPI
             { "Яндекс", "https://common.dot.dns.yandex.net/dns-query" },
             { "Cloudflare", "1.1.1.1" },
             { "Cloudflare", "1.0.0.1" },
+            { "Cloudflare Family", "1.0.0.3" },
             { "Cloudflare", "https://cloudflare-dns.com/dns-query" },
             { "Google", "8.8.8.8" },
             { "Google", "8.8.4.4" },
@@ -106,6 +110,25 @@ namespace GoyDPI
                     if (fields.Length == 3 && fields[2] == "Smart") SmartEndpoints.Add(fields[1]);
                 }
             }
+            return NameResolvers(rows);
+        }
+
+        private static string[][] NameResolvers(List<string[]> rows)
+        {
+            var duplicateNames = new HashSet<string>(rows.GroupBy(row => row[0], StringComparer.OrdinalIgnoreCase)
+                .Where(group => group.Count() > 1).Select(group => group.Key), StringComparer.OrdinalIgnoreCase);
+            foreach (var row in rows.Where(row => duplicateNames.Contains(row[0])))
+            {
+                string protocol = ResolverTransport(row[1]);
+                if (protocol == "UDP") protocol = row[1].Contains(":") ? "IPv6" : "";
+                if (protocol.Length > 0 && !row[0].EndsWith(" " + protocol, StringComparison.OrdinalIgnoreCase))
+                    row[0] += " " + protocol;
+            }
+            foreach (var group in rows.GroupBy(row => row[0], StringComparer.OrdinalIgnoreCase).Where(group => group.Count() > 1))
+            {
+                int number = 0;
+                foreach (var row in group) row[0] += " № " + (++number);
+            }
             return rows.ToArray();
         }
 
@@ -117,6 +140,7 @@ namespace GoyDPI
             internal readonly ProbeResult[] Web = new ProbeResult[Hosts.Length];
             internal readonly string[] WebAddress = new string[Hosts.Length];
             internal readonly int[] WebAttempts = new int[Hosts.Length];
+            internal readonly HashSet<string> UdpErrors = new HashSet<string>(StringComparer.Ordinal);
             internal string ChatGptCountry, ChatGptIp;
             internal int WebAnswers { get { return WebChecks.Count(index => Web[index] != null && Web[index].Ok); } }
             internal bool VerifiedForeignChatGpt { get { return IsForeignCountry(ChatGptCountry) &&
@@ -150,16 +174,40 @@ namespace GoyDPI
 
         internal static Result[] Recommend(Result[] results, bool requireWarp = false)
         {
-            return results.Where(row => IsUdpServer(row.Address) && row.ControlAnswers == Attempts * 2 &&
+            return RankCandidates(results.Where(row => IsStableResolver(row) &&
                     ServiceAvailable(row, 2, requireWarp) && ServiceAvailable(row, 4, requireWarp) &&
-                    row.Answers[2] == Attempts && row.Answers[4] == Attempts &&
-                    (!requireWarp || IsWarpAddress(row.Address)))
+                    (!requireWarp || IsWarpAddress(row.Address))));
+        }
+
+        internal static Result[] RecommendWarpBrowserCheck(Result[] results)
+        {
+            return RankCandidates(results.Where(row => IsStableResolver(row) && IsWarpAddress(row.Address) &&
+                ((ServiceAvailable(row, 2, true) && NeedsBrowserCheck(row, 4)) ||
+                 (ServiceAvailable(row, 4, true) && NeedsBrowserCheck(row, 2)))));
+        }
+
+        private static bool IsStableResolver(Result row)
+        {
+            return IsUdpServer(row.Address) && row.ControlAnswers == Attempts * 2 &&
+                row.Answers[2] == Attempts && row.Answers[4] == Attempts;
+        }
+
+        private static bool NeedsBrowserCheck(Result row, int index)
+        {
+            var probe = row.Web[index];
+            return probe != null && probe.Route == "WARP" && probe.HttpChallenge &&
+                (index != 2 || row.ChatGptCountry != "RU");
+        }
+
+        private static Result[] RankCandidates(IEnumerable<Result> candidates)
+        {
+            return candidates
                 .OrderByDescending(row => row.VerifiedForeignChatGpt)
                 .ThenByDescending(row => row.Answers.Sum()).ThenBy(row => row.Median)
                 .ThenBy(row => row.Address, StringComparer.Ordinal).Take(2).ToArray();
         }
 
-        private static bool IsWarpAddress(string value)
+        internal static bool IsWarpAddress(string value)
         {
             var adapter = Net.BestInterface(value);
             return adapter != null && adapter.Name.Equals(WarpTunnel.Name, StringComparison.OrdinalIgnoreCase);
@@ -217,34 +265,83 @@ namespace GoyDPI
         }
 
         internal static async Task<Result[]> Run(int timeout, bool smartOnly, CancellationToken cancellation, IProgress<Result> progress,
-            bool warpAuto = false)
+            bool warpAuto = false, Action onAutoDeadline = null)
         {
+            var binding = warpAuto ? await WaitForWarpDnsInterface(timeout, cancellation).ConfigureAwait(false) : null;
             var webCache = new ConcurrentDictionary<string, Lazy<ProbeResult>>();
+            using (var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
             using (var gate = new SemaphoreSlim(16))
             {
+                if (warpAuto) budget.CancelAfter(60000);
+                var testToken = budget.Token;
                 var tasks = Resolvers.Where(row => !smartOnly || SmartEndpoints.Contains(row[1]) ||
-                    (warpAuto && (row[1] == "1.1.1.1" || row[1] == "8.8.8.8" || row[1] == "9.9.9.9")))
+                    (warpAuto && (row[1] == "1.1.1.1" || row[1] == "1.0.0.1" || row[1] == "1.0.0.3" ||
+                        row[1] == "8.8.8.8" || row[1] == "9.9.9.9")))
                     .Where(row => !warpAuto || IsUdpServer(row[1])).Select(async entry =>
                 {
-                    await gate.WaitAsync(cancellation).ConfigureAwait(false);
                     try
                     {
-                        var result = await Task.Run(() =>
+                        await gate.WaitAsync(testToken).ConfigureAwait(false);
+                        try
                         {
-                            var row = Measure(entry[0], entry[1], timeout, cancellation);
-                            CheckWeb(row, timeout, cancellation, webCache);
-                            return row;
-                        }, cancellation).ConfigureAwait(false);
-                        progress.Report(result);
-                        return result;
+                            var result = await Task.Run(() =>
+                            {
+                                var row = Measure(entry[0], entry[1], warpAuto ? Math.Min(timeout, 1500) : timeout,
+                                    testToken, binding == null ? null : binding.Item1, binding == null ? 0 : binding.Item2);
+                                if (!warpAuto || (row.ControlAnswers == Attempts * 2 &&
+                                    row.Answers[2] == Attempts && row.Answers[4] == Attempts))
+                                    CheckWeb(row, warpAuto ? Math.Min(timeout, 2500) : timeout, testToken, webCache, warpAuto);
+                                return row;
+                            }, testToken).ConfigureAwait(false);
+                            progress.Report(result);
+                            return result;
+                        }
+                        finally { gate.Release(); }
                     }
-                    finally { gate.Release(); }
+                    catch (OperationCanceledException)
+                    {
+                        if (!warpAuto || cancellation.IsCancellationRequested) throw;
+                        return null;
+                    }
                 });
                 var results = await Task.WhenAll(tasks).ConfigureAwait(false);
-                return results.OrderByDescending(row => row.VerifiedForeignChatGpt)
+                cancellation.ThrowIfCancellationRequested();
+                if (results.Any(row => row == null) && onAutoDeadline != null) onAutoDeadline();
+                return results.Where(row => row != null).OrderByDescending(row => row.VerifiedForeignChatGpt)
                     .ThenByDescending(row => row.WebAnswers).ThenByDescending(row => row.ControlAnswers)
                     .ThenBy(row => row.Median < 0 ? long.MaxValue : row.Median).ToArray();
             }
+        }
+
+        private static async Task<Tuple<IPAddress, int>> WaitForWarpDnsInterface(int timeout, CancellationToken cancellation)
+        {
+            var timer = Stopwatch.StartNew();
+            do
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var adapter = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(item =>
+                    item.OperationalStatus == OperationalStatus.Up &&
+                    item.Name.Equals(WarpTunnel.Name, StringComparison.OrdinalIgnoreCase));
+                if (adapter != null)
+                {
+                    var properties = adapter.GetIPProperties();
+                    var source = properties.UnicastAddresses.FirstOrDefault(item =>
+                        item.Address.AddressFamily == AddressFamily.InterNetwork &&
+                        item.DuplicateAddressDetectionState == DuplicateAddressDetectionState.Preferred);
+                    var ipv4 = properties.GetIPv4Properties();
+                    // The temporary full-IPv4 tunnel installs separate routes for the two halves of IPv4.
+                    if (source != null && ipv4 != null &&
+                        new[] { "9.9.9.9", "149.154.167.51" }.All(target =>
+                        {
+                            var route = Net.BestInterface(target);
+                            return route != null && route.Id == adapter.Id;
+                        }))
+                        return Tuple.Create(source.Address, ipv4.Index);
+                }
+                await Task.Delay(200, cancellation).ConfigureAwait(false);
+            }
+            while (timer.ElapsedMilliseconds < Math.Max(8000, timeout));
+            throw new InvalidOperationException("IPv4-адрес и маршруты временного WARP не готовы");
         }
 
         internal static Result CheckServices(Func<string, IPAddress[]> resolve, int timeout, CancellationToken token)
@@ -259,10 +356,10 @@ namespace GoyDPI
             return result;
         }
 
-        private static int ServicePriority(ProbeResult result, int index, string country)
+        private static int ServicePriority(ProbeResult result, int index, string country, bool requireWarp)
         {
             if (result == null) return 0;
-            if (result.Ok && IsEligibleRoute(result.Route))
+            if (result.Ok && (requireWarp ? result.Route == "WARP" : IsEligibleRoute(result.Route)))
             {
                 if (index != 2 || IsForeignCountry(country)) return 6;
                 return country == null ? 5 : 4;
@@ -273,14 +370,14 @@ namespace GoyDPI
         }
 
         private static void CheckWeb(Result row, int timeout, CancellationToken cancellation,
-            ConcurrentDictionary<string, Lazy<ProbeResult>> cache)
+            ConcurrentDictionary<string, Lazy<ProbeResult>> cache, bool requireWarp = false)
         {
             foreach (int index in WebChecks)
             {
                 if (string.IsNullOrEmpty(row.Addresses[index])) continue;
                 string host = Hosts[index];
                 foreach (string value in row.Addresses[index].Split(new[] { ", " }, StringSplitOptions.RemoveEmptyEntries)
-                    .Where(IsPublicWebAddress).Take(8))
+                    .Where(IsPublicWebAddress).Take(requireWarp ? 2 : 8))
                 {
                     cancellation.ThrowIfCancellationRequested();
                     row.WebAttempts[index]++;
@@ -294,8 +391,8 @@ namespace GoyDPI
                         if (trace.Ok && trace.Route == probe.Route)
                             ReadServiceLocation(trace.ResponseBody, out country, out exitIp);
                     }
-                    int priority = ServicePriority(probe, index, country);
-                    int previous = ServicePriority(row.Web[index], index, index == 2 ? row.ChatGptCountry : null);
+                    int priority = ServicePriority(probe, index, country, requireWarp);
+                    int previous = ServicePriority(row.Web[index], index, index == 2 ? row.ChatGptCountry : null, requireWarp);
                     if (priority > previous)
                     {
                         row.Web[index] = probe;
@@ -345,13 +442,16 @@ namespace GoyDPI
                 !(ip[0] == 192 && ip[1] == 168) && !(ip[0] == 198 && (ip[1] == 18 || ip[1] == 19));
         }
 
-        internal static Result Measure(string name, string endpoint, int timeout, CancellationToken cancellation)
+        internal static Result Measure(string name, string endpoint, int timeout, CancellationToken cancellation,
+            IPAddress sourceAddress = null, int interfaceIndex = 0)
         {
             string transport = ResolverTransport(endpoint);
             var result = new Result { Name = name, Address = endpoint, Transport = transport, Median = -1 };
             if (transport != "UDP" && transport != "DoH" && transport != "DoT") return result;
+            Action<string> onUdpFailure = sourceAddress == null ? (Action<string>)null
+                : reason => { result.UdpErrors.Add(reason); };
             var timings = new List<long>();
-            for (int i = 0; i < Hosts.Length; i++)
+            foreach (int i in sourceAddress == null ? Enumerable.Range(0, Hosts.Length) : AutoChecks)
             {
                 var addresses = new List<IPAddress>();
                 var seen = new HashSet<IPAddress>();
@@ -361,7 +461,8 @@ namespace GoyDPI
                     var timer = Stopwatch.StartNew();
                     var response = transport == "DoH" ? GeoHideDns.ResolveHttps(Hosts[i], timeout, endpoint, cancellation)
                         : transport == "DoT" ? GeoHideDns.ResolveTls(Hosts[i], timeout, new Uri(endpoint), cancellation)
-                        : GeoHideDns.ResolveUdp(Hosts[i], timeout, endpoint, 53, cancellation);
+                        : GeoHideDns.ResolveUdp(Hosts[i], timeout, endpoint, 53, cancellation,
+                            sourceAddress, interfaceIndex, onUdpFailure);
                     if (response.Length == 0) continue;
                     result.Answers[i]++;
                     if (i < 2) timings.Add(timer.ElapsedMilliseconds);

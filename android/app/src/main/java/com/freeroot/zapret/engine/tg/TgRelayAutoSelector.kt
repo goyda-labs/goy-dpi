@@ -1,5 +1,7 @@
 package com.freeroot.zapret.engine.tg
 
+import android.net.Network
+
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -48,7 +50,8 @@ object TgRelayAutoSelector {
         timeoutMs: Int = 4000,
         socketProtector: ((Socket) -> Boolean)? = null,
         socksPort: Int? = null,
-        resolveLocally: Boolean = false
+        resolveLocally: Boolean = false,
+        network: Network? = null
     ): Int = withContext(Dispatchers.IO) {
         val cleanHost = domain.removePrefix("wss://")
             .removePrefix("ws://")
@@ -63,7 +66,7 @@ object TgRelayAutoSelector {
         val host = if (cleanHost.startsWith("kws")) cleanHost else "kws2.$cleanHost"
         val start = System.nanoTime()
         try {
-            openRelay(host, timeoutMs, socketProtector, socksPort, resolveLocally).use {
+            openRelay(host, timeoutMs, socketProtector, socksPort, resolveLocally, network).use {
                 return@withContext ((System.nanoTime() - start) / 1_000_000).toInt().coerceAtLeast(1)
             }
         } catch (e: java.io.IOException) {
@@ -74,19 +77,23 @@ object TgRelayAutoSelector {
 
     internal fun openRelay(
         host: String, timeoutMs: Int, protector: ((Socket) -> Boolean)?,
-        socksPort: Int? = null, resolveLocally: Boolean = false
+        socksPort: Int? = null, resolveLocally: Boolean = false, network: Network? = null
     ): SSLSocket {
         val externalVpn = socksPort == null && ZapretVpnService.hasExternalVpnForTelegram()
-        val localPort = socksPort ?: 10808.takeIf { !externalVpn && ZapretVpnService.useByeDpiForTelegram() }
+        val localPort = if (network == null)
+            socksPort ?: 10808.takeIf { !externalVpn && ZapretVpnService.useByeDpiForTelegram() } else null
         val viaByeDpi = localPort != null
-        val socket = if (localPort != null) Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", localPort))) else Socket()
+        val socket = if (localPort != null) Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", localPort)))
+            else network?.socketFactory?.createSocket() ?: Socket()
         var stage = if (viaByeDpi) "ByeDPI SOCKS5" else "TCP/DNS"
         try {
-            if (!viaByeDpi && !externalVpn) protector?.invoke(socket)
+            if (network == null && !viaByeDpi && !externalVpn) protector?.invoke(socket)
             socket.tcpNoDelay = true
             val localResolution = resolveLocally ||
                 (socksPort == null && ZapretVpnService.requiresResolvedByeDpiTargets())
-            val target = if (viaByeDpi && !localResolution) {
+            val target = if (network != null) {
+                InetSocketAddress(network.getByName(host), 443)
+            } else if (viaByeDpi && !localResolution) {
                 InetSocketAddress.createUnresolved(host, 443)
             } else {
                 InetSocketAddress(host, 443)
@@ -129,6 +136,7 @@ object TgRelayAutoSelector {
                 throw java.io.IOException("неверный Sec-WebSocket-Accept")
             }
             val route = when {
+                network != null -> "WARP"
                 viaByeDpi -> "ByeDPI"
                 externalVpn -> "активный внешний VPN"
                 else -> "системный маршрут"
@@ -147,7 +155,9 @@ object TgRelayAutoSelector {
      */
     suspend fun benchmarkRelays(
         onProgress: ((testedCount: Int, totalCount: Int, currentResult: TgRelayInfo) -> Unit)? = null,
-        socketProtector: ((Socket) -> Boolean)? = null
+        socketProtector: ((Socket) -> Boolean)? = null,
+        network: Network? = null,
+        socksPort: Int? = null
     ): List<TgRelayInfo> = withContext(Dispatchers.IO) {
         val catalog = getRelayCatalog()
         val total = catalog.size
@@ -155,7 +165,8 @@ object TgRelayAutoSelector {
 
         catalog.mapIndexed { _, domain ->
             async {
-                val latency = measureRelayLatency(domain, 6500, socketProtector)
+                val latency = measureRelayLatency(domain, 6500, socketProtector,
+                    socksPort = socksPort, resolveLocally = socksPort != null, network = network)
                 val info = TgRelayInfo(
                     domain = domain,
                     name = domain,

@@ -32,8 +32,7 @@ namespace GoyDPI
         [STAThread]
         public static int Main(string[] args)
         {
-            if (Array.IndexOf(args, "--replace-app") >= 0) return AppDistribution.Replace(args);
-            if (Array.IndexOf(args, "--install-app") >= 0) return AppDistribution.Install();
+            if (Array.IndexOf(args, "--remove-startup-tasks") >= 0) return AppDistribution.RemoveStartupTasks();
             if (ServicePointManager.SecurityProtocol != 0)
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             if (Array.IndexOf(args, "--warp-watch") >= 0 || Array.IndexOf(args, "--warp-start") >= 0 || Array.IndexOf(args, "--warp-stop") >= 0 || Array.IndexOf(args, "--warp-probe") >= 0 || Array.IndexOf(args, "--warp-stop-amnezia-driver") >= 0 || Array.IndexOf(args, "--warp-restore-amnezia") >= 0)
@@ -247,13 +246,16 @@ namespace GoyDPI
             {
                 if (timeout.SelectedIndex >= 0) settings.Set("probeTimeout", seconds[timeout.SelectedIndex].ToString());
             };
-            G<CheckBox>("ChkAutostart").IsChecked = IsAutostart();
+            var startWithWindows = G<CheckBox>("ChkAutostart");
+            startWithWindows.IsEnabled = AppDistribution.IsInstalled();
+            startWithWindows.IsChecked = startWithWindows.IsEnabled && IsAutostart();
             win.Topmost = settings.GetBool("onTop");
             UpdatePinVisual();
             if (shotPath != null) { StartShot(); return; }
             PlaceWindow();
             loaded = true;
             BuildTray();
+            if (startWithWindows.IsChecked == true && HasLegacyAutostart()) SetAutostart(true);
 
             win.SourceInitialized += (s, e) => Dwm.Apply(win);
             bool toTray = Array.IndexOf(args, "--tray") >= 0 && settings.GetBool("startInTray");
@@ -267,7 +269,7 @@ namespace GoyDPI
                 probeDue = DateTime.UtcNow.AddSeconds(3);
             }));
             var ignored = RunProbes();
-            var appUpdateCheck = MarkApplicationUpdate();
+            var appUpdateCheck = CheckApplicationUpdate(false);
             StartHalo();
         }
 
@@ -451,8 +453,17 @@ namespace GoyDPI
             G<Button>("BtnCheckUpdate").Click += async (s, e) => await CheckUpdate();
             G<Button>("BtnGitHubDiagnostics").Click += async (s, e) => await CheckGitHubEndpoints();
             G<Button>("BtnInstallUpdate").Click += async (s, e) => await InstallUpdate();
-            G<Button>("BtnInstallApp").Click += (s, e) => AppDistribution.Install();
-            G<Button>("BtnUpdateApp").Click += async (s, e) => await UpdateApplication();
+            G<Button>("BtnInstallApp").Click += async (s, e) => await InstallApplicationUpdate(false);
+            G<Button>("BtnUpdateApp").Click += async (s, e) => await CheckApplicationUpdate(true);
+            var autoAppUpdate = G<CheckBox>("ChkAutoAppUpdate");
+            autoAppUpdate.IsEnabled = AppDistribution.IsInstalled();
+            autoAppUpdate.IsChecked = autoAppUpdate.IsEnabled && settings.GetBool("autoAppUpdate");
+            autoAppUpdate.ToolTip = autoAppUpdate.IsEnabled ? null : "Доступно после установки через Setup.exe";
+            ToolTipService.SetShowOnDisabled(autoAppUpdate, true);
+            autoAppUpdate.Checked += (s, e) => settings.SetBool("autoAppUpdate", true);
+            autoAppUpdate.Unchecked += (s, e) => settings.SetBool("autoAppUpdate", false);
+            G<TextBlock>("AppUpdateStatus").Text = "Версия " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3) +
+                (autoAppUpdate.IsEnabled ? "" : " · портативный запуск");
 
             CheckBox top = G<CheckBox>("ChkOnTop");
             RoutedEventHandler topChanged = (s, e) =>
@@ -550,6 +561,18 @@ namespace GoyDPI
         private void OnTick()
         {
             tick++;
+            if (shotPath == null && tick % 30 == 0 && G<CheckBox>("ChkAutoAppUpdate").IsChecked == true &&
+                !appUpdateBusy && !NetworkChangeInProgress && !WarpTunnel.Status().HasValue && tgBridge == null)
+            {
+                if (availableAppUpdate != null && DateTime.UtcNow >= retryAppInstall)
+                {
+                    var installation = InstallApplicationUpdate(true);
+                }
+                else if (availableAppUpdate == null && DateTime.UtcNow >= nextAppUpdateCheck)
+                {
+                    var check = CheckApplicationUpdate(false);
+                }
+            }
             if (tick % 5 == 0 && G<UIElement>("PageMore").Visibility == Visibility.Visible) RefreshWarp();
             if (tick % 2 == 1) RefreshRoute();
             if (probeDue.HasValue && DateTime.UtcNow >= probeDue.Value && !probing && !NetworkChangeInProgress && !tgFinding)
@@ -1067,8 +1090,33 @@ namespace GoyDPI
         private void ShowAutoConfigure()
         {
             var dialog = WidgetModal("Автонастройка GoyDPI", 460);
-            var panel = ModalBody(dialog, "Стратегии, списки, WARP, DNS и прокси Telegram.");
-            var setup = new StackPanel();
+            var panel = ModalBody(dialog);
+            var names = new[] { "Списки", "Стратегия Zapret", "WARP", "DNS WARP", "Прокси Telegram" };
+            var markers = new TextBlock[names.Length];
+            var stepRows = new Border[names.Length];
+            for (int i = 0; i < names.Length; i++)
+            {
+                var row = new DockPanel();
+                var marker = new TextBlock { Text = "Ожидает", Foreground = Muted, VerticalAlignment = VerticalAlignment.Center };
+                markers[i] = marker;
+                DockPanel.SetDock(marker, Dock.Right);
+                row.Children.Add(marker);
+                row.Children.Add(new TextBlock { Text = names[i], FontWeight = FontWeights.SemiBold });
+                stepRows[i] = new Border { Child = row, CornerRadius = new CornerRadius(6), Background = B("#171A22"),
+                    Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(0, 0, 0, 4) };
+                panel.Children.Add(stepRows[i]);
+            }
+            int currentStep = -1;
+            Action<int, string> showStep = (index, label) =>
+            {
+                bool active = label == "Проверка";
+                if (active) currentStep = index;
+                else if (currentStep == index) currentStep = -1;
+                markers[index].Text = label;
+                markers[index].Foreground = active ? Blue : label == "Готово" ? Green : Amber;
+                stepRows[index].Background = active ? B("#20354A") : B("#171A22");
+            };
+            var setup = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
             panel.Children.Add(setup);
             var external = WarpSwitch("Внешний генератор WARP", false);
             external.ToolTip = "Сервис получает закрытый ключ профиля.";
@@ -1077,7 +1125,7 @@ namespace GoyDPI
                 "Windows запросит права администратора.", Foreground = Muted, Margin = new Thickness(0, 8, 0, 0) };
             setup.Children.Add(hint);
 
-            var status = new TextBlock { Foreground = Text, TextTrimming = TextTrimming.CharacterEllipsis };
+            var status = new TextBlock { Foreground = Text, TextWrapping = TextWrapping.Wrap, MaxHeight = 48 };
             status.SetBinding(FrameworkElement.ToolTipProperty, new System.Windows.Data.Binding("Text") { Source = status });
             var progressBar = new ProgressBar { Height = 3, Margin = new Thickness(0, 10, 0, 0),
                 IsIndeterminate = true, Foreground = Blue, Background = B("#1CFFFFFF"), BorderThickness = new Thickness(0) };
@@ -1152,10 +1200,12 @@ namespace GoyDPI
                 cancel.Focus();
                 try
                 {
-                    await ConfigureAutomatically(warpWasRunning, useExternal, status, cancellation.Token);
+                    await ConfigureAutomatically(warpWasRunning, useExternal, status, showStep, cancellation.Token);
                 }
                 finally
                 {
+                    if (currentStep >= 0)
+                        showStep(currentStep, cancellation.IsCancellationRequested ? "Остановлено" : "Не завершено");
                     cancellation.Dispose();
                     cancellation = null;
                     finished = true;
@@ -1169,7 +1219,8 @@ namespace GoyDPI
             ShowWidgetModal(dialog, panel);
         }
 
-        private async Task ConfigureAutomatically(bool warpWasRunning, bool useExternal, TextBlock status, CancellationToken token)
+        private async Task ConfigureAutomatically(bool warpWasRunning, bool useExternal, TextBlock status,
+            Action<int, string> showStep, CancellationToken token)
         {
             var report = new List<string> { "Настройка GoyDPI · " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm zzz") };
             string pending = IO.Path.Combine(IO.Path.GetTempPath(), "goydpi-setup-" + Guid.NewGuid().ToString("N"));
@@ -1217,16 +1268,21 @@ namespace GoyDPI
                     if (routeVpn) throw new InvalidOperationException("Сторонний VPN всё ещё активен");
                 }
                 status.Text = stage;
+                showStep(0, "Проверка");
                 IO.Directory.CreateDirectory(pending);
                 ListTools.WritePending(pending, ListTools.WidgetServices, new string[0], ListTools.ServiceDomains());
                 var recommended = await StageRecommendedLists(pending, report, token);
                 token.ThrowIfCancellationRequested();
+                showStep(1, "Проверка");
                 int code = await RunSetupHelper("--auto-config-dpi --pending \"" + pending + "\" --cancel-file \"" +
                     cancelFile + "\" --probe-timeout " + ProbeTimeoutMs / 1000);
                 if (code == -1) throw new OperationCanceledException();
                 string[] summary = IO.File.Exists(Bundle.AutoConfigDpiReport)
                     ? IO.File.ReadAllLines(Bundle.AutoConfigDpiReport) : new string[0];
-                if (summary.Skip(1).Contains("Списки применены"))
+                bool listsApplied = summary.Skip(1).Contains("Списки применены");
+                showStep(0, listsApplied ? "Готово" : "Не применены");
+                showStep(1, code == 0 ? "Готово" : "Не подобрана");
+                if (listsApplied)
                 {
                     report.Add("Списки: включены сервисы виджета, пользовательские списки сохранены");
                     if (recommended.Length > 0)
@@ -1271,6 +1327,7 @@ namespace GoyDPI
                 }
 
                 stage = "Подбираю WARP…";
+                showStep(2, "Проверка");
                 status.Text = stage;
                 if (!WarpTunnel.HasKeyTool)
                 {
@@ -1293,19 +1350,29 @@ namespace GoyDPI
                         report.Add("WARP: профиль выбран · подключение выключено");
                 }
                 else report.Add("WARP: AmneziaWG недоступен");
+                showStep(2, profile != null ? "Готово" : "Не подтверждён");
                 token.ThrowIfCancellationRequested();
+                string dnsResult = null;
                 if (profile != null)
                 {
+                    showStep(3, "Проверка");
                     status.Text = "Проверяю DNS через WARP…";
-                    await ConfigureWarpDns(profile, report, token);
+                    dnsResult = await ConfigureWarpDns(profile, report, token, message => status.Text = message);
                 }
+                else report.Add("DNS WARP: пропущен · нет проверенного профиля WARP");
+                showStep(3, dnsResult ?? (profile == null ? "Нет WARP" : "Прежний DNS"));
 
                 token.ThrowIfCancellationRequested();
                 status.Text = "Подбираю прокси Telegram Desktop…";
-                await ConfigureTelegramRelay(report, token);
+                showStep(4, "Проверка");
+                bool telegramApplied = await ConfigureTelegramRelay(report, token);
+                showStep(4, telegramApplied ? "Готово" : "Реле не подтверждено");
                 token.ThrowIfCancellationRequested();
                 configured = true;
-                status.Text = code != 0 || profile == null ? "Настройка завершена частично." : "Настройка завершена.";
+                int completed = (listsApplied ? 1 : 0) + (code == 0 ? 1 : 0) + (profile != null ? 1 : 0) +
+                    (dnsResult != null ? 1 : 0) + (telegramApplied ? 1 : 0);
+                status.Text = "Выполнено " + completed + " из 5 этапов.";
+                report.Add(status.Text);
             }
             catch (OperationCanceledException) { status.Text = "Настройка отменена"; report.Add(status.Text); }
             catch (Exception ex) { status.Text = "Настройка остановлена: " + ex.Message; report.Add(status.Text); }
@@ -1394,11 +1461,13 @@ namespace GoyDPI
             return new TachyonEntry[0];
         }
 
-        private async Task ConfigureWarpDns(string profile, List<string> report, CancellationToken token)
+        private async Task<string> ConfigureWarpDns(string profile, List<string> report, CancellationToken token,
+            Action<string> showProgress)
         {
-            if (WarpAppsOnly) { report.Add("DNS WARP: режим приложений использует системный DNS"); return; }
-            if (WarpTunnel.Status().HasValue) { report.Add("DNS WARP: уже работает туннель"); return; }
+            if (WarpAppsOnly) { report.Add("DNS WARP: режим приложений использует системный DNS"); return null; }
+            if (WarpTunnel.Status().HasValue) { report.Add("DNS WARP: уже работает туннель"); return null; }
             bool started = false;
+            bool browserCheck = false;
             string[] verifiedAddresses = null;
             try
             {
@@ -1409,19 +1478,42 @@ namespace GoyDPI
                 started = code == 0 || code == 31;
                 if (started)
                 {
-                    var results = await DnsBenchmark.Run(ProbeTimeoutMs, true, token, new Progress<DnsBenchmark.Result>(), warpAuto: true);
+                    int tested = 0;
+                    bool deadline = false;
+                    var results = await DnsBenchmark.Run(ProbeTimeoutMs, true, token,
+                        new Progress<DnsBenchmark.Result>(_ => showProgress("Проверяю DNS через WARP · проверено " + (++tested))),
+                        warpAuto: true, onAutoDeadline: () => deadline = true);
+                    showProgress("Завершаю проверку DNS…");
+                    if (deadline) report.Add("DNS WARP: истёк лимит 60 с · завершено проверок " + results.Length);
                     var verified = DnsBenchmark.Recommend(results, requireWarp: true);
+                    if (verified.Length == 0)
+                    {
+                        verified = DnsBenchmark.RecommendWarpBrowserCheck(results);
+                        browserCheck = verified.Length > 0;
+                    }
                     verifiedAddresses = verified.Select(row => row.Address).ToArray();
                     if (verified.Length > 0)
-                        report.Add("DNS WARP: " + string.Join(", ", verified.Select(row => row.Address + " · " + row.Median + " мс")));
+                        report.Add("DNS WARP: " + string.Join(", ", verified.Select(row => row.Address + " · " + row.Median + " мс")) +
+                            (browserCheck ? " · для одного из сервисов нужна проверка в браузере" : ""));
                     else if (results.Any(row => row.ControlAnswers > 0 && row.Web.Any(probe => probe != null && probe.HttpChallenge)))
                         report.Add("DNS WARP: DNS отвечает · нужна проверка в браузере · сохранён прежний DNS");
-                    else report.Add("DNS WARP: HTTPS обоих сервисов не подтверждён · сохранён прежний DNS");
+                    else report.Add("DNS WARP: ни один резолвер не прошёл все проверки · сохранён прежний DNS");
+                    foreach (var row in results)
+                    {
+                        report.Add("DNS WARP | " + row.Address + " | UDP с привязкой к WARP " + row.ControlAnswers + "/" +
+                            (DnsBenchmark.Attempts * 2) + " · системный маршрут " +
+                            (DnsBenchmark.IsWarpAddress(row.Address) ? "через WARP" : "вне WARP") +
+                            " | ChatGPT " + row.Answers[2] + "/" + DnsBenchmark.Attempts + " · " +
+                            DnsReportWeb(ChatGptWebLabel(row), row.Web[2]) +
+                            " | Gemini " + row.Answers[4] + "/" + DnsBenchmark.Attempts + " · " +
+                            DnsReportWeb(DnsWebLabel(row.Web[4]), row.Web[4]) +
+                            (row.UdpErrors.Count == 0 ? "" : " | UDP: " + string.Join(", ", row.UdpErrors)));
+                    }
                 }
                 else report.Add("DNS WARP: не поднялся тестовый туннель · код " + code);
             }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { report.Add("DNS WARP: " + ex.GetType().Name); }
+            catch (Exception ex) { report.Add("DNS WARP: " + ex.Message); }
 
             if (started)
             {
@@ -1444,10 +1536,18 @@ namespace GoyDPI
             {
                 G<CheckBox>("ChkWarpGeoHide").IsChecked = false;
                 settings.Set("warpCustomDns", string.Join(",", verifiedAddresses));
+                return browserCheck ? "DNS готов · проверка в браузере" : "Готово";
             }
+            return null;
         }
 
-        private async Task ConfigureTelegramRelay(List<string> report, CancellationToken token)
+        private static string DnsReportWeb(string label, ProbeResult probe)
+        {
+            if (probe == null || string.IsNullOrEmpty(probe.Route)) return label;
+            return label + " · " + probe.Route;
+        }
+
+        private async Task<bool> ConfigureTelegramRelay(List<string> report, CancellationToken token)
         {
             try
             {
@@ -1460,14 +1560,14 @@ namespace GoyDPI
                 {
                     report.Add("Telegram Desktop: ни одно реле не ответило · оставляю автовыбор");
                     if (tgBridge == null && settings.Get("tgRelay").Length == 0) await ToggleTgBridge();
-                    return;
+                    return false;
                 }
                 bool wasRunning = tgBridge != null;
                 string previous = settings.Get("tgRelay");
                 if (wasRunning && previous == selected.Item1)
                 {
                     report.Add("Telegram Desktop: активное реле " + selected.Item1 + " · " + selected.Item2 + " мс");
-                    return;
+                    return true;
                 }
                 settings.Set("tgRelay", selected.Item1);
                 if (wasRunning) StopTgBridge();
@@ -1477,13 +1577,14 @@ namespace GoyDPI
                     settings.Set("tgRelay", previous);
                     report.Add("Telegram Desktop: выбранное реле не запустилось");
                     if (wasRunning) await ToggleTgBridge();
-                    return;
+                    return false;
                 }
                 report.Add("Telegram Desktop: " + selected.Item1 + " · WebSocket " + selected.Item2 + " мс · " +
                     G<TextBlock>("TgBridgeStatus").Text);
+                return true;
             }
             catch (OperationCanceledException) { throw; }
-            catch (Exception ex) { report.Add("Telegram Desktop: " + ex.GetType().Name); }
+            catch (Exception ex) { report.Add("Telegram Desktop: " + ex.GetType().Name); return false; }
         }
 
         private void TogglePower()
@@ -1981,33 +2082,80 @@ namespace GoyDPI
         }
 
         // ---------- Updates ----------
-        private async Task MarkApplicationUpdate()
+        private bool appUpdateBusy;
+        private AppDistribution.Release availableAppUpdate;
+        private DateTime nextAppUpdateCheck;
+        private DateTime retryAppInstall;
+
+        private async Task CheckApplicationUpdate(bool manual)
         {
+            if (appUpdateBusy) return;
+            appUpdateBusy = true;
+            var status = G<TextBlock>("AppUpdateStatus");
+            var check = G<Button>("BtnUpdateApp");
+            var install = G<Button>("BtnInstallApp");
+            check.IsEnabled = install.IsEnabled = false;
+            nextAppUpdateCheck = DateTime.UtcNow.AddHours(6);
+            if (manual) status.Text = "Проверяю GitHub…";
             try
             {
-                var update = await AppDistribution.Check();
-                if (update != null) G<Button>("BtnUpdateApp").Content = "Обновить до " + update.Version.ToString(3);
+                availableAppUpdate = await AppDistribution.Check();
+                if (availableAppUpdate != null)
+                {
+                    status.Text = "Доступна версия " + availableAppUpdate.Version.ToString(3);
+                    install.Content = AppDistribution.IsInstalled() ? "Обновить" : "Скачать Setup";
+                    install.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    install.Visibility = Visibility.Collapsed;
+                    if (manual) status.Text = "Установлена актуальная версия.";
+                }
             }
-            catch (Exception ex) { Trace.WriteLine("GoyDPI update check: " + ex.Message); }
+            catch (Exception ex)
+            {
+                Trace.WriteLine("GoyDPI update check: " + ex.Message);
+                if (manual) status.Text = "Не удалось проверить обновления.";
+            }
+            finally { appUpdateBusy = false; check.IsEnabled = install.IsEnabled = true; }
         }
 
-        private async Task UpdateApplication()
+        private async Task InstallApplicationUpdate(bool automatic)
         {
-            if (!CanChangeNetwork()) return;
-            var button = G<Button>("BtnUpdateApp");
-            button.IsEnabled = false;
+            var update = availableAppUpdate;
+            if (appUpdateBusy || update == null || !CanChangeNetwork()) return;
+            if (!AppDistribution.IsInstalled())
+            {
+                try { Process.Start(new ProcessStartInfo(update.Url) { UseShellExecute = true }); }
+                catch (Exception ex) { Toast("Не удалось открыть ссылку · " + ex.Message); }
+                return;
+            }
+            if (WarpTunnel.Status().HasValue)
+            {
+                if (!automatic) Toast("Отключите WARP перед обновлением GoyDPI.");
+                return;
+            }
+            if (!automatic && !ConfirmWarp("Обновить GoyDPI до " + update.Version.ToString(3) + "?", "Обновить",
+                "Приложение перезапустится.")) return;
+            var check = G<Button>("BtnUpdateApp");
+            var install = G<Button>("BtnInstallApp");
+            var status = G<TextBlock>("AppUpdateStatus");
+            check.IsEnabled = install.IsEnabled = false;
+            appUpdateBusy = true;
             updatingRuntime = true;
+            status.Text = "Загружаю установщик…";
             try
             {
-                var update = await AppDistribution.Check();
-                if (update == null) { Toast("Установлена актуальная версия GoyDPI"); return; }
-                if (!ConfirmWarp("Обновить GoyDPI до " + update.Version + "?", "Обновить",
-                    "Приложение перезапустится.")) return;
-                await AppDistribution.Stage(update);
+                await AppDistribution.StartInstaller(update);
                 Exit();
             }
-            catch (Exception ex) { Toast("Ошибка обновления GoyDPI · " + ex.Message); }
-            finally { updatingRuntime = false; button.IsEnabled = true; }
+            catch (Exception ex)
+            {
+                retryAppInstall = DateTime.UtcNow.AddHours(1);
+                status.Text = "Обновление не установлено.";
+                Toast("Ошибка обновления GoyDPI · " + ex.Message);
+            }
+            finally { appUpdateBusy = updatingRuntime = false; check.IsEnabled = install.IsEnabled = true; }
         }
 
         private async Task CheckGitHubEndpoints()
@@ -2180,7 +2328,7 @@ namespace GoyDPI
         }
 
         // ---------- Autostart of the widget itself ----------
-        private static bool IsAutostart()
+        private static bool HasLegacyAutostart()
         {
             try
             {
@@ -2190,15 +2338,19 @@ namespace GoyDPI
             catch { return false; }
         }
 
+        private static bool IsAutostart()
+        {
+            try { return AppDistribution.HasStartupTask() || HasLegacyAutostart(); }
+            catch { return HasLegacyAutostart(); }
+        }
+
         private void SetAutostart(bool on)
         {
             try
             {
+                AppDistribution.SetStartupTask(on);
                 using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
-                {
-                    if (on) k.SetValue("ZapretWidget", "\"" + Assembly.GetExecutingAssembly().Location + "\" --tray");
-                    else k.DeleteValue("ZapretWidget", false);
-                }
+                    k.DeleteValue("ZapretWidget", false);
             }
             catch (Exception ex) { Toast("Не удалось изменить автозапуск: " + ex.Message); }
         }

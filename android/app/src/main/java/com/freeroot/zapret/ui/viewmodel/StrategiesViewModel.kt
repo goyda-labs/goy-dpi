@@ -82,10 +82,13 @@ class StrategiesViewModel(
         }
     }
 
-    internal suspend fun chooseStrategy(): Boolean {
-        val result = autoSelector.startAutoSelection() ?: return false
+    internal suspend fun chooseStrategy(): StrategyBenchmarkResult? {
+        val previous = zapretRepository.getProfileByIdOneShot(StrategyAutoSelector.SELECTED_PROFILE_ID)?.let {
+            StrategyAutoSelector.StrategyBenchmarkItem(it.name.removePrefix("Авто: "), DpiStrategyParser.parse(it))
+        }
+        val result = autoSelector.startAutoSelection(previous) ?: return null
         saveBenchmarkStrategy(result)
-        return true
+        return result
     }
 
     fun applyBenchmarkStrategy(result: StrategyBenchmarkResult) {

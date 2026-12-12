@@ -70,7 +70,8 @@ fun MainNavigation(
     testsViewModel: TestsViewModel,
     settingsViewModel: SettingsViewModel,
     onRequireVpnPermission: (android.content.Intent) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    networkProfile: @Composable () -> Unit = {}
 ) {
     val configuration = LocalConfiguration.current
     val isWideScreen = configuration.screenWidthDp >= 600
@@ -113,7 +114,10 @@ fun MainNavigation(
                         0 -> OverviewScreen(
                             viewModel = dashboardViewModel,
                             onRequireVpnPermission = onRequireVpnPermission,
-                            autoSetup = { AutoSetupControl(settingsViewModel, strategiesViewModel, routesAndListsViewModel) }
+                            autoSetup = {
+                                networkProfile()
+                                AutoSetupControl(settingsViewModel, strategiesViewModel, routesAndListsViewModel)
+                            }
                         )
                         1 -> StrategiesScreen(viewModel = strategiesViewModel)
                         2 -> RoutesAndListsScreen(viewModel = routesAndListsViewModel)
@@ -159,7 +163,10 @@ fun MainNavigation(
                     0 -> OverviewScreen(
                         viewModel = dashboardViewModel,
                         onRequireVpnPermission = onRequireVpnPermission,
-                        autoSetup = { AutoSetupControl(settingsViewModel, strategiesViewModel, routesAndListsViewModel) }
+                        autoSetup = {
+                            networkProfile()
+                            AutoSetupControl(settingsViewModel, strategiesViewModel, routesAndListsViewModel)
+                        }
                     )
                     1 -> StrategiesScreen(viewModel = strategiesViewModel)
                     2 -> RoutesAndListsScreen(viewModel = routesAndListsViewModel)

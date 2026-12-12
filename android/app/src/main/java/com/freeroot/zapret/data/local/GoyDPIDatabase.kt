@@ -51,22 +51,20 @@ abstract class GoyDPIDatabase : RoomDatabase() {
             }
         }
 
-        @Volatile
-        private var INSTANCE: GoyDPIDatabase? = null
+        private val instances = mutableMapOf<String, GoyDPIDatabase>()
 
-        fun getInstance(context: Context): GoyDPIDatabase {
-            return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
+        @Synchronized
+        fun getInstance(context: Context, networkProfileId: String): GoyDPIDatabase =
+            instances.getOrPut(networkProfileId) {
+                Room.databaseBuilder(
                     context.applicationContext,
                     GoyDPIDatabase::class.java,
-                    "zapret_database.db"
+                    if (networkProfileId == NetworkProfiles.HOME) "zapret_database.db"
+                    else "zapret_database_$networkProfileId.db"
                 )
                 .addMigrations(migration4To5)
                 .fallbackToDestructiveMigration(true)
                 .build()
-                INSTANCE = instance
-                instance
             }
-        }
     }
 }

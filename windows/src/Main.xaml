@@ -501,12 +501,16 @@
               <StackPanel>
                 <TextBlock Style="{StaticResource Heading}" Text="Приложение GoyDPI"/>
                 <UniformGrid Rows="1" Margin="-4,10,-4,0">
-                  <Button x:Name="BtnInstallApp" Style="{StaticResource AppAction}" Content="Установить"
-                          Tag="&#xE896;" Margin="4,0" ToolTip="Добавить GoyDPI в меню «Пуск»"/>
-                  <Button x:Name="BtnUpdateApp" Style="{StaticResource AppAction}" Content="Обновить"
+                  <Button x:Name="BtnInstallApp" Style="{StaticResource AppAction}" Content="Обновить"
+                          Tag="&#xE896;" Margin="4,0" ToolTip="Установить найденное обновление" Visibility="Collapsed"/>
+                  <Button x:Name="BtnUpdateApp" Style="{StaticResource AppAction}" Content="Проверить"
                           Tag="&#xE72C;" Margin="4,0" Background="{StaticResource Accent}" Foreground="#06202E"
                           BorderBrush="#89D7FF" ToolTip="Проверить обновления GoyDPI"/>
                 </UniformGrid>
+                <TextBlock x:Name="AppUpdateStatus" Style="{StaticResource Caption}" Margin="0,8,0,9" TextWrapping="Wrap"/>
+                <CheckBox x:Name="ChkAutoAppUpdate" Style="{StaticResource Switch}">
+                  <TextBlock Text="Автообновление GoyDPI"/>
+                </CheckBox>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource CardBox}">
@@ -612,7 +616,7 @@
               <StackPanel>
                 <TextBlock Style="{StaticResource Heading}" Text="Виджет" Margin="0,0,0,8"/>
                 <DockPanel Margin="0,0,0,10">
-                  <ComboBox x:Name="ProbeTimeout" DockPanel.Dock="Right" Width="75" Margin="8,0,0,0"
+                  <ComboBox x:Name="ProbeTimeout" DockPanel.Dock="Right" Width="110" Margin="8,0,0,0"
                             AutomationProperties.Name="Таймаут сетевых проверок"/>
                   <TextBlock Text="Таймаут проверок" VerticalAlignment="Center"/>
                 </DockPanel>

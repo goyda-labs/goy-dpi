@@ -3,6 +3,7 @@ package com.freeroot.zapret.data.repository
 import android.content.Context
 import android.content.Intent
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -10,6 +11,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.preferences.preferencesDataStoreFile
+import com.freeroot.zapret.data.local.NetworkProfiles
 import com.freeroot.zapret.data.model.ConnectionMode
 import com.freeroot.zapret.data.model.ConnectionState
 import com.freeroot.zapret.data.model.SplitTunnelMode
@@ -76,10 +79,26 @@ interface AppConfigRepository {
 
 class AppConfigRepositoryImpl(
     private val context: Context,
-    private val connectionStateRepository: ConnectionStateRepository
+    private val connectionStateRepository: ConnectionStateRepository,
+    private val networkProfileId: String
 ) : AppConfigRepository {
 
+    private val profileStore = if (networkProfileId == NetworkProfiles.HOME) context.dataStore
+        else getProfileStore(context.applicationContext, networkProfileId)
+
+    private companion object {
+        val stores = mutableMapOf<String, DataStore<Preferences>>()
+
+        @Synchronized
+        fun getProfileStore(app: Context, id: String): DataStore<Preferences> =
+            stores.getOrPut(id) {
+                val file = app.preferencesDataStoreFile("zapret_app_config_$id")
+                PreferenceDataStoreFactory.create { file }
+            }
+    }
+
     private fun notifyConfigUpdated() {
+        if (networkProfileId != NetworkProfiles(context).activeId) return
         if (connectionStateRepository.state.value.status == com.freeroot.zapret.data.model.ConnectionStatus.CONNECTED) {
             val intent = Intent(context, Class.forName("com.freeroot.zapret.service.ZapretVpnService")).apply {
                 action = "com.freeroot.zapret.ACTION_UPDATE_CONFIG"
@@ -114,11 +133,11 @@ class AppConfigRepositoryImpl(
         val SECONDARY_DNS = stringPreferencesKey("secondary_dns")
     }
 
-    override val activeProfileId: Flow<String?> = context.dataStore.data.map { preferences ->
+    override val activeProfileId: Flow<String?> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.ACTIVE_PROFILE_ID]
     }
 
-    override val activeConnectionMode: Flow<ConnectionMode> = context.dataStore.data.map { preferences ->
+    override val activeConnectionMode: Flow<ConnectionMode> = profileStore.data.map { preferences ->
         val modeName = preferences[PreferencesKeys.ACTIVE_CONNECTION_MODE]
         if (modeName != null) {
             try {
@@ -131,7 +150,7 @@ class AppConfigRepositoryImpl(
         }
     }
 
-    override val autoConnectOnBoot: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    override val autoConnectOnBoot: Flow<Boolean> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.AUTO_CONNECT_ON_BOOT] ?: false
     }
 
@@ -148,43 +167,43 @@ class AppConfigRepositoryImpl(
         }
     }
 
-    override val backgroundServiceEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    override val backgroundServiceEnabled: Flow<Boolean> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.BACKGROUND_SERVICE_ENABLED] ?: true
     }
 
-    override val tgWsPort: Flow<Int> = context.dataStore.data.map { preferences ->
+    override val tgWsPort: Flow<Int> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.TG_WS_PORT] ?: 1080
     }
 
-    override val tgWsMtprotoPort: Flow<Int> = context.dataStore.data.map { preferences ->
+    override val tgWsMtprotoPort: Flow<Int> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.TG_WS_MTPROTO_PORT] ?: 1088
     }
 
-    override val tgWsListenIp: Flow<String> = context.dataStore.data.map { preferences ->
+    override val tgWsListenIp: Flow<String> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.TG_WS_LISTEN_IP] ?: "127.0.0.1"
     }
 
-    override val tgWsAutoSelect: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    override val tgWsAutoSelect: Flow<Boolean> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.TG_WS_AUTO_SELECT] ?: true
     }
 
-    override val tgWsSelectedRelay: Flow<String> = context.dataStore.data.map { preferences ->
+    override val tgWsSelectedRelay: Flow<String> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.TG_WS_SELECTED_RELAY] ?: "virkgj.co.uk"
     }
 
-    override val tgWsSecret: Flow<String> = context.dataStore.data.map { preferences ->
+    override val tgWsSecret: Flow<String> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.TG_WS_SECRET] ?: "dd00000000000000000000000000000000"
     }
 
-    override val tgWsTargetServer: Flow<String> = context.dataStore.data.map { preferences ->
+    override val tgWsTargetServer: Flow<String> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.TG_WS_TARGET_SERVER] ?: "wss://virkgj.co.uk/ws"
     }
 
-    override val tgWsHostHeader: Flow<String> = context.dataStore.data.map { preferences ->
+    override val tgWsHostHeader: Flow<String> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.TG_WS_HOST_HEADER] ?: "discord.com"
     }
 
-    override val splitTunnelMode: Flow<SplitTunnelMode> = context.dataStore.data.map { preferences ->
+    override val splitTunnelMode: Flow<SplitTunnelMode> = profileStore.data.map { preferences ->
         val name = preferences[PreferencesKeys.SPLIT_TUNNEL_MODE]
         if (name != null) {
             try { SplitTunnelMode.valueOf(name) } catch (_: Exception) { SplitTunnelMode.ALL_APPS }
@@ -193,41 +212,41 @@ class AppConfigRepositoryImpl(
         }
     }
 
-    override val selectedPackages: Flow<Set<String>> = context.dataStore.data.map { preferences ->
+    override val selectedPackages: Flow<Set<String>> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.SELECTED_PACKAGES] ?: emptySet()
     }
 
-    override val connectTimeoutMs: Flow<Int> = context.dataStore.data.map { preferences ->
+    override val connectTimeoutMs: Flow<Int> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.CONNECT_TIMEOUT_MS] ?: 5000
     }
 
-    override val readTimeoutMs: Flow<Int> = context.dataStore.data.map { preferences ->
+    override val readTimeoutMs: Flow<Int> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.READ_TIMEOUT_MS] ?: 10000
     }
 
-    override val keepAliveSeconds: Flow<Int> = context.dataStore.data.map { preferences ->
+    override val keepAliveSeconds: Flow<Int> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.KEEP_ALIVE_SECONDS] ?: 15
     }
 
-    override val autoReconnectOnNetworkSwitch: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    override val autoReconnectOnNetworkSwitch: Flow<Boolean> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.AUTO_RECONNECT_NETWORK_SWITCH] ?: true
     }
 
-    override val primaryDns: Flow<String> = context.dataStore.data.map { preferences ->
+    override val primaryDns: Flow<String> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.PRIMARY_DNS] ?: "9.9.9.9"
     }
 
-    override val secondaryDns: Flow<String> = context.dataStore.data.map { preferences ->
+    override val secondaryDns: Flow<String> = profileStore.data.map { preferences ->
         preferences[PreferencesKeys.SECONDARY_DNS] ?: "149.112.112.112"
     }
 
-    override val dnsOverride: Flow<List<String>> = context.dataStore.data.map { preferences ->
+    override val dnsOverride: Flow<List<String>> = profileStore.data.map { preferences ->
         listOfNotNull(preferences[PreferencesKeys.PRIMARY_DNS], preferences[PreferencesKeys.SECONDARY_DNS])
             .map(String::trim).filter(String::isNotEmpty).distinct()
     }
 
     override suspend fun setActiveProfileId(id: String?) {
-        context.dataStore.edit { preferences ->
+        profileStore.edit { preferences ->
             if (id == null) {
                 preferences.remove(PreferencesKeys.ACTIVE_PROFILE_ID)
             } else {
@@ -237,14 +256,14 @@ class AppConfigRepositoryImpl(
     }
 
     override suspend fun setActiveConnectionMode(mode: ConnectionMode) {
-        context.dataStore.edit { preferences ->
+        profileStore.edit { preferences ->
             preferences[PreferencesKeys.ACTIVE_CONNECTION_MODE] = mode.name
         }
         notifyConfigUpdated()
     }
 
     override suspend fun setAutoConnectOnBoot(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        profileStore.edit { preferences ->
             preferences[PreferencesKeys.AUTO_CONNECT_ON_BOOT] = enabled
         }
     }
@@ -256,13 +275,13 @@ class AppConfigRepositoryImpl(
     }
 
     override suspend fun setBackgroundServiceEnabled(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        profileStore.edit { preferences ->
             preferences[PreferencesKeys.BACKGROUND_SERVICE_ENABLED] = enabled
         }
     }
 
     override suspend fun setTgWsProxySettings(port: Int, targetServer: String, hostHeader: String) {
-        context.dataStore.edit { preferences ->
+        profileStore.edit { preferences ->
             preferences[PreferencesKeys.TG_WS_PORT] = port
             preferences[PreferencesKeys.TG_WS_TARGET_SERVER] = targetServer
             preferences[PreferencesKeys.TG_WS_HOST_HEADER] = hostHeader
@@ -278,7 +297,7 @@ class AppConfigRepositoryImpl(
         secret: String,
         hostHeader: String
     ) {
-        context.dataStore.edit { preferences ->
+        profileStore.edit { preferences ->
             preferences[PreferencesKeys.TG_WS_PORT] = port
             preferences[PreferencesKeys.TG_WS_MTPROTO_PORT] = mtprotoPort
             preferences[PreferencesKeys.TG_WS_LISTEN_IP] = listenIp
@@ -292,19 +311,19 @@ class AppConfigRepositoryImpl(
     }
 
     override suspend fun setSplitTunnelMode(mode: SplitTunnelMode) {
-        context.dataStore.edit { preferences ->
+        profileStore.edit { preferences ->
             preferences[PreferencesKeys.SPLIT_TUNNEL_MODE] = mode.name
         }
     }
 
     override suspend fun setSelectedPackages(packages: Set<String>) {
-        context.dataStore.edit { preferences ->
+        profileStore.edit { preferences ->
             preferences[PreferencesKeys.SELECTED_PACKAGES] = packages
         }
     }
 
     override suspend fun togglePackageSelected(packageName: String) {
-        context.dataStore.edit { preferences ->
+        profileStore.edit { preferences ->
             val current = preferences[PreferencesKeys.SELECTED_PACKAGES] ?: emptySet()
             val updated = if (current.contains(packageName)) {
                 current - packageName
@@ -316,7 +335,7 @@ class AppConfigRepositoryImpl(
     }
 
     override suspend fun setNetworkTimeouts(connectTimeout: Int, readTimeout: Int, keepAlive: Int, autoReconnect: Boolean) {
-        context.dataStore.edit { preferences ->
+        profileStore.edit { preferences ->
             preferences[PreferencesKeys.CONNECT_TIMEOUT_MS] = connectTimeout
             preferences[PreferencesKeys.READ_TIMEOUT_MS] = readTimeout
             preferences[PreferencesKeys.KEEP_ALIVE_SECONDS] = keepAlive
@@ -325,7 +344,7 @@ class AppConfigRepositoryImpl(
     }
 
     override suspend fun setDnsServers(primary: String, secondary: String) {
-        context.dataStore.edit { preferences ->
+        profileStore.edit { preferences ->
             preferences[PreferencesKeys.PRIMARY_DNS] = primary
             preferences[PreferencesKeys.SECONDARY_DNS] = secondary
         }

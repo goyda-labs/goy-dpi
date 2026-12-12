@@ -59,12 +59,14 @@ namespace GoyDPI
         }
 
         internal static IPAddress[] ResolveUdp(string host, int timeout, string server, int port = 53,
-            CancellationToken cancellation = default(CancellationToken))
+            CancellationToken cancellation = default(CancellationToken), IPAddress sourceAddress = null,
+            int interfaceIndex = 0, Action<string> onFailure = null)
         {
             byte[] query = CreateQuery(host);
             var id = new byte[2];
             using (var random = RandomNumberGenerator.Create()) random.GetBytes(id);
             Buffer.BlockCopy(id, 0, query, 0, id.Length);
+            string stage = "сокет";
             try
             {
                 var address = IPAddress.Parse(server);
@@ -72,17 +74,48 @@ namespace GoyDPI
                 using (cancellation.Register(socket.Close))
                 {
                     socket.ReceiveTimeout = socket.SendTimeout = timeout;
+                    if (sourceAddress != null)
+                    {
+                        stage = "выбор интерфейса";
+                        // WinSock IP_UNICAST_IF (31) takes an IPv4 interface index in network byte order.
+                        socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31,
+                            IPAddress.HostToNetworkOrder(interfaceIndex));
+                        stage = "привязка адреса";
+                        socket.Bind(new IPEndPoint(sourceAddress, 0));
+                    }
+                    stage = "подключение";
                     socket.Connect(address, port);
+                    stage = "отправка";
                     socket.Send(query);
                     var packet = new byte[4096];
+                    stage = "приём";
                     int size = socket.Receive(packet);
                     Array.Resize(ref packet, size);
-                    return ParseAnswer(packet, query);
+                    var answers = ParseAnswer(packet, query);
+                    if (answers.Length == 0 && onFailure != null)
+                    {
+                        if (size < 12 || ReadWord(packet, 0) != ReadWord(query, 0))
+                            onFailure("некорректный ответ DNS");
+                        else if ((packet[3] & 15) != 0)
+                            onFailure("ответ DNS RCODE " + (packet[3] & 15));
+                        else
+                            onFailure("ответ без принятой записи IPv4");
+                    }
+                    return answers;
                 }
             }
-            catch (SocketException) { return new IPAddress[0]; }
+            catch (SocketException ex)
+            {
+                if (onFailure != null && !cancellation.IsCancellationRequested)
+                    onFailure(stage + " " + ex.SocketErrorCode);
+                return new IPAddress[0];
+            }
             catch (ObjectDisposedException) { return new IPAddress[0]; }
-            catch (InvalidDataException) { return new IPAddress[0]; }
+            catch (InvalidDataException)
+            {
+                if (onFailure != null) onFailure("некорректный ответ DNS");
+                return new IPAddress[0];
+            }
         }
 
         internal static IPAddress[] ResolveTls(string host, int timeout, Uri endpoint, CancellationToken cancellation)

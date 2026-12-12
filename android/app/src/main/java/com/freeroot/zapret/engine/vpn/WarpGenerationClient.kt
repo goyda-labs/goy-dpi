@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
 internal object WarpGenerationClient {
+    const val STANDARD_ENDPOINT = "8.34.70.6:2408"
     private val mirrors = listOf(
         "warp-workers.warp-api.cfd",
         "warp-sub.warp-api.cfd",
@@ -69,7 +70,7 @@ internal object WarpGenerationClient {
                 id = WarpGenerator.REGISTERED_PROFILE_ID,
                 name = "WARP Generation",
                 // The API issues credentials only. These are standard-server options from the generator.
-                endpoints = listOf("8.34.70.6:2408", "engage.cloudflareclient.com:4500", "188.114.97.1:8854"),
+                endpoints = listOf(STANDARD_ENDPOINT, "engage.cloudflareclient.com:4500", "188.114.97.1:8854"),
                 addresses = listOf("$address/32"),
                 privateKey = Key.fromBase64(payload["privKey"] as String).toBase64(),
                 publicKey = Key.fromBase64(payload["peer_pub"] as String).toBase64(),

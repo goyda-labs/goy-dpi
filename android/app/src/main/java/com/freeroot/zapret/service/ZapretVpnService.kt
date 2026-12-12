@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.freeroot.zapret.data.local.GoyDPIDatabase
+import com.freeroot.zapret.data.local.NetworkProfiles
 import com.freeroot.zapret.data.model.AmneziaWgProfile
 import com.freeroot.zapret.data.model.ConnectionMode
 import com.freeroot.zapret.data.model.ConnectionProfile
@@ -121,11 +122,14 @@ class ZapretVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        networkProfileId = NetworkProfiles(this).activeId
         instance = this
         Log.d(TAG, "ZapretVpnService создан. Инициализация уведомлений и регистрация сети...")
         GoyDPIVpnNotificationHelper.createNotificationChannel(this)
         registerNetworkCallback()
     }
+
+    private lateinit var networkProfileId: String
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_START
@@ -211,11 +215,11 @@ class ZapretVpnService : VpnService() {
             try {
                 Log.d(TAG, "Hot reloading configuration...")
                 
-                val db = GoyDPIDatabase.getInstance(applicationContext)
+                val db = GoyDPIDatabase.getInstance(applicationContext, networkProfileId)
                 val connStateRepo = ConnectionStateRepositoryImpl.getInstance()
                 val zapretRepo = ZapretRepositoryImpl(db.zapretDao(), applicationContext, connStateRepo)
                 val amneziaRepo = AmneziaWgRepositoryImpl(db.amneziaWgDao(), applicationContext, connStateRepo)
-                val appConfigRepo = AppConfigRepositoryImpl(applicationContext, connStateRepo)
+                val appConfigRepo = AppConfigRepositoryImpl(applicationContext, connStateRepo, networkProfileId)
                 val tgProxyRepo = TgWsProxyRepositoryImpl(db.tgWsProxyDao())
 
                 val modeFromConfig = appConfigRepo.activeConnectionMode.first()
@@ -317,7 +321,7 @@ class ZapretVpnService : VpnService() {
                     GoyDPIVpnNotificationHelper.buildNotification(this@ZapretVpnService, "Подключение...", activeProfileName)
                 )
 
-                val db = GoyDPIDatabase.getInstance(applicationContext)
+                val db = GoyDPIDatabase.getInstance(applicationContext, networkProfileId)
                 val connStateRepo = ConnectionStateRepositoryImpl.getInstance()
                 val profileRepo = ConnectionProfileRepositoryImpl(db.connectionProfileDao())
                 val zapretRepo = ZapretRepositoryImpl(db.zapretDao(), applicationContext, connStateRepo)
@@ -325,7 +329,7 @@ class ZapretVpnService : VpnService() {
                 val tgProxyRepo = TgWsProxyRepositoryImpl(db.tgWsProxyDao())
                 val routingRepo = RoutingRuleRepositoryImpl(db.routingRuleDao())
                 val tachyonRepo = TachyonRepositoryImpl(db.tachyonListDao())
-                val appConfigRepo = AppConfigRepositoryImpl(applicationContext, connStateRepo)
+                val appConfigRepo = AppConfigRepositoryImpl(applicationContext, connStateRepo, networkProfileId)
 
                 val connectionProfile: ConnectionProfile? = if (profileId != null) {
                     profileRepo.getProfileByIdOneShot(profileId)

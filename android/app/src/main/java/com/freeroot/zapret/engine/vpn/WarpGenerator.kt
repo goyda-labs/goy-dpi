@@ -43,7 +43,8 @@ data class WarpEndpointTestResult(
     val latencyMs: Int,
     val isWorking: Boolean,
     val mtu: Int,
-    val compatibilityPreset: String? = null
+    val compatibilityPreset: String? = null,
+    val handshakeEstablished: Boolean = isWorking
 )
 
 data class WarpGenerationResult(
@@ -85,7 +86,7 @@ class WarpGenerator {
         check(VpnService.prepare(context) == null) { "Подтвердите разрешение Android на VPN" }
         val results = mutableListOf<WarpEndpointTestResult>()
         val tunnel = WarpBackend(context)
-        val tested = mutableSetOf<AmneziaWgProfile>()
+        val tested = mutableSetOf<Pair<AmneziaWgProfile, Boolean>>()
 
         suspend fun tryProfile(
             profile: AmneziaWgProfile,
@@ -97,7 +98,7 @@ class WarpGenerator {
             for (endpoint in profile.endpoints.distinct()) {
                 coroutineContext.ensureActive()
                 val candidate = profile.copy(endpoints = listOf(endpoint))
-                if (!retryMtu && !tested.add(candidate)) continue
+                if (!tested.add(candidate.copy(id = "", name = "") to retryMtu)) continue
                 onProgress(WarpGenerationState.Generating("$label · $endpoint", progress))
                 val result = testEndpoint(candidate, networks, tunnel, retryMtu)
                     .copy(compatibilityPreset = preset)
@@ -159,8 +160,17 @@ class WarpGenerator {
                 val profile = registered.copy(noiseParams = loadCompatibility(context, registered.noiseParams, preset))
                 tryProfile(profile, "AWG 2.0 №$preset", 0.85f, preset)?.let { return@withContext it }
             }
+            val standard = registered.copy(endpoints = listOf(WarpGenerationClient.STANDARD_ENDPOINT),
+                noiseParams = registered.noiseParams.copy(jc = 6, jmin = 10, jmax = 50))
+            for (preset in listOf("1", "3")) {
+                val profile = standard.copy(noiseParams = loadCompatibility(context, standard.noiseParams, preset))
+                tryProfile(profile, "Стандартный сервер AWG $preset", 0.9f, preset)?.let { return@withContext it }
+            }
         }
-        throw IOException("WARP не прошёл HTTPS-проверку.", registrationError)
+        val reason = if (results.any { it.handshakeEstablished }) "туннель не прошёл проверку HTTPS"
+            else "серверы не ответили на рукопожатие"
+        val details = if (generated == null) "; зеркала WARP Generation не выдали профиль" else ""
+        throw IOException(reason + details, registrationError)
     }
 
     private fun loadCompatibility(
@@ -182,6 +192,7 @@ class WarpGenerator {
     ): WarpEndpointTestResult {
         val endpoint = profile.endpoints.single()
         val mtuOptions = if (retryMtu) listOf(1200, 960) else listOf(profile.mtu)
+        var handshakeEstablished = false
         for (mtu in mtuOptions) {
             val startedAt = SystemClock.elapsedRealtime()
             var traffic: WarpBackend.Traffic? = null
@@ -197,13 +208,14 @@ class WarpGenerator {
                 android.util.Log.w("WarpRegistration", "$endpoint: ${e.javaClass.simpleName}")
             } finally {
                 traffic = runCatching { tunnel.sample() }.getOrNull()
+                handshakeEstablished = handshakeEstablished || (traffic?.handshakeAt ?: 0L) > 0L
                 android.util.Log.d("WarpRegistration",
                     "$endpoint MTU $mtu: handshake=${traffic?.handshakeAt?.let { it > 0 }}, rx=${traffic?.received}")
                 tunnel.stop()
             }
             if ((traffic?.handshakeAt ?: 0L) == 0L) break
         }
-        return WarpEndpointTestResult(endpoint, -1, false, profile.mtu)
+        return WarpEndpointTestResult(endpoint, -1, false, profile.mtu, handshakeEstablished = handshakeEstablished)
     }
 
     private fun hasVpn(networks: ConnectivityManager): Boolean =

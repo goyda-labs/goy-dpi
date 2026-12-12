@@ -5,8 +5,18 @@ import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -17,6 +27,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.freeroot.zapret.engine.dpi.StrategyAutoSelectorState
 import com.freeroot.zapret.engine.vpn.WarpGenerator
 import com.freeroot.zapret.ui.viewmodel.RoutesAndListsViewModel
 import com.freeroot.zapret.ui.viewmodel.SettingsViewModel
@@ -31,6 +43,9 @@ internal fun AutoSetupControl(
     val context = LocalContext.current
     val running by settings.autoSetupRunning.collectAsState()
     val status by settings.autoSetupStatus.collectAsState()
+    val results by settings.autoSetupResults.collectAsState()
+    val current by settings.autoSetupStage.collectAsState()
+    val strategyState by strategies.autoSelectorState.collectAsState()
     var show by remember { mutableStateOf(false) }
     var started by remember { mutableStateOf(false) }
     var permissionDenied by remember { mutableStateOf(false) }
@@ -47,11 +62,43 @@ internal fun AutoSetupControl(
         AlertDialog(
             onDismissRequest = { show = false },
             title = { Text("Автонастройка GoyDPI") },
-            text = { Text(when {
-                permissionDenied -> "Разрешение VPN отклонено."
-                started -> status.ifBlank { "Подготовка…" }
-                else -> "WARP Generation выдаёт профиль и знает его закрытый ключ."
-            }) },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val strategy = strategyState as? StrategyAutoSelectorState.Testing
+                    Text(when {
+                        permissionDenied -> "Разрешение VPN отклонено."
+                        running && current == "ByeDPI" && strategy != null ->
+                            (if (strategy.retrying) "Повтор ByeDPI" else "ByeDPI") +
+                                " · ${strategy.currentStrategyIndex}/${strategy.totalStrategies}"
+                        started -> status.ifBlank { "Подготовка…" }
+                        else -> "WARP Generation знает закрытый ключ выданного профиля."
+                    })
+                    if (started && !permissionDenied) {
+                        LinearProgressIndicator(
+                            progress = { results.size.toFloat() / settings.autoSetupStages.size },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    for (name in settings.autoSetupStages) {
+                        val active = running && current == name
+                        val result = if (started && !permissionDenied) results[name] else null
+                        Surface(
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                                Text(result ?: if (active) "Проверка" else "Ожидает",
+                                    modifier = Modifier.weight(1.6f), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     if (running) settings.cancelAutoSetup()

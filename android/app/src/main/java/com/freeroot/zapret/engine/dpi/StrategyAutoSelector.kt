@@ -38,7 +38,8 @@ sealed class StrategyAutoSelectorState {
         val totalStrategies: Int,
         val currentStrategyName: String,
         val progress: Float,
-        val resultsSoFar: List<StrategyBenchmarkResult>
+        val resultsSoFar: List<StrategyBenchmarkResult>,
+        val retrying: Boolean = false
     ) : StrategyAutoSelectorState()
 
     data class Completed(
@@ -60,7 +61,7 @@ class StrategyAutoSelector(private val context: Context) {
         .readTimeout(5, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
-        .retryOnConnectionFailure(false)
+        .retryOnConnectionFailure(true)
         .build()
 
     val presetStrategies = listOf(
@@ -93,7 +94,7 @@ class StrategyAutoSelector(private val context: Context) {
         val strategy: DpiStrategy
     )
 
-    suspend fun startAutoSelection(): StrategyBenchmarkResult? = withContext(Dispatchers.IO) {
+    suspend fun startAutoSelection(previous: StrategyBenchmarkItem? = null): StrategyBenchmarkResult? = withContext(Dispatchers.IO) {
         if (NativeByeDpi.isInUse()) {
             _state.value = StrategyAutoSelectorState.Completed(
                 null, emptyList(), "Отключите активный ByeDPI или Telegram Proxy перед подбором"
@@ -107,29 +108,23 @@ class StrategyAutoSelector(private val context: Context) {
         )
 
         val results = mutableListOf<StrategyBenchmarkResult>()
-        val total = presetStrategies.size
-
-        presetStrategies.forEachIndexed { index, item ->
-            val progress = index.toFloat() / total
-            _state.value = StrategyAutoSelectorState.Testing(
-                currentStrategyIndex = index + 1,
-                totalStrategies = total,
-                currentStrategyName = item.name,
-                progress = progress,
-                resultsSoFar = results.toList()
-            )
-
+        var startedCount = 0
+        val relayTargets = listOf("pclead.co.uk", "cakeisalie.co.uk")
+        val extraRelays = TgRelayAutoSelector.getRelayCatalog().filterNot { it in relayTargets }.take(2)
+        suspend fun test(item: StrategyBenchmarkItem, retrying: Boolean): StrategyBenchmarkResult {
             coroutineContext.ensureActive()
             val started = proxy.start(item.strategy, TEST_PORT)
             val serviceResults = try {
                 if (!started) {
+                    android.util.Log.w("ByeDpiBenchmark", "${item.name} · не удалось запустить SOCKS5")
                     (testServices.map { it.name } + "Telegram WSS").map { ServiceTestResult(it, false, 999) }
                 } else {
+                    startedCount++
                     coroutineScope {
                         val webResults = testServices.map { target ->
                             async { testTargetService(target, item.name) }
                         }
-                        val relayChecks = listOf("pclead.co.uk", "cakeisalie.co.uk").map { domain ->
+                        val relayChecks = (if (retrying) relayTargets + extraRelays else relayTargets).map { domain ->
                             async {
                                 TgRelayAutoSelector.measureRelayLatency(
                                     domain, 5000, socksPort = TEST_PORT, resolveLocally = true
@@ -148,7 +143,7 @@ class StrategyAutoSelector(private val context: Context) {
             val avgLatency = if (successes.isEmpty()) 999 else successes.sumOf { it.latencyMs } / successes.size
             val isWorking = successes.isNotEmpty()
 
-            val benchmarkResult = StrategyBenchmarkResult(
+            return StrategyBenchmarkResult(
                 strategyName = item.name,
                 strategy = item.strategy,
                 totalLatencyMs = avgLatency,
@@ -156,17 +151,57 @@ class StrategyAutoSelector(private val context: Context) {
                 serviceResults = serviceResults
             )
 
-            results.add(benchmarkResult)
         }
 
+        suspend fun testBatch(candidates: List<StrategyBenchmarkItem>, retrying: Boolean = false) {
+            candidates.forEachIndexed { index, item ->
+                _state.value = StrategyAutoSelectorState.Testing(index + 1, candidates.size, item.name,
+                    index.toFloat() / candidates.size, results.toList(), retrying)
+                val result = test(item, retrying)
+                val existing = results.indexOfFirst { it.strategy.customFlags == item.strategy.customFlags }
+                if (existing < 0) results.add(result) else results[existing] = result
+            }
+        }
+
+        val candidates = (listOfNotNull(previous) + presetStrategies).distinctBy { it.strategy.customFlags }
+        testBatch(candidates)
+        if (startedCount > 0 && results.none { it.isWorking }) {
+            testBatch((listOfNotNull(previous) + presetStrategies.take(3)).distinctBy { it.strategy.customFlags },
+                retrying = true)
+        }
         val best = results.filter { it.isWorking }.sortedWith(
             compareByDescending<StrategyBenchmarkResult> { it.serviceResults.count(ServiceTestResult::isSuccess) }
                 .thenBy { it.totalLatencyMs }
         ).firstOrNull()
 
+        val failure = when {
+            best != null -> null
+            startedCount == 0 -> "Не удалось запустить ByeDPI"
+            else -> {
+                val controlClient = client.newBuilder().socketFactory(javax.net.SocketFactory.getDefault())
+                    .callTimeout(4, TimeUnit.SECONDS).build()
+                val online = coroutineScope {
+                    listOf("https://example.com/", "https://www.cloudflare.com/cdn-cgi/trace").map { url ->
+                        async {
+                            try {
+                                val request = Request.Builder().url(url).build()
+                                controlClient.newCall(request).execute().use { true }
+                            } catch (e: java.io.IOException) {
+                                android.util.Log.d("ByeDpiBenchmark", "Контроль напрямую · $url · ${e.javaClass.simpleName}")
+                                false
+                            }
+                        }
+                    }.awaitAll().any { it }
+                }
+                android.util.Log.d("ByeDpiBenchmark", "Контроль напрямую · HTTPS ${if (online) "доступен" else "недоступен"}")
+                if (online) "YouTube, Discord и реле не ответили через ByeDPI"
+                else "Контрольный HTTPS тоже недоступен"
+            }
+        }
         _state.value = StrategyAutoSelectorState.Completed(
             bestStrategy = best,
-            results = results
+            results = results,
+            message = failure
         )
 
         best

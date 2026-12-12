@@ -6,17 +6,19 @@ using System.Linq;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
-using System.Windows;
+using Microsoft.Win32;
 
 namespace GoyDPI
 {
     internal static class AppDistribution
     {
         private const string Repo = "https://github.com/goyda-labs/goy-dpi/releases/download/";
-        private const string Asset = "GoyDPI-Windows-x64.exe";
+        private const string Asset = "GoyDPI-Windows-x64-Setup.exe";
+        private const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{7F0527D4-CA13-49DD-A2A9-0A71D3B7A43F}_is1";
         private static string CurrentExe { get { return Assembly.GetExecutingAssembly().Location; } }
 
         internal sealed class Release
@@ -27,38 +29,91 @@ namespace GoyDPI
             public long Size;
         }
 
-        internal static int Install()
+        internal static bool IsInstalled()
+        {
+            using (var key = Registry.LocalMachine.OpenSubKey(UninstallKey))
+            {
+                string path = key == null ? null : key.GetValue("InstallLocation") as string;
+                string standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "GoyDPI", "GoyDPI.exe");
+                return !string.IsNullOrEmpty(path) &&
+                    string.Equals(Path.Combine(path, "GoyDPI.exe"), CurrentExe, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(standard, CurrentExe, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        private static string StartupTaskName(string sid) { return "GoyDPI-" + sid; }
+
+        private static dynamic TaskService()
+        {
+            dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+            service.Connect();
+            return service;
+        }
+
+        internal static bool HasStartupTask()
+        {
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                try { TaskService().GetFolder(@"\").GetTask(StartupTaskName(identity.User.Value)); return true; }
+                catch (System.Runtime.InteropServices.COMException ex)
+                {
+                    if (ex.ErrorCode != unchecked((int)0x80070002)) throw;
+                    return false;
+                }
+            }
+        }
+
+        internal static int RemoveStartupTasks()
         {
             try
             {
-                string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "GoyDPI");
-                Directory.CreateDirectory(folder);
-                string target = Path.Combine(folder, "GoyDPI.exe");
-                if (!File.Exists(target)) File.Copy(CurrentExe, target);
-                else if (Assembly.GetExecutingAssembly().GetName().Version > AssemblyName.GetAssemblyName(target).Version)
+                dynamic folder = TaskService().GetFolder(@"\");
+                foreach (dynamic task in folder.GetTasks(0))
                 {
-                    string staged = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".download");
-                    try
+                    string name = task.Name;
+                    if (!name.StartsWith("GoyDPI-S-1-", StringComparison.Ordinal)) continue;
+                    foreach (dynamic action in task.Definition.Actions)
                     {
-                        File.Copy(CurrentExe, staged);
-                        File.Replace(staged, target, null);
-                    }
-                    finally
-                    {
-                        if (File.Exists(staged)) File.Delete(staged);
+                        if (action.Type == 0 && string.Equals((string)action.Path, CurrentExe, StringComparison.OrdinalIgnoreCase))
+                        {
+                            folder.DeleteTask(name, 0);
+                            break;
+                        }
                     }
                 }
-                string menu = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-                Directory.CreateDirectory(menu);
-                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-                dynamic shortcut = shell.CreateShortcut(Path.Combine(menu, "GoyDPI.lnk"));
-                shortcut.TargetPath = target;
-                shortcut.WorkingDirectory = folder;
-                shortcut.Save();
-                MessageBox.Show("GoyDPI доступен в меню «Пуск».", "GoyDPI");
                 return 0;
             }
-            catch (Exception ex) { MessageBox.Show(ex.Message, "Установка GoyDPI"); return 1; }
+            catch (Exception ex) { Trace.WriteLine("GoyDPI autostart cleanup: " + ex.Message); return 1; }
+        }
+
+        internal static void SetStartupTask(bool enabled)
+        {
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                string sid = identity.User.Value;
+                string name = StartupTaskName(sid);
+                dynamic service = TaskService();
+                dynamic folder = service.GetFolder(@"\");
+                if (!enabled)
+                {
+                    if (HasStartupTask()) folder.DeleteTask(name, 0);
+                    return;
+                }
+                if (!IsInstalled()) throw new InvalidOperationException("Для автозапуска установите GoyDPI через Setup.exe.");
+                dynamic task = service.NewTask(0);
+                task.Principal.UserId = sid;
+                task.Principal.LogonType = 3; // Interactive token.
+                task.Principal.RunLevel = 1; // Highest available privileges.
+                task.Settings.DisallowStartIfOnBatteries = false;
+                task.Settings.StopIfGoingOnBatteries = false;
+                task.Settings.ExecutionTimeLimit = "PT0S";
+                dynamic trigger = task.Triggers.Create(9); // Logon.
+                trigger.UserId = sid;
+                dynamic action = task.Actions.Create(0); // Executable.
+                action.Path = CurrentExe;
+                action.Arguments = "--tray";
+                folder.RegisterTaskDefinition(name, task, 6, sid, null, 3, null); // Create or update.
+            }
         }
 
         private static WebClient Client()
@@ -106,45 +161,25 @@ namespace GoyDPI
                 return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
         }
 
-        internal static async Task Stage(Release update)
+        internal static async Task StartInstaller(Release update)
         {
-            string staged = CurrentExe + "." + Guid.NewGuid().ToString("N") + ".download";
+            if (!IsInstalled()) throw new InvalidOperationException("Сначала установите GoyDPI через Setup.exe.");
+            string directory = Path.Combine(Path.GetDirectoryName(CurrentExe), "updates");
+            Directory.CreateDirectory(directory);
+            string staged = Path.Combine(directory, "GoyDPI-Setup-" + Guid.NewGuid().ToString("N") + ".exe");
             try
             {
                 using (var client = Client()) await client.DownloadFileTaskAsync(update.Url, staged);
                 if (new FileInfo(staged).Length != update.Size || Hash(staged) != update.Hash ||
-                    AssemblyName.GetAssemblyName(staged).Version != update.Version)
+                    FileVersionInfo.GetVersionInfo(staged).FileVersion != update.Version.ToString())
                     throw new InvalidDataException("Скачанный файл не прошёл проверку.");
 
-                string helper = Path.Combine(Path.GetTempPath(), "GoyDPI-update-" + Guid.NewGuid().ToString("N") + ".exe");
-                File.Copy(CurrentExe, helper);
-                var pid = Process.GetCurrentProcess().Id;
-                Process.Start(helper, "--replace-app --parent " + pid + " --destination \"" + CurrentExe +
-                    "\" --staged \"" + staged + "\" --sha256 " + update.Hash);
+                foreach (string previous in Directory.GetFiles(directory, "GoyDPI-Setup-*.exe"))
+                    if (previous != staged)
+                        try { File.Delete(previous); } catch (IOException) { }
+                Process.Start(new ProcessStartInfo(staged, "/SILENT /NORESTART /GOYDPIUPDATE") { UseShellExecute = true });
             }
             catch { if (File.Exists(staged)) File.Delete(staged); throw; }
-        }
-
-        internal static int Replace(string[] args)
-        {
-            try
-            {
-                string target = Program.Arg(args, "--destination");
-                string expected = Program.Arg(args, "--sha256");
-                int parent = int.Parse(Program.Arg(args, "--parent"));
-                try
-                {
-                    using (var process = Process.GetProcessById(parent))
-                        if (!process.WaitForExit(30000)) throw new IOException("GoyDPI не завершился.");
-                }
-                catch (ArgumentException) { }
-                string staged = Program.Arg(args, "--staged");
-                if (Hash(staged) != expected) throw new InvalidDataException("Контрольная сумма изменилась.");
-                File.Replace(staged, target, null);
-                Process.Start(target);
-                return 0;
-            }
-            catch (Exception ex) { MessageBox.Show(ex.Message, "Обновление GoyDPI"); return 1; }
         }
     }
 }
