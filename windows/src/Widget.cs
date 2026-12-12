@@ -32,6 +32,8 @@ namespace GoyDPI
         [STAThread]
         public static int Main(string[] args)
         {
+            if (Array.IndexOf(args, "--replace-app") >= 0) return AppDistribution.Replace(args);
+            if (Array.IndexOf(args, "--install-app") >= 0) return AppDistribution.Install();
             if (ServicePointManager.SecurityProtocol != 0)
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             if (Array.IndexOf(args, "--warp-watch") >= 0 || Array.IndexOf(args, "--warp-start") >= 0 || Array.IndexOf(args, "--warp-stop") >= 0 || Array.IndexOf(args, "--warp-probe") >= 0 || Array.IndexOf(args, "--warp-stop-amnezia-driver") >= 0 || Array.IndexOf(args, "--warp-restore-amnezia") >= 0)
@@ -265,6 +267,7 @@ namespace GoyDPI
                 probeDue = DateTime.UtcNow.AddSeconds(3);
             }));
             var ignored = RunProbes();
+            var appUpdateCheck = MarkApplicationUpdate();
             StartHalo();
         }
 
@@ -446,6 +449,8 @@ namespace GoyDPI
             G<Button>("BtnCheckUpdate").Click += async (s, e) => await CheckUpdate();
             G<Button>("BtnGitHubDiagnostics").Click += async (s, e) => await CheckGitHubEndpoints();
             G<Button>("BtnInstallUpdate").Click += async (s, e) => await InstallUpdate();
+            G<Button>("BtnInstallApp").Click += (s, e) => AppDistribution.Install();
+            G<Button>("BtnUpdateApp").Click += async (s, e) => await UpdateApplication();
 
             CheckBox top = G<CheckBox>("ChkOnTop");
             RoutedEventHandler topChanged = (s, e) =>
@@ -1967,6 +1972,35 @@ namespace GoyDPI
         }
 
         // ---------- Updates ----------
+        private async Task MarkApplicationUpdate()
+        {
+            try
+            {
+                var update = await AppDistribution.Check();
+                if (update != null) G<Button>("BtnUpdateApp").Content = "Обновить до " + update.Version.ToString(3);
+            }
+            catch (Exception ex) { Trace.WriteLine("GoyDPI update check: " + ex.Message); }
+        }
+
+        private async Task UpdateApplication()
+        {
+            if (!CanChangeNetwork()) return;
+            var button = G<Button>("BtnUpdateApp");
+            button.IsEnabled = false;
+            updatingRuntime = true;
+            try
+            {
+                var update = await AppDistribution.Check();
+                if (update == null) { Toast("Установлена актуальная версия GoyDPI"); return; }
+                if (!ConfirmWarp("Обновить GoyDPI до " + update.Version + "?", "Обновить",
+                    "Приложение перезапустится.")) return;
+                await AppDistribution.Stage(update);
+                Exit();
+            }
+            catch (Exception ex) { Toast("Ошибка обновления GoyDPI · " + ex.Message); }
+            finally { updatingRuntime = false; button.IsEnabled = true; }
+        }
+
         private async Task CheckGitHubEndpoints()
         {
             var button = G<Button>("BtnGitHubDiagnostics");

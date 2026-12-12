@@ -87,6 +87,7 @@ import com.freeroot.zapret.ui.viewmodel.DashboardViewModel
 fun OverviewScreen(
     viewModel: DashboardViewModel,
     onRequireVpnPermission: (android.content.Intent) -> Unit,
+    autoSetup: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -115,6 +116,7 @@ fun OverviewScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
+        autoSetup()
 
         // 1. Состояние подключения (Header)
         ConnectionHeader(connectionState = connectionState)

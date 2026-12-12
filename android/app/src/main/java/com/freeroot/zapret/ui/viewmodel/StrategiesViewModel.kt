@@ -78,8 +78,14 @@ class StrategiesViewModel(
     fun startAutoSelection() {
         if (autoSelectionJob?.isActive == true) return
         autoSelectionJob = viewModelScope.launch {
-            autoSelector.startAutoSelection()?.let { saveBenchmarkStrategy(it) }
+            chooseStrategy()
         }
+    }
+
+    internal suspend fun chooseStrategy(): Boolean {
+        val result = autoSelector.startAutoSelection() ?: return false
+        saveBenchmarkStrategy(result)
+        return true
     }
 
     fun applyBenchmarkStrategy(result: StrategyBenchmarkResult) {

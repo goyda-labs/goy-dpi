@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.net.VpnService
 import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,11 +20,16 @@ import com.freeroot.zapret.data.update.ReleaseApk
 import com.freeroot.zapret.data.update.UpdateException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import com.freeroot.zapret.engine.dpi.SmartDnsTester
+import com.freeroot.zapret.engine.dpi.DnsResolverTestResult
 import kotlinx.coroutines.withContext
 import com.freeroot.zapret.engine.tg.TgRelayAutoSelector
 import com.freeroot.zapret.engine.tg.TgRelayInfo
 import com.freeroot.zapret.engine.vpn.WarpGenerationState
 import com.freeroot.zapret.engine.vpn.WarpGenerator
+import com.freeroot.zapret.engine.vpn.WarpBackend
+import com.freeroot.zapret.engine.vpn.WarpGenerationResult
 import com.freeroot.zapret.service.ZapretVpnService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -41,6 +47,83 @@ class SettingsViewModel(
 ) : ViewModel() {
 
     private val warpGenerator = WarpGenerator()
+    private var autoSetupJob: Job? = null
+    private val _autoSetupStatus = MutableStateFlow("")
+    val autoSetupStatus = _autoSetupStatus.asStateFlow()
+    private val _autoSetupRunning = MutableStateFlow(false)
+    val autoSetupRunning = _autoSetupRunning.asStateFlow()
+
+    fun cancelAutoSetup() { autoSetupJob?.cancel() }
+
+    fun startAutoSetup(context: Context, strategies: StrategiesViewModel, lists: RoutesAndListsViewModel) {
+        if (_autoSetupRunning.value || _warpState.value is WarpGenerationState.Generating) return
+        val app = context.applicationContext
+        if (ZapretVpnService.instance != null || WarpGenerator.hasActiveVpn(app) || VpnService.prepare(app) != null) {
+            _autoSetupStatus.value = "Отключите активный VPN и разрешите создание нового."
+            return
+        }
+        _autoSetupRunning.value = true
+        autoSetupJob = viewModelScope.launch {
+            val skipped = mutableListOf<String>()
+            suspend fun step(name: String, run: suspend () -> Boolean) {
+                _autoSetupStatus.value = "Проверяю $name…"
+                try {
+                    if (!run()) skipped += name
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    skipped += name
+                }
+            }
+            try {
+                step("списки") { lists.enableRecommendedList() }
+                step("ByeDPI") { strategies.chooseStrategy() }
+                var selectedWarp: AmneziaWgProfile? = null
+                step("WARP") {
+                    val result = findWarpProfile(app, null, false) { state ->
+                        if (state is WarpGenerationState.Generating) _autoSetupStatus.value = state.stepMessage
+                    }
+                    _warpState.value = WarpGenerationState.Success(result)
+                    selectedWarp = result.profile
+                    true
+                }
+                step("DNS") {
+                    val profile = selectedWarp ?: return@step false
+                    val dns = withContext(Dispatchers.IO) {
+                        val tunnel = WarpBackend(app)
+                        try {
+                            tunnel.start(profile)
+                            SmartDnsTester().testAllResolvers(app)
+                                .filter { it.canApply }
+                                .minWithOrNull(compareByDescending<DnsResolverTestResult> { it.smartRouteVerified }
+                                    .thenBy { it.medianLatencyMs })
+                        } finally {
+                            tunnel.stop()
+                        }
+                    }
+                    if (dns != null) appConfigRepository.setDnsServers(dns.address, "")
+                    dns != null
+                }
+                step("прокси Telegram") {
+                    val relay = TgRelayAutoSelector.selectBestRelay(TgRelayAutoSelector.benchmarkRelays(
+                        onProgress = { _, _, _ -> },
+                        socketProtector = { ZapretVpnService.protectSocket(it) }
+                    ))
+                    if (relay != null)
+                        appConfigRepository.setTgWsProxyFullSettings(tgWsPort.value, tgWsMtprotoPort.value,
+                            tgListenIp.value, true, relay, tgWsSecret.value, tgWsHostHeader.value)
+                    relay != null
+                }
+                _autoSetupStatus.value = if (skipped.isEmpty()) "Настройка завершена."
+                    else "Пропущенные этапы: ${skipped.joinToString()}."
+            } catch (_: CancellationException) {
+                _autoSetupStatus.value = "Настройка остановлена."
+            } finally {
+                _autoSetupRunning.value = false
+            }
+        }
+    }
+
     private val appUpdates = AppUpdates()
     private val _appUpdateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     internal val appUpdateState = _appUpdateState.asStateFlow()
@@ -233,7 +316,7 @@ class SettingsViewModel(
     }
 
     fun importWarpProfile(context: Context, uri: Uri) {
-        if (_warpState.value is WarpGenerationState.Generating) return
+        if (_autoSetupRunning.value || _warpState.value is WarpGenerationState.Generating) return
         _warpState.value = WarpGenerationState.Generating("Импорт профиля WARP…", 0f)
         viewModelScope.launch {
             try {
@@ -269,22 +352,13 @@ class SettingsViewModel(
         importedProfile: AmneziaWgProfile? = null,
         registerNew: Boolean = false
     ) {
-        if (_warpState.value is WarpGenerationState.Generating) return
+        if (_autoSetupRunning.value || _warpState.value is WarpGenerationState.Generating) return
         _warpState.value = WarpGenerationState.Generating("Подготовка WARP…", 0f)
         viewModelScope.launch {
             try {
-                val previous = if (registerNew) null else importedProfile
-                    ?: amneziaWgRepository.getProfileByIdOneShot(WarpGenerator.AUTO_PROFILE_ID)
-                    ?: amneziaWgRepository.getProfileByIdOneShot(WarpGenerator.REGISTERED_PROFILE_ID)
-                    ?: amneziaWgRepository.getAllProfiles().first().firstOrNull {
-                        !it.id.startsWith("warp_profile_") && WarpGenerator.canReuse(it)
-                    }
-                val genResult = warpGenerator.generateWarpProfile(
-                    context.applicationContext, previous, amneziaWgRepository::saveProfile
-                ) { state ->
-                    _warpState.value = state
+                val genResult = findWarpProfile(context.applicationContext, importedProfile, registerNew) {
+                    _warpState.value = it
                 }
-                amneziaWgRepository.saveProfile(genResult.profile)
                 _warpState.value = WarpGenerationState.Success(genResult)
                 Toast.makeText(context, "WARP Профиль успешно сгенерирован (${genResult.selectedEndpoint})", Toast.LENGTH_LONG).show()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -295,6 +369,19 @@ class SettingsViewModel(
                 Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private suspend fun findWarpProfile(context: Context, importedProfile: AmneziaWgProfile?, registerNew: Boolean,
+        onProgress: (WarpGenerationState) -> Unit): WarpGenerationResult {
+        val previous = if (registerNew) null else importedProfile
+            ?: amneziaWgRepository.getProfileByIdOneShot(WarpGenerator.AUTO_PROFILE_ID)
+            ?: amneziaWgRepository.getProfileByIdOneShot(WarpGenerator.REGISTERED_PROFILE_ID)
+            ?: amneziaWgRepository.getAllProfiles().first().firstOrNull {
+                !it.id.startsWith("warp_profile_") && WarpGenerator.canReuse(it)
+            }
+        val result = warpGenerator.generateWarpProfile(context, previous, amneziaWgRepository::saveProfile, onProgress)
+        amneziaWgRepository.saveProfile(result.profile)
+        return result
     }
 
     fun saveTgWsSettings(port: Int, targetServer: String, hostHeader: String) {

@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -91,7 +92,7 @@ class RoutesAndListsViewModel(
         loadInstalledApps()
         viewModelScope.launch {
             routingRuleRepository.initDefaultRulesIfEmpty()
-            tachyonRepository.initDefaultListsIfEmpty()
+            if (tachyonRepository.getAllLists().first().isEmpty()) tachyonRepository.initDefaultListsIfEmpty()
         }
     }
 
@@ -170,6 +171,13 @@ class RoutesAndListsViewModel(
         viewModelScope.launch {
             routingRuleRepository.deleteRule(id)
         }
+    }
+
+    internal suspend fun enableRecommendedList(): Boolean {
+        if (tachyonRepository.getAllLists().first().isEmpty()) tachyonRepository.initDefaultListsIfEmpty()
+        val list = tachyonRepository.getAllLists().first().firstOrNull { it.id == "tachyon_social_media" } ?: return false
+        if (!list.isEnabled) tachyonRepository.saveList(list.copy(isEnabled = true))
+        return true
     }
 
     fun toggleTachyonList(id: String) {

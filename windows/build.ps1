@@ -150,6 +150,7 @@ if ($WithoutWarpAppsDriver) {
 $cscArgs += "/resource:`"$zapret2Payload`",GoyDPI.Zapret2.zip"
 $cscArgs += '/define:WIDGET',
     "/resource:`"$controller`",GoyDPI.WarpApps.exe", "`"$src\WarpApps.cs`"", "`"$src\SplitVmSetup.cs`""
+$cscArgs += "`"$src\AppDistribution.cs`""
 $rsp = Join-Path $env:TEMP 'goydpi-build.rsp'
 $relay = Join-Path $dist 'ZapretTelegramRelay.exe'
 $relaySources = @('Telegram.cs', 'TgBridge.cs', 'TelegramRelayProcess.cs') | ForEach-Object { "`"$src\$_`"" }

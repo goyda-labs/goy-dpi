@@ -112,7 +112,8 @@ fun MainNavigation(
                     when (selectedIndex) {
                         0 -> OverviewScreen(
                             viewModel = dashboardViewModel,
-                            onRequireVpnPermission = onRequireVpnPermission
+                            onRequireVpnPermission = onRequireVpnPermission,
+                            autoSetup = { AutoSetupControl(settingsViewModel, strategiesViewModel, routesAndListsViewModel) }
                         )
                         1 -> StrategiesScreen(viewModel = strategiesViewModel)
                         2 -> RoutesAndListsScreen(viewModel = routesAndListsViewModel)
@@ -157,7 +158,8 @@ fun MainNavigation(
                 when (selectedIndex) {
                     0 -> OverviewScreen(
                         viewModel = dashboardViewModel,
-                        onRequireVpnPermission = onRequireVpnPermission
+                        onRequireVpnPermission = onRequireVpnPermission,
+                        autoSetup = { AutoSetupControl(settingsViewModel, strategiesViewModel, routesAndListsViewModel) }
                     )
                     1 -> StrategiesScreen(viewModel = strategiesViewModel)
                     2 -> RoutesAndListsScreen(viewModel = routesAndListsViewModel)

@@ -471,6 +471,15 @@
           <StackPanel Margin="0,0,6,8">
             <Border Style="{StaticResource CardBox}">
               <StackPanel>
+                <TextBlock Style="{StaticResource Heading}" Text="GoyDPI"/>
+                <WrapPanel Margin="0,8,0,0">
+                  <Button x:Name="BtnInstallApp" Style="{StaticResource Btn}" Content="Установить GoyDPI" Margin="0,0,6,0"/>
+                  <Button x:Name="BtnUpdateApp" Style="{StaticResource Btn}" Content="Обновить GoyDPI"/>
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource CardBox}">
+              <StackPanel>
                 <DockPanel>
                   <Button x:Name="BtnWarpToggle" DockPanel.Dock="Right" Style="{StaticResource PrimaryBtn}"
                           Content="Подключить" Margin="12,0,0,0" IsEnabled="False" VerticalAlignment="Center"/>
