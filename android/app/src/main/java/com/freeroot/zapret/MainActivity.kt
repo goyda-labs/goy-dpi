@@ -1,13 +1,20 @@
 package com.freeroot.zapret
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,6 +33,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.freeroot.zapret.data.local.NetworkProfiles
 import com.freeroot.zapret.data.local.ProfileNetwork
 import com.freeroot.zapret.data.model.ConnectionStatus
@@ -72,35 +81,65 @@ class MainActivity : ComponentActivity() {
             var ssid by remember { mutableStateOf<String?>(null) }
             var manualNetwork by remember { mutableStateOf<String?>(null) }
             var wifiHint by remember { mutableStateOf<String?>(null) }
+            val manager = remember { getSystemService(ConnectivityManager::class.java) }
+            val location = remember { getSystemService(LocationManager::class.java) }
+
+            fun refreshNetwork() {
+                val capabilities = manager.getNetworkCapabilities(manager.activeNetwork)
+                val next = when {
+                    capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> ProfileNetwork.WIFI
+                    capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> ProfileNetwork.MOBILE
+                    else -> null
+                }
+                val name = if (next == ProfileNetwork.WIFI && location.isLocationEnabled) currentWifiName() else null
+                if (next != transport || name != ssid) manualNetwork = null
+                transport = next
+                ssid = name
+                if (name != null || next != ProfileNetwork.WIFI) wifiHint = null
+            }
+
+            fun readWifi() {
+                refreshNetwork()
+                if (ssid != null) return
+                if (!location.isLocationEnabled) {
+                    wifiHint = "Включите геолокацию, чтобы определить имя Wi-Fi."
+                    try {
+                        startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                    } catch (_: ActivityNotFoundException) {
+                        // The hint also covers devices without this settings screen.
+                    }
+                } else {
+                    wifiHint = "Имя Wi-Fi недоступно. Проверьте подключение и разрешение на точное местоположение."
+                }
+            }
+
             val wifiPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-                ssid = currentWifiName()
-                wifiHint = if (ssid == null) "Для имени Wi-Fi нужен доступ к точному местоположению и включённая геолокация." else null
+                if (hasFineLocation()) readWifi()
+                else wifiHint = "Разрешите приложению доступ к точному местоположению."
             }
             DisposableEffect(Unit) {
-                val manager = getSystemService(ConnectivityManager::class.java)
-                fun refresh() {
-                    val capabilities = manager.getNetworkCapabilities(manager.activeNetwork)
-                    val next = when {
-                        capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> ProfileNetwork.WIFI
-                        capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> ProfileNetwork.MOBILE
-                        else -> null
-                    }
-                    if (next != null) {
-                        val name = if (next == ProfileNetwork.WIFI) currentWifiName() else null
-                        if (next != transport || name != ssid) manualNetwork = null
-                        transport = next
-                        ssid = name
-                    }
-                }
                 val listener = object : ConnectivityManager.NetworkCallback() {
                     override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                        runOnUiThread { refresh() }
+                        runOnUiThread { refreshNetwork() }
                     }
-                    override fun onLost(network: Network) { runOnUiThread { refresh() } }
+                    override fun onLost(network: Network) { runOnUiThread { refreshNetwork() } }
+                }
+                val locationListener = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) { refreshNetwork() }
+                }
+                val resumeListener = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) refreshNetwork()
                 }
                 manager.registerDefaultNetworkCallback(listener)
-                refresh()
-                onDispose { manager.unregisterNetworkCallback(listener) }
+                ContextCompat.registerReceiver(this@MainActivity, locationListener,
+                    IntentFilter(LocationManager.MODE_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
+                lifecycle.addObserver(resumeListener)
+                refreshNetwork()
+                onDispose {
+                    lifecycle.removeObserver(resumeListener)
+                    unregisterReceiver(locationListener)
+                    manager.unregisterNetworkCallback(listener)
+                }
             }
             key(activeId) {
                 val views = remember { ViewModelProvider(this, ViewModelFactory(this, activeId)) }
@@ -175,11 +214,8 @@ class MainActivity : ComponentActivity() {
                                     assignmentRevision++
                                 },
                                 onReadWifi = {
-                                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
-                                        PackageManager.PERMISSION_GRANTED) {
-                                        ssid = currentWifiName()
-                                        if (ssid == null) wifiHint = "Включите геолокацию Android, чтобы прочитать имя Wi-Fi."
-                                    } else wifiPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,
+                                    if (hasFineLocation()) readWifi()
+                                    else wifiPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,
                                         Manifest.permission.ACCESS_COARSE_LOCATION))
                                 },
                                 onAssignWifi = { id ->
@@ -209,10 +245,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun hasFineLocation() = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+
     @Suppress("DEPRECATION")
     private fun currentWifiName(): String? {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) !=
-            PackageManager.PERMISSION_GRANTED) return null
+        if (!hasFineLocation()) return null
         val manager = applicationContext.getSystemService(WifiManager::class.java) ?: return null
         return runCatching { manager.connectionInfo?.ssid }.getOrNull()
             ?.takeUnless { it == WifiManager.UNKNOWN_SSID }?.removeSurrounding("\"")?.takeIf { it.isNotBlank() }

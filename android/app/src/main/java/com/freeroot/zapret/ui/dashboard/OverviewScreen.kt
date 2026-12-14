@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,8 +39,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
@@ -55,8 +55,9 @@ import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,16 +65,24 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,7 +96,6 @@ import com.freeroot.zapret.ui.viewmodel.DashboardViewModel
 import com.freeroot.zapret.ui.viewmodel.TestsViewModel
 import com.freeroot.zapret.ui.viewmodel.TestState
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OverviewScreen(
     viewModel: DashboardViewModel,
@@ -416,12 +424,14 @@ private fun MetricsRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModeSelectorCard(
     currentMode: ConnectionMode,
     onModeSelected: (ConnectionMode) -> Unit
 ) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedItemFocus = remember { FocusRequester() }
+    val (currentLabel, currentIcon) = connectionModeOption(currentMode)
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -441,31 +451,45 @@ private fun ModeSelectorCard(
                 )
             }
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ConnectionMode.entries.forEach { mode ->
-                    val isSelected = mode == currentMode
-                    val (label, icon) = when (mode) {
-                        ConnectionMode.VPN_ONLY -> "Только WARP" to Icons.Rounded.VpnKey
-                        ConnectionMode.ZAPRET_ONLY -> "Только ByeDPI" to Icons.Rounded.Tune
-                        ConnectionMode.TG_WS_PROXY_ONLY -> "Telegram Proxy" to Icons.AutoMirrored.Rounded.Send
-                        ConnectionMode.VPN_WITH_ZAPRET -> "VPN + ByeDPI" to Icons.Rounded.Layers
-                        ConnectionMode.COMBINED_ALL -> "Всё включено" to Icons.Rounded.CheckCircle
-                    }
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { onModeSelected(mode) },
-                        leadingIcon = {
-                            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text(label, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                FilledTonalButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(currentIcon, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(currentLabel, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(
+                        Icons.Rounded.ExpandMore, contentDescription = null,
+                        modifier = Modifier.rotate(if (expanded) 180f else 0f)
                     )
+                }
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    modifier = Modifier.width(maxWidth)
+                ) {
+                    ConnectionMode.entries.forEach { mode ->
+                        val isSelected = mode == currentMode
+                        val (label, icon) = connectionModeOption(mode)
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                expanded = false
+                                if (!isSelected) onModeSelected(mode)
+                            },
+                            modifier = (if (isSelected) Modifier.focusRequester(selectedItemFocus) else Modifier)
+                                .semantics { selected = isSelected },
+                            leadingIcon = { Icon(icon, contentDescription = null) },
+                            trailingIcon = if (isSelected) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                            } else null
+                        )
+                    }
+                    LaunchedEffect(expanded) {
+                        if (expanded) selectedItemFocus.requestFocus()
+                    }
                 }
             }
             if (currentMode == ConnectionMode.VPN_WITH_ZAPRET || currentMode == ConnectionMode.COMBINED_ALL) {
@@ -474,6 +498,14 @@ private fun ModeSelectorCard(
             }
         }
     }
+}
+
+private fun connectionModeOption(mode: ConnectionMode) = when (mode) {
+    ConnectionMode.VPN_ONLY -> "Только WARP" to Icons.Rounded.VpnKey
+    ConnectionMode.ZAPRET_ONLY -> "Только ByeDPI" to Icons.Rounded.Tune
+    ConnectionMode.TG_WS_PROXY_ONLY -> "Telegram Proxy" to Icons.AutoMirrored.Rounded.Send
+    ConnectionMode.VPN_WITH_ZAPRET -> "VPN + ByeDPI" to Icons.Rounded.Layers
+    ConnectionMode.COMBINED_ALL -> "Всё включено" to Icons.Rounded.CheckCircle
 }
 
 private val OVERVIEW_SERVICES = setOf("YouTube", "Discord", "Telegram", "ChatGPT", "Google Gemini")
@@ -611,14 +643,14 @@ private fun WarpAndTgStatusCard(
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // WARP Status Card
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -648,6 +680,7 @@ private fun WarpAndTgStatusCard(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 modifier = Modifier
                     .weight(1f)
+                    .fillMaxHeight()
                     .clickable {
                         val info = "Telegram Relay\nРежим: ${if (tgAutoSelect) "Автоподбор" else "Ручной ($tgSelectedRelay)"}\nSOCKS5: $tgListenIp:$tgPort\nMTProto: $tgListenIp:$tgMtPort"
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

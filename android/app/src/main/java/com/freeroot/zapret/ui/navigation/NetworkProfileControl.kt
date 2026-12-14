@@ -24,6 +24,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +64,16 @@ internal fun NetworkProfileControl(
     var name by remember { mutableStateOf("") }
     var assigning by remember { mutableStateOf<ProfileNetwork?>(null) }
     var assigningWifi by remember { mutableStateOf(false) }
+    var wifiBindingPending by remember { mutableStateOf(false) }
+    LaunchedEffect(showProfiles, editing, automatic, wifiName) {
+        if (!showProfiles || editing || !automatic) {
+            wifiBindingPending = false
+            assigningWifi = false
+        } else if (wifiBindingPending && wifiName != null) {
+            wifiBindingPending = false
+            assigningWifi = true
+        }
+    }
 
     OutlinedButton(onClick = { showProfiles = true }, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.weight(1f)) {
@@ -125,14 +136,20 @@ internal fun NetworkProfileControl(
                         }
                         if (network == ProfileNetwork.WIFI) {
                             if (wifiName == null) {
-                                TextButton(onClick = onReadWifi) { Text("Привязать текущий Wi-Fi") }
+                                TextButton(onClick = {
+                                    wifiBindingPending = true
+                                    onReadWifi()
+                                }) { Text("Привязать текущий Wi-Fi") }
                                 if (wifiHint != null) Text(wifiHint, style = MaterialTheme.typography.bodySmall)
                             } else {
                                 Box {
                                     val profileName = profiles.firstOrNull { it.id == wifiProfile }?.name
                                     TextButton(onClick = { assigningWifi = true }) {
-                                        Text("$wifiName · ${profileName ?: "общий профиль Wi-Fi"}", maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis)
+                                        Column {
+                                            Text(if (profileName == null) "Привязать текущий Wi-Fi" else profileName)
+                                            Text(wifiName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.bodySmall)
+                                        }
                                     }
                                     DropdownMenu(expanded = assigningWifi, onDismissRequest = { assigningWifi = false }) {
                                         DropdownMenuItem(text = { Text("Общий профиль Wi-Fi") }, onClick = {

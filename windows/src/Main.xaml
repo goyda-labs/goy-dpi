@@ -442,19 +442,23 @@
         <ScrollViewer x:Name="PageTests" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Focusable="False">
           <StackPanel Margin="0,0,6,8">
             <Border Style="{StaticResource CardBox}">
-              <StackPanel>
-                <Grid>
-                  <StackPanel>
-                    <TextBlock Style="{StaticResource Heading}" Text="Диагностика сервисов"/>
-                    <TextBlock x:Name="TestsSub" Style="{StaticResource Caption}" Margin="0,2,0,0" Text="Нет результатов"/>
-                  </StackPanel>
-                  <Button x:Name="BtnRunProbes" Style="{StaticResource PrimaryBtn}" Content="Проверить" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                </Grid>
-                <DockPanel Margin="0,10,0,0">
-                  <Button x:Name="BtnExplainRoute" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Маршрут сайта"/>
-                  <CheckBox x:Name="ChkAutoProbe" Style="{StaticResource Switch}" VerticalAlignment="Center"><TextBlock Text="Проверять каждые 30 секунд"/></CheckBox>
-                </DockPanel>
-              </StackPanel>
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="Auto"/>
+                  <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <StackPanel Margin="0,0,14,0" VerticalAlignment="Center">
+                  <TextBlock Style="{StaticResource Heading}" Text="Диагностика сервисов"/>
+                  <TextBlock x:Name="TestsSub" Style="{StaticResource Caption}" Margin="0,2,0,0" Text="Нет результатов"/>
+                </StackPanel>
+                <Button x:Name="BtnRunProbes" Grid.Column="1" Style="{StaticResource PrimaryBtn}" Content="Проверить" VerticalAlignment="Center"/>
+                <CheckBox x:Name="ChkAutoProbe" Grid.Row="1" Style="{StaticResource Switch}" Margin="0,10,14,0" VerticalAlignment="Center" Content="Проверять каждые 30 с"/>
+                <Button x:Name="BtnExplainRoute" Grid.Row="1" Grid.Column="1" Style="{StaticResource Btn}" Margin="0,10,0,0" Content="Маршрут сайта" VerticalAlignment="Center"/>
+              </Grid>
             </Border>
             <StackPanel x:Name="ProbeList"/>
           </StackPanel>

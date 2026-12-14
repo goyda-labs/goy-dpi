@@ -8,12 +8,12 @@ GoyDPI помогает подобрать и проверить настрой�
 
 ## Скачивание
 
-| Платформа | Скачать GoyDPI 1.3.1 | Требования |
+| Платформа | Скачать GoyDPI 1.3.2 | Требования |
 | --- | --- | --- |
-| **Android и Android TV** | [APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.1/GoyDPI-Android.apk) | Android 9 и новее |
-| **Windows** | [Установщик x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.1/GoyDPI-Windows-x64-Setup.exe) · [Портативный EXE](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.1/GoyDPI-Windows-x64.exe) | Windows 10 или новее, x64, .NET Framework 4.8, права администратора |
+| **Android и Android TV** | [APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Android.apk) | Android 9 и новее |
+| **Windows** | [Установщик x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Windows-x64-Setup.exe) · [Портативный EXE](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Windows-x64.exe) | Windows 10 или новее, x64, .NET Framework 4.8, права администратора |
 
-[Что нового в 1.3.1](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.1) · [Все выпуски](https://github.com/goyda-labs/goy-dpi/releases) · [Контрольные суммы SHA‑256](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.1/SHA256SUMS.txt)
+[Что нового в 1.3.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.2) · [Все выпуски](https://github.com/goyda-labs/goy-dpi/releases) · [Контрольные суммы SHA‑256](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/SHA256SUMS.txt)
 
 В 1.3.1 исправлен запуск полного профиля ByeDPI на Android TV с Android 9. В режиме **Только ByeDPI** воспроизведение YouTube проверено на Xiaomi MiTV.
 
