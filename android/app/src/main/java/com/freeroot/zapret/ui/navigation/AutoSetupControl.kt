@@ -75,7 +75,7 @@ internal fun AutoSetupControl(
                     Text(when {
                         permissionDenied -> "Разрешение VPN отклонено."
                         running && current == "ByeDPI" && strategy != null ->
-                            (if (strategy.retrying) "Повтор ByeDPI" else "ByeDPI") +
+                            (if (strategy.checkingDownload) "Финал ByeDPI" else if (strategy.retrying) "Повтор ByeDPI" else "ByeDPI") +
                                 " · ${strategy.currentStrategyIndex}/${strategy.totalStrategies}"
                         started -> status.ifBlank { "Подготовка…" }
                         else -> "WARP Generation знает закрытый ключ выданного профиля."

@@ -30,11 +30,12 @@ class DiagnosticReportManager {
         selectedPackagesCount: Int,
         exitCountryResult: ExitCountryResult?,
         dnsResults: List<DnsResolverTestResult>,
-        serviceAccessResults: List<ServiceAccessResult>,
+        serviceDiagnostics: ServiceDiagnostics?,
         dpiEngine: DpiBypassEngine?
     ): String {
         val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
         val dateStr = dateFormat.format(Date())
+        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
 
         val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val activeNetworkInfo = getActiveNetworkInfo(connectivityManager)
@@ -70,11 +71,12 @@ class DiagnosticReportManager {
             "Нет данных"
         }
 
-        val servicesStr = if (serviceAccessResults.isNotEmpty()) {
-            serviceAccessResults.joinToString("\n  ") { "- ${it.serviceName}: ${if (it.status) "OK" else "FAIL"} [${it.httpCode}] (${it.latencyMs} мс)" }
-        } else {
-            "Нет данных"
-        }
+        val servicesStr = serviceDiagnostics?.let { diagnostics ->
+            diagnostics.summary + "\n  " + diagnostics.results.joinToString("\n  ") { service ->
+                val http = if (service.httpCode > 0 && !service.statusText.startsWith("HTTP ")) " · HTTP ${service.httpCode}" else ""
+                "- ${service.displayName} · ${service.statusText}$http"
+            }
+        } ?: "Нет данных"
 
         val dpiStr = if (dpiEngine != null) {
             "Обработано пакетов: ${dpiEngine.packetsProcessed} | Изменено DPI: ${dpiEngine.packetsBypassed} | Объём: ${dpiEngine.bytesProcessed / 1024} КБ"
@@ -87,7 +89,7 @@ class DiagnosticReportManager {
        ZAPRET ANDROID - ДИАГНОСТИЧЕСКИЙ ОТЧЁТ
 =================================================
 Дата проверки: $dateStr
-Версия приложения: v1.0.0 (API ${Build.VERSION.SDK_INT})
+Версия приложения: $version (API ${Build.VERSION.SDK_INT})
 Устройство: ${Build.MANUFACTURER} ${Build.MODEL}
 
 1. СТАТУС VPN & ПОДКЛЮЧЕНИЯ:

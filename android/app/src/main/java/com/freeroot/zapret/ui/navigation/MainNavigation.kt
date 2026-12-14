@@ -113,6 +113,7 @@ fun MainNavigation(
                     when (selectedIndex) {
                         0 -> OverviewScreen(
                             viewModel = dashboardViewModel,
+                            testsViewModel = testsViewModel,
                             onRequireVpnPermission = onRequireVpnPermission,
                             autoSetup = {
                                 networkProfile()
@@ -162,6 +163,7 @@ fun MainNavigation(
                 when (selectedIndex) {
                     0 -> OverviewScreen(
                         viewModel = dashboardViewModel,
+                        testsViewModel = testsViewModel,
                         onRequireVpnPermission = onRequireVpnPermission,
                         autoSetup = {
                             networkProfile()

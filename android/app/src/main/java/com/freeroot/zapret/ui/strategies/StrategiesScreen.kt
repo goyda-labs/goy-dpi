@@ -265,7 +265,7 @@ fun StrategiesScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "Тестирование ${state.currentStrategyIndex}/${state.totalStrategies}: ${state.currentStrategyName}",
+                                    text = "${if (state.checkingDownload) "Финал" else "Проверка"} ${state.currentStrategyIndex}/${state.totalStrategies} · ${state.currentStrategyName}",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -540,6 +540,10 @@ private fun BenchmarkResultRow(
                                 color = color
                             )
                         }
+                    }
+
+                    result.downloadBytes?.let { bytes ->
+                        Text("Превью YouTube · ${bytes / 1024}/64 КиБ", style = MaterialTheme.typography.labelSmall)
                     }
 
                     if (result.strategy.customFlags.isNotBlank()) {

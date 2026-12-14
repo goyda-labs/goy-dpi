@@ -8,12 +8,14 @@ GoyDPI помогает подобрать и проверить настрой�
 
 ## Скачивание
 
-| Платформа | Скачать GoyDPI 1.3.0 | Требования |
+| Платформа | Скачать GoyDPI 1.3.1 | Требования |
 | --- | --- | --- |
-| **Android и Android TV** | [APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.0/GoyDPI-Android.apk) | Android 9 и новее |
-| **Windows** | [Установщик x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.0/GoyDPI-Windows-x64-Setup.exe) · [Портативный EXE](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.0/GoyDPI-Windows-x64.exe) | Windows 10 или новее, x64, .NET Framework 4.8, права администратора |
+| **Android и Android TV** | [APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.1/GoyDPI-Android.apk) | Android 9 и новее |
+| **Windows** | [Установщик x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.1/GoyDPI-Windows-x64-Setup.exe) · [Портативный EXE](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.1/GoyDPI-Windows-x64.exe) | Windows 10 или новее, x64, .NET Framework 4.8, права администратора |
 
-[Что нового в 1.3.0](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.0) · [Все выпуски](https://github.com/goyda-labs/goy-dpi/releases) · [Контрольные суммы SHA‑256](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.0/SHA256SUMS.txt)
+[Что нового в 1.3.1](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.1) · [Все выпуски](https://github.com/goyda-labs/goy-dpi/releases) · [Контрольные суммы SHA‑256](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.1/SHA256SUMS.txt)
+
+В 1.3.1 исправлен запуск полного профиля ByeDPI на Android TV с Android 9. В режиме **Только ByeDPI** воспроизведение YouTube проверено на Xiaomi MiTV.
 
 <details>
 <summary>Проверить скачанные файлы</summary>
@@ -117,6 +119,12 @@ Get-FileHash .\GoyDPI-Android.apk -Algorithm SHA256
 
 ## Диагностика
 
+«Обзор» и «Тесты» показывают результаты одного замера. В **Тестах → Маршрут сайта** введите домен или IP, чтобы увидеть подсеть и сетевой интерфейс. На Windows объяснение показывает системный маршрут IPv4, на Android — маршрут для самого GoyDPI.
+
+Финалисты автоподбора скачивают 64 КиБ с сервера превью YouTube. Доступность сайта и загрузка превью показываются отдельно. В «Тестах» на Windows также проверяется HTTPS-соединение с `redirector.googlevideo.com`. На Windows при подборе по своему списку проверка загрузки применяется, если в списке есть `www.youtube.com` или `i.ytimg.com`.
+
+После ручной смены запущенной стратегии Windows возвращает предыдущую при сбое запуска или потере HTTPS на том же сетевом интерфейсе. Сравнение HTTPS выполняется при прямом подключении. На Android при запуске из **Обзора** GoyDPI запоминает режим и DNS после успешной проверки. Если после изменения этих настроек следующий запуск завершится сбоем, приложение может вернуть проверенные значения активного профиля. Проверка применяется при туннелировании всех приложений.
+
 1. Остановите GoyDPI и проверьте нужный сайт или приложение. Запомните результат.
 2. В той же сети включите нужный режим или стратегию и повторите проверку.
 3. Если ошибка повторилась, сохраните отчёт. На Android откройте **Тесты → Отчёт диагностики**. На Windows экспортируйте TXT из окна автонастройки, подбора WARP или стратегий.
@@ -145,6 +153,8 @@ cd android
 ```
 
 APK появятся в `app/build/outputs/apk`. Для установки релизного APK подпишите его ключом выпуска.
+
+Для пересборки нативного ByeDPI скачайте Android NDK r30 для Windows и исходники [ByeDPI v0.17.3](https://github.com/hufrea/byedpi/tree/v0.17.3). Запустите `./build-byedpi.ps1 -SourceDirectory <каталог ByeDPI> -NdkDirectory <каталог NDK>` из папки `android`.
 
 **Windows.** Понадобятся Windows PowerShell, .NET Framework 4.8, MSVC x64 Build Tools 2022 и распакованный пакет zapret1 от Flowseal. Скрипт проверяет SHA‑256 комплекта zapret2. Для локального архива используйте `-Zapret2Archive`.
 

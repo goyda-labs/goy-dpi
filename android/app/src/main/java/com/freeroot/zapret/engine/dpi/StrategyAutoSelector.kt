@@ -16,6 +16,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
+import java.net.Inet4Address
 
 data class ServiceTestResult(
     val serviceName: String,
@@ -28,7 +29,8 @@ data class StrategyBenchmarkResult(
     val strategy: DpiStrategy,
     val totalLatencyMs: Int,
     val isWorking: Boolean,
-    val serviceResults: List<ServiceTestResult>
+    val serviceResults: List<ServiceTestResult>,
+    val downloadBytes: Long? = null
 )
 
 sealed class StrategyAutoSelectorState {
@@ -39,7 +41,8 @@ sealed class StrategyAutoSelectorState {
         val currentStrategyName: String,
         val progress: Float,
         val resultsSoFar: List<StrategyBenchmarkResult>,
-        val retrying: Boolean = false
+        val retrying: Boolean = false,
+        val checkingDownload: Boolean = false
     ) : StrategyAutoSelectorState()
 
     data class Completed(
@@ -59,9 +62,15 @@ class StrategyAutoSelector(private val context: Context) {
         .callTimeout(6, TimeUnit.SECONDS)
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.SECONDS)
+        .dns { host -> okhttp3.Dns.SYSTEM.lookup(host).sortedByDescending { it is Inet4Address } }
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(true)
+        .build()
+
+    private val youTubeClient = client.newBuilder()
+        .useLocalSocks(TEST_PORT, resolveAtProxy = true)
+        .useYouTubeTls()
         .build()
 
     val presetStrategies = listOf(
@@ -111,9 +120,10 @@ class StrategyAutoSelector(private val context: Context) {
         var startedCount = 0
         val relayTargets = listOf("pclead.co.uk", "cakeisalie.co.uk")
         val extraRelays = TgRelayAutoSelector.getRelayCatalog().filterNot { it in relayTargets }.take(2)
-        suspend fun test(item: StrategyBenchmarkItem, retrying: Boolean): StrategyBenchmarkResult {
+        suspend fun test(item: StrategyBenchmarkItem, retrying: Boolean, checkingDownload: Boolean): StrategyBenchmarkResult {
             coroutineContext.ensureActive()
             val started = proxy.start(item.strategy, TEST_PORT)
+            var downloadBytes: Long? = null
             val serviceResults = try {
                 if (!started) {
                     android.util.Log.w("ByeDpiBenchmark", "${item.name} · не удалось запустить SOCKS5")
@@ -131,8 +141,14 @@ class StrategyAutoSelector(private val context: Context) {
                                 )
                             }
                         }
+                        val download = if (checkingDownload) async { checkDownload(item.name) } else null
                         val latency = relayChecks.awaitAll().filter { it > 0 }.minOrNull() ?: -1
-                        webResults.awaitAll() + ServiceTestResult("Telegram WSS", latency > 0, latency)
+                        val confirmed = download?.await()
+                        downloadBytes = confirmed?.bytes
+                        webResults.awaitAll().map { result ->
+                            if (result.serviceName == "YouTube" && !result.isSuccess && confirmed?.siteLatencyMs != null)
+                                result.copy(isSuccess = true, latencyMs = confirmed.siteLatencyMs) else result
+                        } + ServiceTestResult("Telegram WSS", latency > 0, latency)
                     }
                 }
             } finally {
@@ -148,20 +164,23 @@ class StrategyAutoSelector(private val context: Context) {
                 strategy = item.strategy,
                 totalLatencyMs = avgLatency,
                 isWorking = isWorking,
-                serviceResults = serviceResults
+                serviceResults = serviceResults,
+                downloadBytes = downloadBytes
             )
 
         }
 
-        suspend fun testBatch(candidates: List<StrategyBenchmarkItem>, retrying: Boolean = false) {
-            candidates.forEachIndexed { index, item ->
+        suspend fun testBatch(candidates: List<StrategyBenchmarkItem>, retrying: Boolean = false,
+            checkingDownload: Boolean = false): List<StrategyBenchmarkResult> =
+            candidates.mapIndexed { index, item ->
                 _state.value = StrategyAutoSelectorState.Testing(index + 1, candidates.size, item.name,
-                    index.toFloat() / candidates.size, results.toList(), retrying)
-                val result = test(item, retrying)
+                    index.toFloat() / candidates.size, results.toList(), retrying, checkingDownload)
                 val existing = results.indexOfFirst { it.strategy.customFlags == item.strategy.customFlags }
+                val measured = test(item, retrying, checkingDownload)
+                val result = if (checkingDownload && existing >= 0) mergeFinalist(results[existing], measured) else measured
                 if (existing < 0) results.add(result) else results[existing] = result
+                result
             }
-        }
 
         val candidates = (listOfNotNull(previous) + presetStrategies).distinctBy { it.strategy.customFlags }
         testBatch(candidates)
@@ -169,10 +188,9 @@ class StrategyAutoSelector(private val context: Context) {
             testBatch((listOfNotNull(previous) + presetStrategies.take(3)).distinctBy { it.strategy.customFlags },
                 retrying = true)
         }
-        val best = results.filter { it.isWorking }.sortedWith(
-            compareByDescending<StrategyBenchmarkResult> { it.serviceResults.count(ServiceTestResult::isSuccess) }
-                .thenBy { it.totalLatencyMs }
-        ).firstOrNull()
+        val finalists = results.sortedWith(finalistRanking).take(3)
+            .map { StrategyBenchmarkItem(it.strategyName, it.strategy) }
+        val best = testBatch(finalists, checkingDownload = true).filter { it.isWorking }.minWithOrNull(finalistRanking)
 
         val failure = when {
             best != null -> null
@@ -207,6 +225,37 @@ class StrategyAutoSelector(private val context: Context) {
         best
     }
 
+    private data class DownloadResult(val bytes: Long, val siteLatencyMs: Int?)
+
+    private suspend fun checkDownload(strategy: String): DownloadResult = coroutineScope {
+        val thumbnail = async {
+            val result = probeYouTubeThumbnail(youTubeClient)
+            val received = if (result.complete) result.bytes else maxOf(result.bytes, probeYouTubeThumbnail(client).bytes)
+            android.util.Log.d("ByeDpiBenchmark", "$strategy · превью YouTube · HTTP ${result.httpCode} · $received/$DOWNLOAD_BYTES Б")
+            received
+        }
+        val start = System.nanoTime()
+        val siteLatency = if (checkYouTubePage(strategy)) ((System.nanoTime() - start) / 1_000_000).toInt() else null
+        DownloadResult(thumbnail.await(), siteLatency)
+    }
+
+    private fun checkYouTubePage(strategy: String): Boolean {
+        return try {
+            val request = Request.Builder().url("https://www.youtube.com/").build()
+            youTubeClient.newCall(request).execute().use { response ->
+                android.util.Log.d("ByeDpiBenchmark", "$strategy · ${request.url.host} · HTTP ${response.code}")
+                if (!response.isSuccessful || response.body.contentType()?.subtype != "html") return false
+                val source = response.body.source()
+                source.request(16384)
+                val prefix = source.buffer.clone().readUtf8(minOf(16384L, source.buffer.size))
+                prefix.contains("<title>YouTube", ignoreCase = true) || prefix.contains("ytInitialData")
+            }
+        } catch (e: java.io.IOException) {
+            android.util.Log.d("ByeDpiBenchmark", "$strategy · страница YouTube · ${e.javaClass.simpleName}")
+            false
+        }
+    }
+
     private fun testTargetService(target: TestTarget, strategy: String): ServiceTestResult {
         val start = System.nanoTime()
         return try {
@@ -216,7 +265,8 @@ class StrategyAutoSelector(private val context: Context) {
                 .header("User-Agent", "ZapretAndroidAutoTester/1.0")
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            val targetClient = if (target.name == "YouTube") youTubeClient else client
+            targetClient.newCall(request).execute().use { response ->
                 val elapsed = ((System.nanoTime() - start) / 1_000_000).toInt()
                 val isSuccess = response.code == target.expectedStatus
                 android.util.Log.d("ByeDpiBenchmark", "$strategy · ${target.name} · HTTP ${response.code} · $elapsed ms")
@@ -240,6 +290,22 @@ class StrategyAutoSelector(private val context: Context) {
 
     companion object {
         private const val TEST_PORT = 10809
+        internal const val DOWNLOAD_BYTES = YOUTUBE_PROBE_BYTES
         internal const val SELECTED_PROFILE_ID = "strat_auto_native"
+
+        internal val finalistRanking = compareByDescending<StrategyBenchmarkResult> { it.serviceResults.count(ServiceTestResult::isSuccess) }
+            .thenByDescending { (it.downloadBytes ?: 0) >= DOWNLOAD_BYTES }
+            .thenBy { it.totalLatencyMs }
+
+        internal fun mergeFinalist(quick: StrategyBenchmarkResult, final: StrategyBenchmarkResult): StrategyBenchmarkResult {
+            val previous = quick.serviceResults.associateBy { it.serviceName }
+            val merged = final.serviceResults.map { result ->
+                val early = previous[result.serviceName]
+                if (!result.isSuccess && early?.isSuccess == true) early else result
+            }
+            val successes = merged.filter(ServiceTestResult::isSuccess)
+            return final.copy(serviceResults = merged, isWorking = successes.isNotEmpty(),
+                totalLatencyMs = if (successes.isEmpty()) 999 else successes.sumOf { it.latencyMs } / successes.size)
+        }
     }
 }

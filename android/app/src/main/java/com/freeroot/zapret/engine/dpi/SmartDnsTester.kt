@@ -58,10 +58,39 @@ data class ServiceAccessResult(
     val url: String,
     val status: Boolean,
     val httpCode: Int,
-    val latencyMs: Int
-)
+    val latencyMs: Int,
+    val browserChallenge: Boolean = false,
+    val downloadBytes: Long? = null
+) {
+    val displayName: String get() = if (serviceName == "Telegram") "Telegram Web" else serviceName
+    val statusText: String get() = when {
+        downloadBytes != null && httpCode in 200..299 -> "$downloadBytes/$YOUTUBE_PROBE_BYTES Б"
+        status -> "$latencyMs мс"
+        browserChallenge -> "Проверка браузера"
+        httpCode > 0 -> "HTTP $httpCode"
+        else -> "Нет ответа"
+    }
+}
+
+data class ServiceDiagnostics(val results: List<ServiceAccessResult>, val route: String, val checkedAt: String) {
+    val summary: String get() = "$route · $checkedAt"
+}
 
 class SmartDnsTester {
+
+    internal suspend fun hasInternet(): Boolean = withContext(Dispatchers.IO) {
+        val check = client.newBuilder().callTimeout(4, TimeUnit.SECONDS).followRedirects(false)
+            .connectionPool(okhttp3.ConnectionPool()).build()
+        try {
+            listOf("https://one.one.one.one/cdn-cgi/trace", "https://www.google.com/generate_204").map { url ->
+                async {
+                    try {
+                        check.newCall(Request.Builder().url(url).build()).execute().use { it.code > 0 }
+                    } catch (_: java.io.IOException) { false }
+                }
+            }.awaitAll().any { it }
+        } finally { check.connectionPool.evictAll() }
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
@@ -251,24 +280,42 @@ class SmartDnsTester {
             }
         }
 
-    suspend fun testAllServices(): List<ServiceAccessResult> = withContext(Dispatchers.IO) {
+    suspend fun testAllServices(context: Context): ServiceDiagnostics = withContext(Dispatchers.IO) {
         val port = ZapretVpnService.byeDpiDiagnosticPort()
         val activeDns = ZapretVpnService.byeDpiDiagnosticDns()
-        val serviceClient = if (port == null) client else client.newBuilder()
-            .useLocalSocks(port)
-            .dns { host ->
+        val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val route = when {
+            port != null -> "ByeDPI"
+            manager.getNetworkCapabilities(manager.activeNetwork)
+                ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true -> "Системный VPN"
+            else -> "Напрямую"
+        }
+        val builder = client.newBuilder().callTimeout(6, TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool())
+        if (port != null) {
+            builder.useLocalSocks(port).dns { host ->
                 val query = DnsWire.query(host)
                 activeDns.firstNotNullOfOrNull { address ->
                     runCatching { DnsWire.udp(address, query, DNS_TIMEOUT_MS) }.getOrNull()
                         ?.takeIf { it.isNotEmpty() }
                 } ?: throw UnknownHostException(host)
             }
-            .connectionPool(okhttp3.ConnectionPool())
-            .build()
+        }
+        val serviceClient = builder.build()
+        val youTubeClient = serviceClient.newBuilder().useYouTubeTls().apply {
+            if (port != null) useLocalSocks(port, resolveAtProxy = true)
+        }.build()
         try {
-            targetServices.map { (name, url) ->
-                async { testSingleService(name, url, serviceClient) }
-            }.awaitAll()
+            val thumbnail = async {
+                val probe = probeYouTubeThumbnail(youTubeClient)
+                ServiceAccessResult("Превью YouTube", YOUTUBE_THUMBNAIL_URL, probe.complete,
+                    probe.httpCode, probe.latencyMs, downloadBytes = probe.bytes)
+            }
+            val results = targetServices.map { (name, url) ->
+                async { testSingleService(name, url, if (name == "YouTube") youTubeClient else serviceClient) }
+            }.awaitAll().toMutableList()
+            results.add(results.indexOfFirst { it.serviceName == "YouTube" } + 1, thumbnail.await())
+            ServiceDiagnostics(results, route, java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")))
         } finally {
             if (port != null) serviceClient.connectionPool.evictAll()
         }
@@ -370,7 +417,9 @@ class SmartDnsTester {
                     source.buffer.clone().readUtf8(minOf(1000L, source.buffer.size))
                 } catch (_: Exception) { "" }
 
-                val isGeoOrCfBlocked = bodySnippet.contains("Just a moment...", ignoreCase = true) ||
+                val browserChallenge = response.header("cf-mitigated").equals("challenge", ignoreCase = true) ||
+                    bodySnippet.contains("Just a moment...", ignoreCase = true)
+                val isGeoOrCfBlocked = browserChallenge ||
                         bodySnippet.contains("Attention Required! | Cloudflare", ignoreCase = true) ||
                         bodySnippet.contains("Access denied", ignoreCase = true) ||
                         bodySnippet.contains("403 Forbidden", ignoreCase = true) ||
@@ -383,7 +432,8 @@ class SmartDnsTester {
                     url = url,
                     status = isAvailable,
                     httpCode = code,
-                    latencyMs = if (isAvailable) elapsed else -1
+                    latencyMs = if (isAvailable) elapsed else -1,
+                    browserChallenge = browserChallenge
                 )
             }
         } catch (_: Exception) {

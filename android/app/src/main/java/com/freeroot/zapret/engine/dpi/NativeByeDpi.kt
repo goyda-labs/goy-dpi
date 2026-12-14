@@ -17,11 +17,8 @@ internal class NativeByeDpi(context: Context? = null) {
         stop()
         if (worker?.isAlive == true || !inUse.compareAndSet(false, true)) return false
         return try {
-            if (strategy.customFlags == CiadpiProcess.PROFILE_FLAGS) {
-                if (executable?.start(port, CiadpiProcess.FLAGS) != true) {
-                    inUse.set(false)
-                    return false
-                }
+            val standalone = strategy.customFlags == CiadpiProcess.PROFILE_FLAGS
+            if (standalone && startExecutable(port)) {
                 usingExecutable = true
                 Log.i(TAG, "ByeDPI 0.17.3 · 127.0.0.1:$port · ${CiadpiProcess.FLAGS.joinToString(" ")}")
                 return true
@@ -29,6 +26,7 @@ internal class NativeByeDpi(context: Context? = null) {
             val split = strategy.splitPosition.coerceAtLeast(1).toString()
             val method = if (strategy.disorder) "--disorder" else "--split"
             val settings = when (strategy.customFlags) {
+                CiadpiProcess.PROFILE_FLAGS -> arrayOf("--oob", "1", "--tlsrec", "1+s")
                 "native:split" -> arrayOf("--split", "2")
                 "native:split-sni" -> arrayOf("--split", "1+s")
                 "native:disorder-sni" -> arrayOf("--disorder", "1+s")
@@ -52,6 +50,7 @@ internal class NativeByeDpi(context: Context? = null) {
                 )
                 else -> arrayOf(method, split) + if (strategy.disorder) arrayOf("--tlsrec", "3+s") else emptyArray()
             }
+            if (standalone) Log.i(TAG, "Отдельный ByeDPI недоступен, запускаю совместимый вариант JNI")
             val args = arrayOf("ciadpi", "--ip", "127.0.0.1", "--port", port.toString()) + settings
             val fd = proxy.jniCreateSocketWithCommandLine(args)
             if (fd < 0) {
@@ -74,6 +73,13 @@ internal class NativeByeDpi(context: Context? = null) {
             Log.e(TAG, "Не удалось загрузить нативный ByeDPI", e)
             false
         }
+    }
+
+    private fun startExecutable(port: Int): Boolean = try {
+        executable?.start(port, CiadpiProcess.FLAGS) == true
+    } catch (e: java.io.IOException) {
+        Log.w(TAG, "Отдельный ByeDPI не запустился", e)
+        false
     }
 
     @Synchronized

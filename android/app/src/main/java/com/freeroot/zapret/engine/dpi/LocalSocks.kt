@@ -7,8 +7,11 @@ import java.net.Proxy
 import java.net.Socket
 import javax.net.SocketFactory
 
-internal fun OkHttpClient.Builder.useLocalSocks(port: Int): OkHttpClient.Builder =
-    proxy(Proxy.NO_PROXY).socketFactory(LocalSocksSocketFactory(port))
+internal fun OkHttpClient.Builder.useLocalSocks(port: Int, resolveAtProxy: Boolean = false): OkHttpClient.Builder =
+    if (resolveAtProxy) {
+        proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)))
+            .socketFactory(SocketFactory.getDefault())
+    } else proxy(Proxy.NO_PROXY).socketFactory(LocalSocksSocketFactory(port))
 
 private class LocalSocksSocketFactory(port: Int) : SocketFactory() {
     private val socks = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))

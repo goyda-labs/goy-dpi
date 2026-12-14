@@ -189,17 +189,19 @@ namespace GoyDPI
         private readonly List<ProbeTarget> targets = new List<ProbeTarget>
         {
             new ProbeTarget { Group = "Discord", Name = "Discord", Host = "discord.com" },
-            new ProbeTarget { Group = "Discord", Name = "Discord Gateway", Host = "gateway.discord.gg" },
-            new ProbeTarget { Group = "Discord", Name = "Discord CDN", Host = "cdn.discordapp.com" },
+            new ProbeTarget { Group = "Discord", Name = "Discord Gateway", Host = "gateway.discord.gg", TlsOnly = true },
+            new ProbeTarget { Group = "Discord", Name = "Discord CDN", Host = "cdn.discordapp.com", Path = "/embed/avatars/0.png" },
             new ProbeTarget { Group = "YouTube", Name = "YouTube", Host = "www.youtube.com" },
-            new ProbeTarget { Group = "YouTube", Name = "Превью YouTube", Host = "i.ytimg.com" },
-            new ProbeTarget { Group = "YouTube", Name = "Видеосерверы", Host = "redirector.googlevideo.com" },
-            new ProbeTarget { Group = "Telegram", Name = "Telegram Web", Host = "web.telegram.org" },
-            new ProbeTarget { Group = "Telegram", Name = "Telegram t.me", Host = "t.me" }
+            new ProbeTarget { Group = "YouTube", Name = "Превью YouTube", Host = "i.ytimg.com", Path = "/vi/aqz-KE-bpKQ/default.jpg" },
+            new ProbeTarget { Group = "YouTube", Name = "Видеосерверы", Host = "redirector.googlevideo.com", TlsOnly = true },
+            new ProbeTarget { Group = "Telegram Web", Name = "Telegram Web", Host = "web.telegram.org" },
+            new ProbeTarget { Group = "Telegram Web", Name = "Telegram t.me", Host = "t.me" },
+            new ProbeTarget { Group = "ChatGPT", Name = "ChatGPT", Host = "chatgpt.com" },
+            new ProbeTarget { Group = "Gemini", Name = "Gemini", Host = "gemini.google.com" }
         };
 
         private readonly Dictionary<string, Tuple<Shape.Ellipse, TextBlock>> healthRows = new Dictionary<string, Tuple<Shape.Ellipse, TextBlock>>();
-        private readonly ProbeTarget telegramDesktop = new ProbeTarget { Group = "Telegram", Name = "Telegram Desktop", Host = "MTProto" };
+        private readonly ProbeTarget telegramDesktop = new ProbeTarget { Group = "Прокси Telegram", Name = "Прокси Telegram", Host = "MTProto" };
         private readonly Dictionary<ProbeTarget, ProbeRow> probeRows = new Dictionary<ProbeTarget, ProbeRow>();
         private readonly Dictionary<string, TextBlock> info = new Dictionary<string, TextBlock>();
 
@@ -212,6 +214,13 @@ namespace GoyDPI
             settings.ReadOnly = shotPath != null;
             using (IO.Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("GoyDPI.Main.xaml"))
                 win = (Window)XamlReader.Load(s);
+            var assembly = Assembly.GetExecutingAssembly();
+            using (var icon = System.Drawing.Icon.ExtractAssociatedIcon(assembly.Location))
+            {
+                if (icon != null)
+                    win.Icon = Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+            }
+            G<TextBlock>("TitleVersion").Text = assembly.GetName().Version.ToString(3);
         }
 
         private T G<T>(string name) where T : class { return (T)win.FindName(name); }
@@ -378,9 +387,10 @@ namespace GoyDPI
         private void BuildStaticRows()
         {
             StackPanel health = G<StackPanel>("HealthList");
-            foreach (string g in targets.Select(t => t.Group).Distinct())
+            foreach (string g in targets.Concat(new[] { telegramDesktop }).Select(t => t.Group).Distinct())
             {
                 var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+                if (g == telegramDesktop.Group) row.Visibility = Visibility.Collapsed;
                 var dot = new Shape.Ellipse { Width = 8, Height = 8, Fill = Grey, HorizontalAlignment = HorizontalAlignment.Left };
                 var name = new TextBlock { Text = g, Margin = new Thickness(16, 0, 0, 0) };
                 var value = new TextBlock { Text = "ожидание", Foreground = Muted, HorizontalAlignment = HorizontalAlignment.Right, FontSize = 12 };
@@ -453,6 +463,7 @@ namespace GoyDPI
             G<Button>("BtnPower").Click += (s, e) => TogglePower();
             G<Button>("BtnQuickTest").Click += async (s, e) => await RunProbes();
             G<Button>("BtnRunProbes").Click += async (s, e) => await RunProbes();
+            G<Button>("BtnExplainRoute").Click += (s, e) => ShowRouteExplanation();
             G<Button>("BtnRunSuite").Click += (s, e) => ToggleAutoPick();
             G<Button>("BtnZapretPickReport").Click += (s, e) => ExportZapretReport();
             G<Button>("BtnWarpPickReport").Click += (s, e) =>
@@ -854,7 +865,7 @@ namespace GoyDPI
                 pair.Value.Item2.Text = "обновляю…";
                 pair.Value.Item2.Foreground = Muted;
             }
-            G<TextBlock>("TestsSub").Text = "Соединение изменилось, обновляю…";
+            SetProbeStatus("Обновляю…");
         }
 
         private async void RefreshProcessAsync()
@@ -1370,6 +1381,7 @@ namespace GoyDPI
                     var fields = IO.File.ReadAllText(Bundle.PickProgressPath).Trim().Split('|');
                     if (fields.Length != 4 || fields[0] != IO.Path.GetFileName(cancelFile)) return;
                     status.Text = fields[1] == "baseline" ? "Сравниваю с подключением без движка…" :
+                        fields[1] == "repeat" ? "Финальная проверка · " + fields[3] :
                         fields[3].Length == 0 ? stage : "Проверяю " + fields[3];
                 }
                 catch (IO.IOException) { }
@@ -1791,9 +1803,10 @@ namespace GoyDPI
             try
             {
                 Toast("Запускаю стратегию " + s.ShortName + "…");
-                string helperArgs = "--run-strategy --start \"" + s.Name + "\"";
+                string helperArgs = "--run-strategy --guard-switch --start \"" + s.Name + "\"";
                 int code = await Task.Run(() => Zapret.RunElevatedWait(Assembly.GetExecutingAssembly().Location, helperArgs));
                 if (code == -1) Toast("Действие отменено");
+                else if (code == Bundle.StrategyRestored) Toast("Прежняя стратегия восстановлена");
                 else if (code != 0) Toast("Не удалось запустить: " + Bundle.ReadLastError());
                 else
                 {
@@ -1890,7 +1903,7 @@ namespace GoyDPI
                         else if (p[1] == "baseline")
                             pickText = "Контрольный замер без zapret…";
                         else if (p[1] == "repeat")
-                            pickText = "Повторная проверка · " + p[3];
+                            pickText = "Финальная проверка · " + p[3];
                         else
                             pickText = p[1] + " из " + p[2] + " · " + p[3];
                         var hint = G<TextBlock>("StrategyHint");
@@ -1982,9 +1995,6 @@ namespace GoyDPI
         {
             root = value;
             if (save && value != null) settings.Set("root", value);
-            string version = value != null ? Zapret.ReadVersionText(value) : "";
-            if (version.Length == 0) version = Bundle.BundledVersion();
-            G<TextBlock>("TitleVersion").Text = UseZapret2 ? "zapret2 " + Bundle.Zapret2Version(Bundle.DefaultBase) : version.Length > 0 ? "zapret " + version : "";
             ReloadStrategies();
         }
 
@@ -2095,43 +2105,93 @@ namespace GoyDPI
             return t;
         }
 
-        // ---------- Latency probes ----------
+        // ---------- Service diagnostics ----------
+        private void ShowRouteExplanation()
+        {
+            var dialog = WidgetModal("Маршрут сайта", 420);
+            var panel = ModalBody(dialog, "Системный маршрут IPv4");
+            var host = new TextBox { Style = (Style)win.FindResource("Input"), Text = "www.youtube.com", MaxLength = 253 };
+            var result = new TextBlock { Foreground = Text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
+            var check = new Button { Content = "Проверить", Style = (Style)win.FindResource("PrimaryBtn"),
+                Margin = new Thickness(0, 8, 0, 0), IsDefault = true };
+            check.Click += async (sender, args) =>
+            {
+                string target = host.Text.Trim();
+                if (Uri.CheckHostName(target) == UriHostNameType.Unknown) { result.Text = "Введите домен или IP"; return; }
+                check.IsEnabled = host.IsEnabled = false;
+                result.Text = "Проверяю…";
+                try
+                {
+                    IPAddress literal;
+                    var lookup = IPAddress.TryParse(target, out literal) ? Task.FromResult(new[] { literal }) : Dns.GetHostAddressesAsync(target);
+                    if (await Task.WhenAny(lookup, Task.Delay(ProbeTimeoutMs)) != lookup) { result.Text = "DNS не ответил"; return; }
+                    var addresses = (await lookup).Where(address => address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        .Distinct().Take(8).Select(Net.ExplainIpv4Route).ToArray();
+                    result.Text = addresses.Length == 0 ? "Нет адресов IPv4" : string.Join("\n", addresses);
+                }
+                catch (Exception) { result.Text = "Маршрут недоступен"; }
+                finally { check.IsEnabled = host.IsEnabled = true; }
+            };
+            panel.Children.Add(host);
+            panel.Children.Add(check);
+            panel.Children.Add(result);
+            ShowWidgetModal(dialog, panel);
+        }
+
+        private void SetProbeStatus(string text)
+        {
+            G<TextBlock>("TestsSub").Text = text;
+            G<TextBlock>("HealthSub").Text = text;
+        }
+
         private async Task RunProbes()
         {
             if (probing || NetworkChangeInProgress || tgFinding) return;
             probing = true;
             G<Button>("BtnRunProbes").IsEnabled = false;
             G<Button>("BtnQuickTest").IsEnabled = false;
-            G<TextBlock>("TestsSub").Text = "Идёт проверка…";
+            SetProbeStatus("Проверяю…");
             int epoch = probeEpoch;
             try
             {
                 foreach (ProbeTarget t in targets) probeRows[t].Dot.Fill = Blue;
-                var tasks = targets.Select(async t =>
+                int timeout = ProbeTimeoutMs;
+                var measured = targets.ToList();
+                var tasks = measured.Select(target => Task.Run(() =>
                 {
-                    ProbeTarget target = t;
-                    int timeout = ProbeTimeoutMs;
-                    ProbeResult r = await Task.Run(() => Net.Probe(target.Host, true, timeout));
-                    if (epoch != probeEpoch || NetworkChangeInProgress) return;
-                    target.Last = r;
-                    target.History.Add(r.Ok ? r.TcpMs + r.TlsMs : double.NaN);
-                    if (target.History.Count > 24) target.History.RemoveAt(0);
-                    RenderProbe(target);
-                }).ToList();
+                    var result = Net.ProbeAt(target.Host, !target.TlsOnly, timeout, false, null, target.Path,
+                        detectBlockPage: !target.TlsOnly);
+                    if (result.HttpStatus >= 400 && !result.HttpChallenge)
+                    {
+                        result.Ok = false;
+                        result.Error = "HTTP " + result.HttpStatus;
+                    }
+                    return result;
+                })).ToList();
                 string proxyRoute;
                 var proxy = TelegramLatencyProxy(out proxyRoute);
                 if (proxy != null)
                 {
                     probeRows[telegramDesktop].Dot.Fill = Blue;
-                    tasks.Add(RunTelegramLatencyProbe(proxy, proxyRoute, epoch));
+                    measured.Add(telegramDesktop);
+                    tasks.Add(Task.Run(() => MeasureTelegramProxy(proxy, proxyRoute, timeout)));
                 }
-                await Task.WhenAll(tasks);
+                var results = await Task.WhenAll(tasks);
                 if (epoch != probeEpoch || NetworkChangeInProgress) return;
+                for (int i = 0; i < results.Length; i++)
+                {
+                    var target = measured[i];
+                    var result = results[i];
+                    target.Last = result;
+                    target.History.Add(result.Ok ? result.TcpMs + result.TlsMs : double.NaN);
+                    if (target.History.Count > 24) target.History.RemoveAt(0);
+                    RenderProbe(target);
+                }
                 RenderHealth();
-                G<TextBlock>("TestsSub").Text = "Маршруты Windows · " + DateTime.Now.ToString("HH:mm:ss");
+                SetProbeStatus("Проверено · " + DateTime.Now.ToString("HH:mm:ss"));
 
                 // Right after a switch the network may still be settling, so a failed check is repeated once.
-                bool coreOk = targets.Where(t => t.Group != "Telegram").All(t => t.Last != null && t.Last.Ok);
+                bool coreOk = targets.Where(t => t.Group == "Discord" || t.Group == "YouTube").All(t => t.Last != null && t.Last.Ok);
                 if (!coreOk && changeRetries > 0 && !probeDue.HasValue)
                 {
                     changeRetries--;
@@ -2143,7 +2203,7 @@ namespace GoyDPI
                     RecordMeasured();
                 }
             }
-            catch (Exception ex) { Toast("Ошибка проверки: " + ex.Message); }
+            catch (Exception ex) { SetProbeStatus("Ошибка проверки"); Toast("Ошибка проверки: " + ex.Message); }
             finally
             {
                 if (epoch == probeEpoch && NetworkChangeInProgress)
@@ -2154,17 +2214,11 @@ namespace GoyDPI
             }
         }
 
-        private async Task RunTelegramLatencyProbe(TelegramProxy proxy, string route, int epoch)
+        private static ProbeResult MeasureTelegramProxy(TelegramProxy proxy, string route, int timeout)
         {
-            int timeout = ProbeTimeoutMs;
-            int latency = await Task.Run(() => TelegramTools.CheckProxy(proxy, timeout));
-            if (epoch != probeEpoch || NetworkChangeInProgress) return;
-            telegramDesktop.Last = new ProbeResult { Ok = latency >= 0, TcpMs = Math.Max(0, latency), Route = route,
-                Error = "MTProto" };
-            telegramDesktop.History.Add(latency >= 0 ? (double)latency : double.NaN);
-            if (telegramDesktop.History.Count > 24) telegramDesktop.History.RemoveAt(0);
-            RenderProbe(telegramDesktop);
-            RenderHealth();
+            int latency = TelegramTools.CheckProxy(proxy, timeout);
+            return new ProbeResult { Ok = latency >= 0, TcpMs = Math.Max(0, latency), Route = route,
+                Error = "Нет ответа" };
         }
 
         // Saves a live score for the active strategy. Results through VPN say nothing about the strategy.
@@ -2191,13 +2245,14 @@ namespace GoyDPI
             row.Value.Inlines.Clear();
             if (r.Ok)
             {
-                row.Value.Inlines.Add(new System.Windows.Documents.Run((r.TcpMs + r.TlsMs) + " мс") { Foreground = Text, FontWeight = FontWeights.SemiBold });
+                row.Value.Inlines.Add(new System.Windows.Documents.Run((t.TlsOnly ? "TLS · " : "") + (r.TcpMs + r.TlsMs) + " мс")
+                    { Foreground = Text, FontWeight = FontWeights.SemiBold });
                 row.Value.Inlines.Add(new System.Windows.Documents.LineBreak());
                 string details = t == telegramDesktop ? r.Route : "TCP " + r.TcpMs + " · TLS " + r.TlsMs +
                     (r.Route.Length == 0 ? "" : " · " + r.Route);
                 row.Value.Inlines.Add(new System.Windows.Documents.Run(details) { Foreground = Muted, FontSize = 9.5 });
             }
-            else row.Value.Inlines.Add(new System.Windows.Documents.Run("сбой " + r.Error) { Foreground = Red });
+            else row.Value.Inlines.Add(new System.Windows.Documents.Run(r.Error) { Foreground = Red });
             row.Value.ToolTip = string.IsNullOrEmpty(r.Route) ? null : (t == telegramDesktop ? "Проверка MTProto · " : "Маршрут Windows · ") + r.Route;
             DrawSpark(row.Spark, t.History, r.Ok ? Green : Grey);
         }
@@ -2207,19 +2262,23 @@ namespace GoyDPI
             foreach (var pair in healthRows)
             {
                 string proxyRoute;
-                if (pair.Key == "Telegram" && TelegramLatencyProxy(out proxyRoute) != null)
+                if (pair.Key == telegramDesktop.Group)
                 {
                     var result = telegramDesktop.Last;
+                    bool enabled = TelegramLatencyProxy(out proxyRoute) != null;
+                    ((FrameworkElement)pair.Value.Item2.Parent).Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+                    if (!enabled) continue;
                     pair.Value.Item1.Fill = result == null ? Blue : result.Ok ? Green : Red;
                     pair.Value.Item2.Foreground = result != null && !result.Ok ? Red : Text;
-                    pair.Value.Item2.Text = (result == null ? "проверяю…" : result.Ok ? result.TcpMs + " мс" : "недоступен") + " · " + proxyRoute;
+                    pair.Value.Item2.Text = (result == null ? "проверяю…" : result.Ok ? result.TcpMs + " мс" : result.Error) + " · " + proxyRoute;
                     continue;
                 }
                 List<ProbeTarget> group = targets.Where(t => t.Group == pair.Key && t.Last != null).ToList();
                 if (group.Count == 0) continue;
                 List<ProbeTarget> ok = group.Where(t => t.Last.Ok).ToList();
                 Brush color = ok.Count == group.Count ? Green : ok.Count > 0 ? Amber : Red;
-                string text = ok.Count == 0 ? "недоступен" : ((int)ok.Average(t => t.Last.TcpMs + t.Last.TlsMs)) + " мс" + (ok.Count < group.Count ? " · частично" : "");
+                string text = ok.Count == 0 ? (group.Count == 1 ? group[0].Last.Error : "Нет ответа")
+                    : ((int)ok.Average(t => t.Last.TcpMs + t.Last.TlsMs)) + " мс" + (ok.Count < group.Count ? " · частично" : "");
                 var routes = group.Select(t => t.Last.Route).Where(x => x.Length > 0).Distinct().ToArray();
                 if (routes.Length == 1) text += " · " + routes[0];
                 else if (routes.Length > 1) text += " · разные маршруты";

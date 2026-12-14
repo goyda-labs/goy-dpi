@@ -15,8 +15,8 @@ android {
         applicationId = "com.freeroot.zapret"
         minSdk = 28
         targetSdk = 37
-        versionCode = 12
-        versionName = "1.3.0"
+        versionCode = 13
+        versionName = "1.3.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -51,6 +51,7 @@ android {
 dependencies {
     implementation("com.zaneschepke:amneziawg-android:2.3.7")
     implementation("com.zaneschepke:hevtunnel:1.0.1")
+    implementation("org.conscrypt:conscrypt-android:2.10.0")
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.accompanist.permissions)
     implementation(libs.androidx.activity.compose)

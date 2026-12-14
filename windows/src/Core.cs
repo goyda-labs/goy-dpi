@@ -27,8 +27,8 @@ using Microsoft.Win32;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.6.2")]
 [assembly: AssemblyTitle("GoyDPI")]
 [assembly: AssemblyProduct("GoyDPI")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.3.1.0")]
+[assembly: AssemblyFileVersion("1.3.1.0")]
 
 namespace GoyDPI
 {
@@ -205,7 +205,7 @@ namespace GoyDPI
         public int DiscordOk, DiscordTotal, YoutubeOk, YoutubeTotal, OtherOk, OtherTotal;
         public bool HasScore, IsBest, Picked;
         public int LatencyMs;
-        internal int ReachableHosts;
+        internal int ReachableHosts, DownloadBytes;
         public int Score { get { return DiscordOk * 3 + YoutubeOk * 3 + OtherOk; } }
 
         public string ShortName
@@ -232,6 +232,8 @@ namespace GoyDPI
     public sealed class ProbeTarget
     {
         public string Group, Name, Host;
+        internal string Path = "/";
+        internal bool TlsOnly;
         public readonly List<double> History = new List<double>();
         public ProbeResult Last;
     }
@@ -240,6 +242,7 @@ namespace GoyDPI
     {
         public bool Ok;
         public int TcpMs, TlsMs, HttpStatus;
+        internal int DownloadBytes;
         public bool HttpChallenge;
         internal string ResponseBody, HttpLocation;
         public string Error = "";
@@ -564,8 +567,30 @@ namespace GoyDPI
 
     public static class Net
     {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Ipv4Route
+        {
+            public uint Destination, Mask, Policy, NextHop, InterfaceIndex, Type, Protocol, Age, NextHopAs;
+            public uint Metric1, Metric2, Metric3, Metric4, Metric5;
+        }
+
+        [DllImport("iphlpapi.dll")]
+        private static extern uint GetBestRoute(uint destination, uint source, out Ipv4Route route);
+
         [DllImport("iphlpapi.dll")]
         private static extern int GetBestInterface(uint destAddr, out uint bestIfIndex);
+
+        internal static string ExplainIpv4Route(IPAddress address)
+        {
+            Ipv4Route route;
+            if (address.AddressFamily != AddressFamily.InterNetwork ||
+                GetBestRoute(BitConverter.ToUInt32(address.GetAddressBytes(), 0), 0, out route) != 0)
+                return address + " · Нет маршрута IPv4";
+            int bits = BitConverter.GetBytes(route.Mask).Sum(value => Enumerable.Range(0, 8).Count(bit => (value & (1 << bit)) != 0));
+            NetworkInterface adapter = FindIpv4Interface(route.InterfaceIndex);
+            return address + " → " + new IPAddress(route.Destination) + "/" + bits + " · " +
+                (adapter != null ? adapter.Name : "интерфейс " + route.InterfaceIndex);
+        }
 
         public static NetworkInterface BestInterface(string ip)
         {
@@ -574,17 +599,23 @@ namespace GoyDPI
                 uint index;
                 uint dest = BitConverter.ToUInt32(IPAddress.Parse(ip).GetAddressBytes(), 0);
                 if (GetBestInterface(dest, out index) != 0) return null;
-                foreach (NetworkInterface n in NetworkInterface.GetAllNetworkInterfaces())
-                {
-                    try
-                    {
-                        IPv4InterfaceProperties p = n.GetIPProperties().GetIPv4Properties();
-                        if (p != null && p.Index == index) return n;
-                    }
-                    catch { }
-                }
+                return FindIpv4Interface(index);
             }
             catch { }
+            return null;
+        }
+
+        private static NetworkInterface FindIpv4Interface(uint index)
+        {
+            foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                try
+                {
+                    var properties = adapter.GetIPProperties().GetIPv4Properties();
+                    if (properties != null && properties.Index == index) return adapter;
+                }
+                catch (NetworkInformationException) { }
+            }
             return null;
         }
 
@@ -596,25 +627,29 @@ namespace GoyDPI
         }
 
         // Blocks often pass the TLS handshake and then freeze after ~16 KB, so "deep" also reads real data.
-        private static bool ReadBody(SslStream stream, string host, int timeout, bool requireHttpSuccess, string path, ProbeResult result, bool captureBody, bool detectBlockPage)
+        private static bool ReadBody(SslStream stream, string host, int timeout, bool requireHttpSuccess, string path,
+            ProbeResult result, bool captureBody, bool detectBlockPage, int downloadBytes, bool jpeg)
         {
             try
             {
                 Task<bool> read = Task.Run(() =>
                 {
-                    byte[] request = Encoding.ASCII.GetBytes("GET " + path + (captureBody ? " HTTP/1.0" : " HTTP/1.1") +
-                        "\r\nHost: " + host + "\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+                    bool download = downloadBytes > 0;
+                    string range = download ? "Range: bytes=0-" + (downloadBytes - 1) + "\r\nAccept-Encoding: identity\r\n" : "";
+                    byte[] request = Encoding.ASCII.GetBytes("GET " + path + (captureBody || download ? " HTTP/1.0" : " HTTP/1.1") +
+                        "\r\nHost: " + host + "\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\n" + range + "Connection: close\r\n\r\n");
                     stream.Write(request, 0, request.Length);
                     var buffer = new byte[8192];
                     const int readLimit = 32768;
                     int total = 0;
                     var headers = new StringBuilder();
                     var body = captureBody ? new StringBuilder() : null;
-                    while (total < readLimit)
+                    while (download ? headers != null || result.DownloadBytes < downloadBytes : total < readLimit)
                     {
-                        int n = stream.Read(buffer, 0, buffer.Length);
+                        int toRead = download && headers == null ? Math.Min(buffer.Length, downloadBytes - result.DownloadBytes) : buffer.Length;
+                        int n = stream.Read(buffer, 0, toRead);
                         if (n <= 0) break;
-                        if ((requireHttpSuccess || detectBlockPage) && headers != null && headers.Length < readLimit)
+                        if ((requireHttpSuccess || detectBlockPage || download) && headers != null && headers.Length < readLimit)
                         {
                             headers.Append(Encoding.ASCII.GetString(buffer, 0, Math.Min(n, readLimit - headers.Length)));
                             string response = headers.ToString();
@@ -632,14 +667,25 @@ namespace GoyDPI
                                 if (result.HttpChallenge || (requireHttpSuccess && result.HttpStatus >= 300) ||
                                     (detectBlockPage && (result.HttpStatus == 403 || result.HttpStatus == 451 || result.HttpStatus >= 500)))
                                     return false;
+                                if (download)
+                                {
+                                    if ((result.HttpStatus != 200 && result.HttpStatus != 206) ||
+                                        Regex.IsMatch(header, @"^Transfer-Encoding:", RegexOptions.Multiline | RegexOptions.IgnoreCase) ||
+                                        (jpeg && !Regex.IsMatch(header, @"^Content-Type:[ \t]*image/jpeg(?:[; \t]|\r?$)",
+                                            RegexOptions.Multiline | RegexOptions.IgnoreCase))) return false;
+                                    result.DownloadBytes = response.Length - end - 4;
+                                }
                                 if (body != null) body.Append(response.Substring(end + 4));
                                 headers = null;
                             }
+                            else if (download && headers.Length == readLimit) return false;
                         }
+                        else if (download && headers == null) result.DownloadBytes += n;
                         else if (body != null && headers == null)
                             body.Append(Encoding.ASCII.GetString(buffer, 0, n));
                         total += n;
                     }
+                    if (download) return result.DownloadBytes >= downloadBytes;
                     if (body != null && headers == null) result.ResponseBody = body.ToString();
                     return total > 0 && (!detectBlockPage || result.HttpStatus > 0) &&
                         (!requireHttpSuccess || (result.HttpStatus >= 200 && result.HttpStatus < 300));
@@ -662,7 +708,8 @@ namespace GoyDPI
         }
 
         internal static ProbeResult ProbeAt(string host, bool deep, int timeout, bool requireHttpSuccess, IPAddress selectedAddress,
-            string path = "/", bool captureBody = false, bool detectBlockPage = false, IPAddress sourceAddress = null)
+            string path = "/", bool captureBody = false, bool detectBlockPage = false, IPAddress sourceAddress = null,
+            int downloadBytes = 0, bool jpeg = false)
         {
             var deadline = Stopwatch.StartNew();
             Func<int> remaining = () => Math.Max(0, timeout - (int)deadline.ElapsedMilliseconds);
@@ -701,10 +748,10 @@ namespace GoyDPI
                 Task auth = Task.Run(() => stream.AuthenticateAsClient(host, null, protocols, false));
                 if (!auth.Wait(remaining())) { r.Error = "TLS"; return r; }
                 r.TlsMs = (int)sw.ElapsedMilliseconds;
-                if (deep && !ReadBody(stream, host, remaining(), requireHttpSuccess, path, r, captureBody, detectBlockPage))
+                if (deep && !ReadBody(stream, host, remaining(), requireHttpSuccess, path, r, captureBody, detectBlockPage, downloadBytes, jpeg))
                 {
                     r.Error = r.HttpChallenge ? "Проверка браузера" :
-                        r.HttpStatus >= 300 ? "HTTP " + r.HttpStatus : "HTTP / данные";
+                        r.HttpStatus >= 300 ? "HTTP " + r.HttpStatus : downloadBytes > 0 ? "Загрузка не завершена" : "HTTP / данные";
                     return r;
                 }
                 r.Ok = true;
@@ -1087,6 +1134,14 @@ namespace GoyDPI
                 }
 
                 string requested = Program.Arg(args, "--start");
+                if (Array.IndexOf(args, "--run-strategy") >= 0 && Array.IndexOf(args, "--guard-switch") >= 0)
+                {
+                    string root = Find(baseDir);
+                    if (root == null && IsZapret2Strategy(requested)) root = PrepareListRoot(baseDir);
+                    int result = StartGuarded(root, requested, baseDir);
+                    ClearError(baseDir);
+                    return result;
+                }
                 if (Array.IndexOf(args, "--run-strategy") >= 0 && IsZapret2Strategy(requested))
                 {
                     StartHidden(Find(baseDir) ?? PrepareListRoot(baseDir), requested, baseDir);
@@ -1204,6 +1259,43 @@ namespace GoyDPI
         }
 
         /// <summary>Starts winws with no console window. Must run elevated.</summary>
+        internal const int StrategyRestored = 32;
+
+        private static int StartGuarded(string root, string next, string baseDir)
+        {
+            var previous = Zapret.ReadProcess();
+            var network = Net.BestInterface("1.1.1.1");
+            bool canRestore = previous.Running && !previous.IsService && !string.IsNullOrEmpty(previous.Strategy) &&
+                !string.Equals(next, previous.Strategy, StringComparison.OrdinalIgnoreCase);
+            bool wasOnline = canRestore && network != null && !Net.IsVpn(network) && CheckSwitchConnectivity();
+            if (canRestore && Zapret.ReadProcess().Pid != previous.Pid)
+                throw new InvalidOperationException("Активная стратегия изменилась. Повторите выбор.");
+            try { StartHidden(root, next, baseDir); }
+            catch
+            {
+                if (!canRestore || Zapret.ReadProcess().Pid == previous.Pid) throw;
+                StartHidden(root, previous.Strategy, baseDir);
+                return StrategyRestored;
+            }
+            if (!wasOnline || CheckSwitchConnectivity()) return 0;
+            System.Threading.Thread.Sleep(1200);
+            if (CheckSwitchConnectivity()) return 0;
+            var after = Net.BestInterface("1.1.1.1");
+            if (after == null || after.Id != network.Id) return 0;
+            var current = Zapret.ReadProcess();
+            if (current.IsService || (current.Running && !string.Equals(current.Strategy, next, StringComparison.OrdinalIgnoreCase))) return 0;
+            StartHidden(root, previous.Strategy, baseDir, replace: current);
+            return StrategyRestored;
+        }
+
+        private static bool CheckSwitchConnectivity()
+        {
+            var probes = new[] { "one.one.one.one", "www.google.com" }.Select(host => Task.Run(() =>
+                Net.ProbeAt(host, true, 3500, false, null, detectBlockPage: true).HttpStatus > 0)).ToArray();
+            Task.WaitAll(probes);
+            return probes.Any(probe => probe.Result);
+        }
+
         public static void StartHidden(string root, string strategy, string baseDir, string zapret2Runtime = null, ProcessState replace = null)
         {
             if (string.IsNullOrEmpty(strategy) || strategy.IndexOfAny(new[] { '\\', '/', ':', '"', '&', '|', '<', '>', '^', '%' }) >= 0)
@@ -1341,12 +1433,18 @@ namespace GoyDPI
                 WarpTunnel.Status() == ServiceControllerStatus.Running;
         }
 
+        private const int FinalistDownloadBytes = 64 * 1024;
         private static StrategyInfo PickMeasure(string name, string[] hosts, int discord, int youtube, int timeout,
-            bool strict, List<string> report)
+            bool strict, List<string> report, bool confirmDownload = false)
         {
             var result = new StrategyInfo { Name = name, DiscordTotal = discord, YoutubeTotal = youtube,
                 OtherTotal = hosts.Length - discord - youtube };
-            var tasks = hosts.Select(host => Task.Run(() => Net.ProbeAt(host, true, timeout, strict, null, detectBlockPage: true))).ToArray();
+            int thumbnail = Array.IndexOf(hosts, "i.ytimg.com");
+            int downloadTarget = confirmDownload ? (thumbnail >= 0 ? thumbnail : Array.IndexOf(hosts, "www.youtube.com")) : -1;
+            var tasks = hosts.Select((host, index) => Task.Run(() => index == downloadTarget
+                ? Net.ProbeAt(host, true, Math.Max(6000, timeout), true, null,
+                    thumbnail >= 0 ? "/vi/aqz-KE-bpKQ/maxresdefault.jpg" : "/", downloadBytes: FinalistDownloadBytes, jpeg: thumbnail >= 0)
+                : Net.ProbeAt(host, true, timeout, strict, null, detectBlockPage: true))).ToArray();
             Task.WaitAll(tasks);
             var latency = new List<int>();
             for (int i = 0; i < tasks.Length; i++)
@@ -1355,6 +1453,11 @@ namespace GoyDPI
                 if (probe.Route == "VPN" || probe.Route == "WARP")
                     throw new InvalidOperationException("Маршрут проверки сменился на VPN");
                 report.Add(name + " | " + hosts[i] + " | " + (probe.Ok ? "OK " + (probe.TcpMs + probe.TlsMs) + " ms" : probe.Error));
+                if (i == downloadTarget)
+                {
+                    result.DownloadBytes = probe.DownloadBytes;
+                    report.Add(name + " | загрузка YouTube | " + probe.DownloadBytes + "/" + FinalistDownloadBytes + " Б");
+                }
                 if (!probe.Ok) continue;
                 result.ReachableHosts |= 1 << i;
                 latency.Add(probe.TcpMs + probe.TlsMs);
@@ -1400,9 +1503,11 @@ namespace GoyDPI
                 if (File.Exists(cancelFile)) return 0;
                 foreach (var candidate in new[] { first, second })
                     if (candidate != null) report.Add(string.Join("|", IsZapret2Strategy(candidate.Name) ? "zapret2" : "zapret1",
-                        candidate.Name, candidate.Score, candidate.LatencyMs));
+                        candidate.Name, candidate.Score, candidate.LatencyMs,
+                        "загрузка YouTube " + candidate.DownloadBytes + "/" + FinalistDownloadBytes + " Б"));
                 var winner = new[] { first, second }.Where(item => item != null)
-                    .OrderByDescending(item => item.Score).ThenBy(item => item.LatencyMs).FirstOrDefault();
+                    .OrderByDescending(item => item.Score).ThenByDescending(item => item.DownloadBytes >= FinalistDownloadBytes)
+                    .ThenBy(item => item.LatencyMs).FirstOrDefault();
                 if (winner == null)
                 {
                     report.Add("Улучшение относительно прямого подключения не подтверждено");
@@ -1481,7 +1586,7 @@ namespace GoyDPI
                 File.WriteAllText(progress, prefix + "baseline||", Encoding.UTF8);
                 verifyNetwork();
                 KillWinws();
-                var baseline = PickMeasure("baseline", hosts, discord, youtube, timeout, strict, report);
+                var baseline = PickMeasure("baseline", hosts, discord, youtube, timeout, strict, report, confirmDownload: true);
                 verifyNetwork();
                 for (int i = 0; i < all.Count && !cancelled(); i++)
                 {
@@ -1507,17 +1612,16 @@ namespace GoyDPI
                     File.WriteAllText(progress, prefix + "repeat||" + candidate.ShortName, Encoding.UTF8);
                     try { StartHidden(root, candidate.Name, baseDir); }
                     catch { report.Add(candidate.Name + " | повторный запуск не удался"); continue; }
-                    var repeated = PickMeasure(candidate.Name + " [repeat]", hosts, discord, youtube, timeout, strict, report);
+                    var repeated = PickMeasure(candidate.Name + " [repeat]", hosts, discord, youtube, timeout, strict, report, confirmDownload: true);
                     verifyNetwork();
                     if (!qualifies(repeated)) continue;
                     repeated.Name = candidate.Name;
-                    if (repeated.Score > candidate.Score ||
-                        (repeated.Score == candidate.Score && repeated.LatencyMs < candidate.LatencyMs)) repeated = candidate;
                     confirmed.Add(repeated);
                 }
                 if (!cancelled())
                 {
-                    var best = confirmed.OrderByDescending(r => r.Score).ThenBy(r => r.LatencyMs).FirstOrDefault();
+                    var best = confirmed.OrderByDescending(r => r.Score).ThenByDescending(r => r.DownloadBytes >= FinalistDownloadBytes)
+                        .ThenBy(r => r.LatencyMs).FirstOrDefault();
                     if (best != null)
                     {
                         winner = best.Name;

@@ -91,6 +91,8 @@ fun TestsScreen(
     val exitCountryResult by viewModel.exitCountryResult.collectAsState()
     val diagnosticReport by viewModel.diagnosticReport.collectAsState()
     val configuredDns by viewModel.configuredDns.collectAsState()
+    var showRoute by remember { mutableStateOf(false) }
+    if (showRoute) RouteExplanationDialog(onClose = { showRoute = false })
 
     var selectedDns by remember { mutableStateOf<String?>(null) }
     selectedDns?.let { address ->
@@ -176,6 +178,8 @@ fun TestsScreen(
                 Text("Тестировать", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+
+        OutlinedButton(onClick = { showRoute = true }) { Text("Маршрут сайта") }
 
         // Карточка текущей конфигурации DNS
         Card(
@@ -292,7 +296,7 @@ fun TestsScreen(
                         Icon(imageVector = Icons.Rounded.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Доступность сервисов (ChatGPT, Gemini, YT)",
+                            text = "Доступность сервисов",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -317,20 +321,17 @@ fun TestsScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                             Spacer(modifier = Modifier.width(10.dp))
-                            Text("HTTPS тестирование эндпоинтов сервисов...", style = MaterialTheme.typography.bodySmall)
+                            Text("Проверяю…", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     is TestState.Success -> {
-                        if (state.data.isEmpty()) {
-                            Text("Список сервисов пуст.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                state.data.forEach { service ->
-                                    ServiceAccessRow(
-                                        service = service,
-                                        onCopyUrl = { copyToClipboard(context, service.url, "URL Сервиса") }
-                                    )
-                                }
+                        Text(state.data.summary, style = MaterialTheme.typography.labelSmall)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            state.data.results.forEach { service ->
+                                ServiceAccessRow(
+                                    service = service,
+                                    onCopyUrl = { copyToClipboard(context, service.url, "URL Сервиса") }
+                                )
                             }
                         }
                     }
@@ -338,7 +339,7 @@ fun TestsScreen(
                         Text(text = "Ошибка: ${state.message}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                     is TestState.Idle -> {
-                        Text("Нажмите обновить для проверки доступности сервисов по HTTPS.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Нет результатов", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -825,12 +826,7 @@ private fun ServiceAccessRow(
 
     val isOk = service.status
     val statusColor = if (isOk) Color(0xFF2E7D32) else Color(0xFFD32F2F)
-    val statusText = when {
-        isOk -> "${service.latencyMs} мс"
-        service.httpCode == 0 -> "Нет ответа"
-        service.httpCode >= 400 -> "HTTP ${service.httpCode}"
-        else -> "Ограничено"
-    }
+    val statusText = service.statusText
 
     OutlinedCard(
         shape = RoundedCornerShape(12.dp),
@@ -856,7 +852,7 @@ private fun ServiceAccessRow(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = service.serviceName,
+                        text = service.displayName,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,

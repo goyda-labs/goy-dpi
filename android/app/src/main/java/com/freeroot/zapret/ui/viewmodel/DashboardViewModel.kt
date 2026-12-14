@@ -1,7 +1,10 @@
 package com.freeroot.zapret.ui.viewmodel
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.freeroot.zapret.data.model.ConnectionMode
@@ -11,6 +14,8 @@ import com.freeroot.zapret.data.repository.AppConfigRepository
 import com.freeroot.zapret.data.repository.ConnectionProfileRepository
 import com.freeroot.zapret.data.repository.ConnectionStateRepository
 import com.freeroot.zapret.service.ZapretVpnService
+import com.freeroot.zapret.data.local.NetworkProfiles
+import com.freeroot.zapret.engine.dpi.SmartDnsTester
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,8 +23,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class DashboardViewModel(
     private val connectionStateRepository: ConnectionStateRepository,
@@ -68,16 +75,12 @@ class DashboardViewModel(
     private val _trafficStats = MutableStateFlow(Pair(0L, 0L)) // Sent, Received
     val trafficStats: StateFlow<Pair<Long, Long>> = _trafficStats.asStateFlow()
 
-    private val _isCheckingQuickServices = MutableStateFlow(false)
-    val isCheckingQuickServices: StateFlow<Boolean> = _isCheckingQuickServices.asStateFlow()
-
-    private val _quickServices = MutableStateFlow<List<com.freeroot.zapret.engine.dpi.ServiceAccessResult>>(emptyList())
-    val quickServices: StateFlow<List<com.freeroot.zapret.engine.dpi.ServiceAccessResult>> = _quickServices.asStateFlow()
-
     private var statsTimerJob: Job? = null
+    private var connectionCheck: Job? = null
+
+    private data class ConnectionSettings(val mode: ConnectionMode, val dns: List<String>)
 
     init {
-        refreshQuickServices()
         // Синхронизируем активный профиль с AppConfigRepository
         viewModelScope.launch {
             combine(
@@ -104,13 +107,10 @@ class DashboardViewModel(
                         _trafficStats.value = Pair(state.bytesSent, state.bytesReceived)
                         if (statsTimerJob?.isActive != true) {
                             startStatsTimer(state.connectedAtMs)
-                            refreshQuickServices()
                         }
                     }
                     else -> {
-                        val wasConnected = statsTimerJob?.isActive == true
                         stopStatsTimer()
-                        if (wasConnected) refreshQuickServices()
                     }
                 }
             }
@@ -129,6 +129,7 @@ class DashboardViewModel(
     }
 
     fun selectConnectionMode(mode: ConnectionMode, context: Context? = null) {
+        connectionCheck?.cancel()
         viewModelScope.launch {
             appConfigRepository.setActiveConnectionMode(mode)
             _activeProfile.value?.let { current ->
@@ -145,6 +146,7 @@ class DashboardViewModel(
     }
 
     fun selectProfile(profileId: String) {
+        connectionCheck?.cancel()
         viewModelScope.launch {
             appConfigRepository.setActiveProfileId(profileId)
             profileRepository.setDefaultProfile(profileId)
@@ -158,6 +160,7 @@ class DashboardViewModel(
     fun toggleConnection(context: Context, onRequireVpnPermission: (android.content.Intent) -> Unit) {
         val currentState = connectionState.value
         if (currentState is ConnectionState.Connected || currentState is ConnectionState.Connecting) {
+            connectionCheck?.cancel()
             ZapretVpnService.stopService(context)
         } else {
             val prepareIntent = VpnService.prepare(context)
@@ -170,9 +173,58 @@ class DashboardViewModel(
     }
 
     fun startVpn(context: Context) {
-        val profileId = activeProfile.value?.id
-        val mode = connectionMode.value
-        ZapretVpnService.startService(context, profileId, mode)
+        if (connectionCheck?.isActive == true) return
+        connectionCheck = viewModelScope.launch {
+            val active = activeProfile.value
+            val settings = ConnectionSettings(appConfigRepository.activeConnectionMode.first(), appConfigRepository.dnsOverride.first())
+            val networkProfile = NetworkProfiles(context).activeId
+            val key = "$networkProfile/${active?.id.orEmpty()}"
+            val snapshots = context.getSharedPreferences("working_connections", Context.MODE_PRIVATE)
+            val previous = snapshots.getString("$key/mode", null)?.let { saved ->
+                ConnectionMode.entries.firstOrNull { it.name == saved }?.let { mode ->
+                    ConnectionSettings(mode, snapshots.getString("$key/dns", "").orEmpty().split('\n').filter(String::isNotBlank))
+                }
+            }
+            val manager = context.getSystemService(ConnectivityManager::class.java)
+            val originalNetwork = manager.activeNetwork
+            val tester = SmartDnsTester()
+            val shouldCheck = active != null && settings.mode != ConnectionMode.TG_WS_PROXY_ONLY &&
+                appConfigRepository.splitTunnelMode.first() == com.freeroot.zapret.data.model.SplitTunnelMode.ALL_APPS
+            val wasOnline = shouldCheck && previous != null && previous != settings && originalNetwork != null &&
+                manager.getNetworkCapabilities(originalNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false &&
+                tester.hasInternet()
+            val startedAt = System.currentTimeMillis()
+            val initialState = connectionState.value
+            ZapretVpnService.startService(context, active?.id, settings.mode)
+            if (!shouldCheck) return@launch
+            // Allow normal tunnel startup time and ignore a connection cancelled by the user.
+            val state = withTimeoutOrNull(75000) {
+                connectionState.first { it is ConnectionState.Error && it !== initialState ||
+                    it is ConnectionState.Connected && it.connectedAtMs >= startedAt }
+            } ?: return@launch
+            val connected = state is ConnectionState.Connected
+            if (!connected && state !is ConnectionState.Error) return@launch
+            if (connected) delay(1500)
+            val online = connected && (tester.hasInternet() || run { delay(1000); tester.hasInternet() })
+            if (NetworkProfiles(context).activeId != networkProfile || activeProfile.value?.id != active?.id ||
+                appConfigRepository.activeConnectionMode.first() != settings.mode ||
+                appConfigRepository.dnsOverride.first() != settings.dns) return@launch
+            if (online && connectionState.value is ConnectionState.Connected) {
+                snapshots.edit().putString("$key/mode", settings.mode.name)
+                    .putString("$key/dns", settings.dns.joinToString("\n")).apply()
+            } else if (wasOnline && previous != null && manager.getNetworkCapabilities(originalNetwork) != null) {
+                if (connectionState.value is ConnectionState.Connected) {
+                    ZapretVpnService.stopService(context)
+                    withTimeoutOrNull(8000) { connectionState.first { it is ConnectionState.Disconnected } } ?: return@launch
+                } else if (connectionState.value !is ConnectionState.Error) return@launch
+                appConfigRepository.setActiveConnectionMode(previous.mode)
+                appConfigRepository.setDnsServers(previous.dns.getOrElse(0) { "" }, previous.dns.getOrElse(1) { "" })
+                active?.let { profileRepository.saveProfile(it.copy(mode = previous.mode)) }
+                delay(350)
+                Toast.makeText(context, "Прежние настройки подключения восстановлены", Toast.LENGTH_SHORT).show()
+                ZapretVpnService.startService(context, active?.id, previous.mode)
+            }
+        }
     }
 
     private fun startStatsTimer(connectedAtMs: Long) {
@@ -208,19 +260,6 @@ class DashboardViewModel(
             } catch (_: Exception) {
                 -1
             }
-        }
-    }
-
-    fun refreshQuickServices() {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            _isCheckingQuickServices.value = true
-            try {
-                val tester = com.freeroot.zapret.engine.dpi.SmartDnsTester()
-                val targetNames = setOf("YouTube", "Discord", "Telegram", "ChatGPT")
-                val results = tester.testAllServices().filter { it.serviceName in targetNames }
-                _quickServices.value = results
-            } catch (_: Exception) {}
-            _isCheckingQuickServices.value = false
         }
     }
 

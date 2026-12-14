@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -30,6 +31,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,11 +84,14 @@ import com.freeroot.zapret.data.model.ConnectionState
 import com.freeroot.zapret.data.model.ConnectionStatus
 import com.freeroot.zapret.engine.dpi.ServiceAccessResult
 import com.freeroot.zapret.ui.viewmodel.DashboardViewModel
+import com.freeroot.zapret.ui.viewmodel.TestsViewModel
+import com.freeroot.zapret.ui.viewmodel.TestState
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OverviewScreen(
     viewModel: DashboardViewModel,
+    testsViewModel: TestsViewModel,
     onRequireVpnPermission: (android.content.Intent) -> Unit,
     autoSetup: @Composable () -> Unit,
     modifier: Modifier = Modifier
@@ -96,8 +102,8 @@ fun OverviewScreen(
     val pingMs by viewModel.pingMs.collectAsState()
     val uptimeSeconds by viewModel.uptimeSeconds.collectAsState()
     val trafficStats by viewModel.trafficStats.collectAsState()
-    val quickServices by viewModel.quickServices.collectAsState()
-    val isCheckingQuickServices by viewModel.isCheckingQuickServices.collectAsState()
+    val diagnosticState by testsViewModel.serviceResults.collectAsState()
+    val diagnostics = (diagnosticState as? TestState.Success)?.data
 
     val tgPort by viewModel.tgWsPort.collectAsState()
     val tgMtPort by viewModel.tgWsMtprotoPort.collectAsState()
@@ -149,9 +155,11 @@ fun OverviewScreen(
 
         // 5. Быстрый статус сервисов (YouTube, Discord, Telegram, ChatGPT)
         QuickServicesStatusCard(
-            services = quickServices,
-            isChecking = isCheckingQuickServices,
-            onRefresh = { viewModel.refreshQuickServices() }
+            services = diagnostics?.results.orEmpty().filter { it.serviceName in OVERVIEW_SERVICES },
+            summary = diagnostics?.summary
+                ?: (diagnosticState as? TestState.Error)?.message,
+            isChecking = diagnosticState is TestState.Loading,
+            onRefresh = testsViewModel::runServiceAccessTest
         )
 
         // 6. Статус WARP & Telegram Relay
@@ -468,9 +476,12 @@ private fun ModeSelectorCard(
     }
 }
 
+private val OVERVIEW_SERVICES = setOf("YouTube", "Discord", "Telegram", "ChatGPT", "Google Gemini")
+
 @Composable
 private fun QuickServicesStatusCard(
     services: List<ServiceAccessResult>,
+    summary: String?,
     isChecking: Boolean,
     onRefresh: () -> Unit
 ) {
@@ -492,7 +503,7 @@ private fun QuickServicesStatusCard(
                     Icon(imageVector = Icons.Rounded.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Быстрый статус сервисов",
+                        text = "Сервисы",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -506,31 +517,18 @@ private fun QuickServicesStatusCard(
                 }
             }
 
-            val displayServices = if (services.isNotEmpty()) {
-                services
-            } else {
-                listOf(
-                    ServiceAccessResult("YouTube", "https://youtube.com", false, 0, -1),
-                    ServiceAccessResult("Discord", "https://discord.com", false, 0, -1),
-                    ServiceAccessResult("Telegram", "https://telegram.org", false, 0, -1),
-                    ServiceAccessResult("ChatGPT", "https://chatgpt.com", false, 0, -1)
-                )
+            if (summary != null || services.isEmpty()) {
+                Text(summary ?: if (isChecking) "Проверяю…" else "Нет результатов",
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                displayServices.chunked(2).forEach { rowServices ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        rowServices.forEach { service ->
-                            ServiceStatusBadge(service = service, modifier = Modifier.weight(1f))
-                        }
-                        if (rowServices.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
+            if (services.isNotEmpty()) {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val spacing = 8.dp
+                    val width = ((maxWidth - spacing * (services.size - 1)) / services.size).coerceAtLeast(132.dp)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(spacing)) {
+                        items(services, key = { it.serviceName }) { service ->
+                            ServiceStatusBadge(service = service, modifier = Modifier.width(width))
                         }
                     }
                 }
@@ -546,16 +544,11 @@ private fun ServiceStatusBadge(
 ) {
     val context = LocalContext.current
     val isOk = service.status
-    val statusText = when {
-        isOk -> "${service.latencyMs} мс"
-        service.httpCode == 0 -> "Нет ответа"
-        service.httpCode >= 400 -> "HTTP ${service.httpCode}"
-        else -> "Ограничено"
-    }
+    val statusText = service.statusText
     OutlinedCard(
         shape = RoundedCornerShape(14.dp),
         modifier = modifier.clickable {
-            val statusMsg = "${service.serviceName}: $statusText\n${service.url}"
+            val statusMsg = "${service.displayName} · $statusText\n${service.url}"
             Toast.makeText(context, statusMsg, Toast.LENGTH_SHORT).show()
         }
     ) {
@@ -566,7 +559,7 @@ private fun ServiceStatusBadge(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = service.serviceName,
+                text = service.displayName,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,

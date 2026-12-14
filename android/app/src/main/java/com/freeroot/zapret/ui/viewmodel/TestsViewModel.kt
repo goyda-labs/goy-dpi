@@ -14,7 +14,7 @@ import com.freeroot.zapret.engine.dpi.DiagnosticReportManager
 import com.freeroot.zapret.engine.dpi.DnsResolverTestResult
 import com.freeroot.zapret.engine.dpi.ExitCountryResult
 import com.freeroot.zapret.engine.dpi.ExitCountryTester
-import com.freeroot.zapret.engine.dpi.ServiceAccessResult
+import com.freeroot.zapret.engine.dpi.ServiceDiagnostics
 import com.freeroot.zapret.engine.dpi.SmartDnsTester
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -54,8 +55,8 @@ class TestsViewModel(
     private val _dnsResults = MutableStateFlow<TestState<List<DnsResolverTestResult>>>(TestState.Idle)
     val dnsResults: StateFlow<TestState<List<DnsResolverTestResult>>> = _dnsResults.asStateFlow()
 
-    private val _serviceResults = MutableStateFlow<TestState<List<ServiceAccessResult>>>(TestState.Idle)
-    val serviceResults: StateFlow<TestState<List<ServiceAccessResult>>> = _serviceResults.asStateFlow()
+    private val _serviceResults = MutableStateFlow<TestState<ServiceDiagnostics>>(TestState.Idle)
+    val serviceResults: StateFlow<TestState<ServiceDiagnostics>> = _serviceResults.asStateFlow()
 
     private val _exitCountryResult = MutableStateFlow<TestState<ExitCountryResult>>(TestState.Idle)
     val exitCountryResult: StateFlow<TestState<ExitCountryResult>> = _exitCountryResult.asStateFlow()
@@ -70,8 +71,8 @@ class TestsViewModel(
 
     init {
         viewModelScope.launch {
-            connectionState.map { it is ConnectionState.Connected }.distinctUntilChanged().collect {
-                runServiceAccessTest()
+            connectionState.map { it is ConnectionState.Connected }.distinctUntilChanged().collect { connected ->
+                refreshServices(retryWithoutResponse = connected)
                 runExitCountryTest()
             }
         }
@@ -107,11 +108,20 @@ class TestsViewModel(
     }
 
     fun runServiceAccessTest() {
+        if (serviceTest?.isActive == true) return
+        refreshServices()
+    }
+
+    private fun refreshServices(retryWithoutResponse: Boolean = false) {
         serviceTest?.cancel()
         serviceTest = viewModelScope.launch {
             _serviceResults.value = TestState.Loading
             try {
-                val results = smartDnsTester.testAllServices()
+                var results = smartDnsTester.testAllServices(context)
+                if (retryWithoutResponse && results.results.none { it.httpCode > 0 }) {
+                    delay(1000)
+                    results = smartDnsTester.testAllServices(context)
+                }
                 coroutineContext.ensureActive()
                 _serviceResults.value = TestState.Success(results)
             } catch (e: CancellationException) {
@@ -167,7 +177,7 @@ class TestsViewModel(
             val selectedPkgs = appConfigRepository.selectedPackages.first()
             val exitRes = (_exitCountryResult.value as? TestState.Success)?.data
             val dnsRes = (_dnsResults.value as? TestState.Success)?.data ?: emptyList()
-            val serviceRes = (_serviceResults.value as? TestState.Success)?.data ?: emptyList()
+            val serviceRes = (_serviceResults.value as? TestState.Success)?.data
 
             val report = diagnosticManager.generateReport(
                 context = context,
@@ -176,7 +186,7 @@ class TestsViewModel(
                 selectedPackagesCount = selectedPkgs.size,
                 exitCountryResult = exitRes,
                 dnsResults = dnsRes,
-                serviceAccessResults = serviceRes,
+                serviceDiagnostics = serviceRes,
                 dpiEngine = null
             )
 
