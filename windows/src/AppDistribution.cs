@@ -185,9 +185,7 @@ namespace GoyDPI
             try
             {
                 using (var client = Client()) await client.DownloadFileTaskAsync(update.Url, staged);
-                if (new FileInfo(staged).Length != update.Size || Hash(staged) != update.Hash ||
-                    FileVersionInfo.GetVersionInfo(staged).FileVersion != update.Version.ToString())
-                    throw new InvalidDataException("Скачанный файл не прошёл проверку.");
+                VerifyInstaller(staged, update);
 
                 foreach (string previous in Directory.GetFiles(directory, "GoyDPI-Setup-*.exe"))
                     if (previous != staged)
@@ -195,6 +193,17 @@ namespace GoyDPI
                 Process.Start(new ProcessStartInfo(staged, "/SILENT /NORESTART /GOYDPIUPDATE") { UseShellExecute = true });
             }
             catch { if (File.Exists(staged)) File.Delete(staged); throw; }
+        }
+
+        internal static void VerifyInstaller(string file, Release update)
+        {
+            if (new FileInfo(file).Length != update.Size || Hash(file) != update.Hash)
+                throw new InvalidDataException("Размер или SHA-256 установщика не совпадает с данными GitHub.");
+
+            var info = FileVersionInfo.GetVersionInfo(file);
+            var version = new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
+            if (version != update.Version)
+                throw new InvalidDataException("Версия установщика не совпадает с версией релиза GitHub.");
         }
     }
 }
