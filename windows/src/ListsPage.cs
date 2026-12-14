@@ -966,7 +966,7 @@ namespace GoyDPI
             listsSaving = true;
             Button apply = G<Button>("BtnListApply");
             apply.IsEnabled = false;
-            string pending = IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ZapretWidget", "lists-pending");
+            string pending = IO.Path.Combine(WindowsNetworkProfiles.UserDirectory, "lists-pending");
             try
             {
                 if (IO.Directory.Exists(pending)) IO.Directory.Delete(pending, true);

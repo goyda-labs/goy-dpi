@@ -5,6 +5,10 @@ import java.util.UUID
 
 internal data class NetworkProfile(val id: String, val name: String)
 
+internal enum class ProfileNetwork(val title: String) {
+    WIFI("Wi-Fi"), MOBILE("Мобильная сеть")
+}
+
 internal class NetworkProfiles(context: Context) {
     private val preferences = context.getSharedPreferences("network_profiles", Context.MODE_PRIVATE)
 
@@ -30,6 +34,26 @@ internal class NetworkProfiles(context: Context) {
 
     fun activate(id: String) {
         preferences.edit().putString("active", id).apply()
+    }
+
+    var automatic: Boolean
+        get() = preferences.getBoolean("automatic", false)
+        set(value) { preferences.edit().putBoolean("automatic", value).apply() }
+
+    fun assigned(network: ProfileNetwork): String =
+        preferences.getString("network-" + network.name, null) ?: when (network) {
+            ProfileNetwork.WIFI -> HOME
+            ProfileNetwork.MOBILE -> MOBILE
+        }
+
+    fun assign(network: ProfileNetwork, id: String) {
+        preferences.edit().putString("network-" + network.name, id).apply()
+    }
+
+    fun assignedWifi(ssid: String): String? = preferences.getString("wifi-$ssid", null)
+
+    fun assignWifi(ssid: String, id: String?) {
+        preferences.edit().putString("wifi-$ssid", id).apply()
     }
 
     companion object {

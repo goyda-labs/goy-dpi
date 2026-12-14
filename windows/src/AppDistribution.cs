@@ -27,6 +27,7 @@ namespace GoyDPI
             public string Url;
             public string Hash;
             public long Size;
+            internal string FeedTag;
         }
 
         internal static bool IsInstalled()
@@ -127,7 +128,21 @@ namespace GoyDPI
         {
             using (var client = Client())
             {
-                var json = await client.DownloadStringTaskAsync("https://api.github.com/repos/goyda-labs/goy-dpi/releases?per_page=30");
+                string json = null;
+                try
+                {
+                    json = await client.DownloadStringTaskAsync("https://api.github.com/repos/goyda-labs/goy-dpi/releases?per_page=30");
+                }
+                catch (WebException ex)
+                {
+                    if (!GitHubReleaseFeed.RateLimited(ex)) throw;
+                }
+                if (json == null)
+                {
+                    Version currentVersion = Assembly.GetExecutingAssembly().GetName().Version;
+                    var feed = await GitHubReleaseFeed.Check("goyda-labs/goy-dpi", currentVersion.ToString()).ConfigureAwait(false);
+                    return new Release { FeedTag = feed.Tag, Url = feed.IsNewer ? feed.PageUrl : null };
+                }
                 var releases = new JavaScriptSerializer().Deserialize<Dictionary<string, object>[]>(json);
                 var current = Assembly.GetExecutingAssembly().GetName().Version;
                 var found = new List<Release>();

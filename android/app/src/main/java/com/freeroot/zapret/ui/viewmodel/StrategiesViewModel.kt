@@ -91,6 +91,9 @@ class StrategiesViewModel(
         return result
     }
 
+    internal suspend fun savedStrategy() =
+        zapretRepository.getProfileByIdOneShot(StrategyAutoSelector.SELECTED_PROFILE_ID)?.let(DpiStrategyParser::parse)
+
     fun applyBenchmarkStrategy(result: StrategyBenchmarkResult) {
         if (!result.isWorking) return
         viewModelScope.launch {

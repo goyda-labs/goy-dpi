@@ -2,6 +2,10 @@ package com.freeroot.zapret
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,6 +14,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -21,8 +27,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
 import com.freeroot.zapret.data.local.NetworkProfiles
+import com.freeroot.zapret.data.local.ProfileNetwork
 import com.freeroot.zapret.data.model.ConnectionStatus
 import com.freeroot.zapret.engine.vpn.WarpGenerationState
+import com.freeroot.zapret.engine.dpi.StrategyAutoSelectorState
 import com.freeroot.zapret.service.ZapretVpnService
 import com.freeroot.zapret.ui.navigation.MainNavigation
 import com.freeroot.zapret.ui.navigation.NetworkProfileControl
@@ -34,6 +42,7 @@ import com.freeroot.zapret.ui.viewmodel.StrategiesViewModel
 import com.freeroot.zapret.ui.viewmodel.TestsViewModel
 import com.freeroot.zapret.ui.viewmodel.TgMtprotoProxiesViewModel
 import com.freeroot.zapret.ui.viewmodel.ViewModelFactory
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
@@ -57,6 +66,42 @@ class MainActivity : ComponentActivity() {
             val profiles = remember { NetworkProfiles(this) }
             var allProfiles by remember { mutableStateOf(profiles.all()) }
             var activeId by remember { mutableStateOf(profiles.activeId) }
+            var automatic by remember { mutableStateOf(profiles.automatic) }
+            var assignmentRevision by remember { mutableStateOf(0) }
+            var transport by remember { mutableStateOf<ProfileNetwork?>(null) }
+            var ssid by remember { mutableStateOf<String?>(null) }
+            var manualNetwork by remember { mutableStateOf<String?>(null) }
+            var wifiHint by remember { mutableStateOf<String?>(null) }
+            val wifiPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+                ssid = currentWifiName()
+                wifiHint = if (ssid == null) "Для имени Wi-Fi нужен доступ к точному местоположению и включённая геолокация." else null
+            }
+            DisposableEffect(Unit) {
+                val manager = getSystemService(ConnectivityManager::class.java)
+                fun refresh() {
+                    val capabilities = manager.getNetworkCapabilities(manager.activeNetwork)
+                    val next = when {
+                        capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> ProfileNetwork.WIFI
+                        capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> ProfileNetwork.MOBILE
+                        else -> null
+                    }
+                    if (next != null) {
+                        val name = if (next == ProfileNetwork.WIFI) currentWifiName() else null
+                        if (next != transport || name != ssid) manualNetwork = null
+                        transport = next
+                        ssid = name
+                    }
+                }
+                val listener = object : ConnectivityManager.NetworkCallback() {
+                    override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                        runOnUiThread { refresh() }
+                    }
+                    override fun onLost(network: Network) { runOnUiThread { refresh() } }
+                }
+                manager.registerDefaultNetworkCallback(listener)
+                refresh()
+                onDispose { manager.unregisterNetworkCallback(listener) }
+            }
             key(activeId) {
                 val views = remember { ViewModelProvider(this, ViewModelFactory(this, activeId)) }
                 val dashboard = views[DashboardViewModel::class.java]
@@ -65,6 +110,8 @@ class MainActivity : ComponentActivity() {
                 val state by dashboard.connectionState.collectAsState()
                 val autoSetupRunning by settings.autoSetupRunning.collectAsState()
                 val warpState by settings.warpState.collectAsState()
+                val strategies = views[StrategiesViewModel::class.java]
+                val strategyState by strategies.autoSelectorState.collectAsState()
                 val vpnPermission = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartActivityForResult()
                 ) { result ->
@@ -77,16 +124,29 @@ class MainActivity : ComponentActivity() {
                 fun activate(id: String) {
                     if (activeId == id || !disconnected(dashboard.connectionState.value.status) ||
                         ZapretVpnService.instance != null || settings.autoSetupRunning.value ||
-                        settings.warpState.value is WarpGenerationState.Generating) return
+                        settings.warpState.value is WarpGenerationState.Generating ||
+                        strategies.autoSelectorState.value is StrategyAutoSelectorState.Testing) return
                     profiles.activate(id)
                     viewModelStore.clear()
                     activeId = id
                 }
 
+                val canSwitch = disconnected(state.status) && !autoSetupRunning &&
+                    warpState !is WarpGenerationState.Generating &&
+                    strategyState !is StrategyAutoSelectorState.Testing
+                val networkKey = transport?.let { "${it.name}:${ssid.orEmpty()}" }
+                val suggestedId = ssid?.let(profiles::assignedWifi) ?: transport?.let(profiles::assigned)
+                LaunchedEffect(networkKey, automatic, assignmentRevision, manualNetwork, canSwitch) {
+                    if (automatic && canSwitch && networkKey != manualNetwork && suggestedId != null) {
+                        delay(900)
+                        activate(suggestedId)
+                    }
+                }
+
                 GoyDPITheme(themeMode = themeMode) {
                     MainNavigation(
                         dashboardViewModel = dashboard,
-                        strategiesViewModel = views[StrategiesViewModel::class.java],
+                        strategiesViewModel = strategies,
                         routesAndListsViewModel = views[RoutesAndListsViewModel::class.java],
                         tgMtprotoProxiesViewModel = views[TgMtprotoProxiesViewModel::class.java],
                         testsViewModel = views[TestsViewModel::class.java],
@@ -96,12 +156,45 @@ class MainActivity : ComponentActivity() {
                             NetworkProfileControl(
                                 profiles = allProfiles,
                                 activeId = activeId,
-                                canSwitch = disconnected(state.status) && !autoSetupRunning &&
-                                    warpState !is WarpGenerationState.Generating,
-                                onSelect = ::activate,
+                                canSwitch = canSwitch,
+                                automatic = automatic,
+                                network = transport,
+                                wifiName = ssid,
+                                wifiHint = wifiHint,
+                                wifiProfile = ssid?.let(profiles::assignedWifi),
+                                suggestedId = suggestedId,
+                                assignments = ProfileNetwork.entries.associateWith(profiles::assigned),
+                                onAutomatic = { enabled ->
+                                    profiles.automatic = enabled
+                                    manualNetwork = null
+                                    automatic = enabled
+                                },
+                                onAssign = { network, id ->
+                                    profiles.assign(network, id)
+                                    manualNetwork = null
+                                    assignmentRevision++
+                                },
+                                onReadWifi = {
+                                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                                        PackageManager.PERMISSION_GRANTED) {
+                                        ssid = currentWifiName()
+                                        if (ssid == null) wifiHint = "Включите геолокацию Android, чтобы прочитать имя Wi-Fi."
+                                    } else wifiPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION))
+                                },
+                                onAssignWifi = { id ->
+                                    ssid?.let { profiles.assignWifi(it, id) }
+                                    manualNetwork = null
+                                    assignmentRevision++
+                                },
+                                onSelect = { id ->
+                                    manualNetwork = networkKey
+                                    activate(id)
+                                },
                                 onCreate = { name ->
                                     val id = profiles.create(name)
                                     allProfiles = profiles.all()
+                                    manualNetwork = networkKey
                                     activate(id)
                                 },
                                 onRename = { name ->
@@ -114,6 +207,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentWifiName(): String? {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) !=
+            PackageManager.PERMISSION_GRANTED) return null
+        val manager = applicationContext.getSystemService(WifiManager::class.java) ?: return null
+        return runCatching { manager.connectionInfo?.ssid }.getOrNull()
+            ?.takeUnless { it == WifiManager.UNKNOWN_SSID }?.removeSurrounding("\"")?.takeIf { it.isNotBlank() }
     }
 
     private fun checkNotificationPermission() {

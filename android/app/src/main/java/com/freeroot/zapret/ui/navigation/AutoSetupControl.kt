@@ -8,12 +8,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -26,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.freeroot.zapret.engine.dpi.StrategyAutoSelectorState
@@ -54,7 +60,7 @@ internal fun AutoSetupControl(
         else permissionDenied = true
     }
     Button(onClick = {
-        started = running
+        started = running || results.isNotEmpty()
         permissionDenied = false
         show = true
     }, modifier = Modifier.fillMaxWidth()) { Text("Автоматически настроить GoyDPI") }
@@ -90,13 +96,25 @@ internal fun AutoSetupControl(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
                                 Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                                 Text(result ?: if (active) "Проверка" else "Ожидает",
                                     modifier = Modifier.weight(1.6f), style = MaterialTheme.typography.bodySmall)
+                                if (started && !running && results.isNotEmpty() && !permissionDenied) {
+                                    IconButton(onClick = { settings.startAutoSetup(context, strategies, lists, name) },
+                                        modifier = Modifier.size(40.dp)) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = "Повторить этап $name")
+                                    }
+                                }
                             }
                         }
                     }
+                }
+            },
+            dismissButton = {
+                if (started && !running && results.isNotEmpty()) {
+                    TextButton(onClick = { settings.startAutoSetup(context, strategies, lists) }) { Text("Повторить всё") }
                 }
             },
             confirmButton = {

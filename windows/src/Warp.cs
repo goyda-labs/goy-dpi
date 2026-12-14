@@ -2018,7 +2018,7 @@ namespace GoyDPI
 
         private string WarpPickReportPath
         {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ZapretWidget", "warp-autopick.txt"); }
+            get { return Path.Combine(WindowsNetworkProfiles.UserDirectory, "warp-autopick.txt"); }
         }
 
         private string ReadWarpPickReport()
@@ -2133,7 +2133,7 @@ namespace GoyDPI
             generators.Add(new KeyValuePair<string, Func<string>>("Cloudflare",
                 () => WarpTunnel.GenerateDirectProfile(host, timeout)));
 
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ZapretWidget", "WARP");
+            string dir = Path.Combine(WindowsNetworkProfiles.UserDirectory, "WARP");
             var temporary = new List<string>();
             var status = G<TextBlock>("WarpStatus");
             var pick = G<Button>("BtnWarpAutoPick");

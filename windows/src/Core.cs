@@ -18,6 +18,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using System.Xml;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Reflection;
@@ -26,8 +27,8 @@ using Microsoft.Win32;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.6.2")]
 [assembly: AssemblyTitle("GoyDPI")]
 [assembly: AssemblyProduct("GoyDPI")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace GoyDPI
 {
@@ -37,10 +38,11 @@ namespace GoyDPI
         private readonly string path;
         public bool ReadOnly;
 
-        public AppSettings()
+        public AppSettings() : this(Path.Combine(WindowsNetworkProfiles.UserDirectory, "settings.ini")) { }
+
+        internal AppSettings(string settingsPath)
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ZapretWidget");
-            path = Path.Combine(dir, "settings.ini");
+            path = settingsPath;
             try
             {
                 if (File.Exists(path))
@@ -73,15 +75,118 @@ namespace GoyDPI
 
         public void SetBool(string key, bool value) { Set(key, value ? "1" : "0"); }
 
+        internal IEnumerable<string> Keys { get { return values.Keys; } }
+
         private void Save()
         {
             if (ReadOnly) return;
+            string staged = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
-                File.WriteAllLines(path, values.Select(p => p.Key + "=" + p.Value), new UTF8Encoding(false));
+                File.WriteAllLines(staged, values.Select(p => p.Key + "=" + p.Value), new UTF8Encoding(false));
+                if (File.Exists(path)) File.Replace(staged, path, null);
+                else File.Move(staged, path);
             }
             catch { }
+            finally { try { File.Delete(staged); } catch { } }
+        }
+    }
+
+    internal static class WindowsNetworkProfiles
+    {
+        internal const string Home = "home", Mobile = "mobile";
+        internal static readonly string UserRoot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ZapretWidget");
+        internal static readonly string RuntimeRoot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ZapretWidget");
+
+        private static AppSettings Registry() { return new AppSettings(Path.Combine(UserRoot, "profiles.ini")); }
+        private static string active;
+
+        internal static string ActiveId
+        {
+            get
+            {
+                if (active == null)
+                {
+                    var registry = Registry();
+                    var id = registry.Get("active", Home);
+                    active = IsKnown(id, registry) ? id : Home;
+                }
+                return active;
+            }
+        }
+
+        internal static string UserDirectory { get { return DirectoryFor(UserRoot); } }
+        internal static string RuntimeDirectory { get { return DirectoryFor(RuntimeRoot); } }
+
+        private static string DirectoryFor(string root)
+        {
+            return ActiveId == Home ? root : Path.Combine(root, "network-profiles", ActiveId);
+        }
+
+        private static bool IsCustom(string id) { return Regex.IsMatch(id ?? "", @"\Acustom-[0-9a-f]{32}\z"); }
+        private static bool IsKnown(string id, AppSettings registry)
+        {
+            return id == Home || id == Mobile || (IsCustom(id) && registry.Get(id).Length > 0);
+        }
+
+        internal static KeyValuePair<string, string>[] All()
+        {
+            var registry = Registry();
+            return new[] { Home, Mobile }.Concat(registry.Keys.Where(IsCustom).OrderBy(id => registry.Get(id)))
+                .Select(id => new KeyValuePair<string, string>(id,
+                    registry.Get(id, id == Home ? "Домашний интернет" : "Мобильный интернет"))).ToArray();
+        }
+
+        internal static void SaveName(string id, string name)
+        {
+            var registry = Registry();
+            if (id != Home && id != Mobile && !IsCustom(id)) throw new ArgumentException("Некорректный профиль");
+            registry.Set(id, name);
+            if (Registry().Get(id) != name) throw new IOException("Не удалось сохранить профиль");
+        }
+
+        internal static void Activate(string id)
+        {
+            var registry = Registry();
+            if (!IsKnown(id, registry)) throw new ArgumentException("Профиль не найден");
+            string previous = ActiveId;
+            if (previous == id) return;
+            var oldBlock = ReadBlockRules(previous);
+            var newBlock = ReadBlockRules(id);
+            bool changeBlock = oldBlock.Any(list => list.Count > 0) || newBlock.Any(list => list.Count > 0);
+            if (changeBlock) TachyonBlock.Apply(newBlock[0], newBlock[1]);
+            try
+            {
+                registry.Set("active", id);
+                if (Registry().Get("active") != id) throw new IOException("Не удалось переключить профиль");
+            }
+            catch
+            {
+                if (changeBlock) TachyonBlock.Apply(oldBlock[0], oldBlock[1]);
+                throw;
+            }
+            active = id;
+        }
+
+        private static List<string>[] ReadBlockRules(string id)
+        {
+            string baseDir = id == Home ? RuntimeRoot : Path.Combine(RuntimeRoot, "network-profiles", id);
+            string root = Bundle.Find(baseDir);
+            return new[] { ListTools.TachyonBlockDomains, ListTools.TachyonBlockSubnets }.Select(kind =>
+            {
+                var values = new List<string>();
+                if (root != null) ListTools.Read(root, kind, values, new List<string>());
+                return values.Select(value =>
+                {
+                    string normalized, error;
+                    if (!ListTools.Normalize(kind, value, out normalized, out error))
+                        throw new InvalidDataException(error);
+                    return normalized;
+                }).ToList();
+            }).ToArray();
         }
     }
 
@@ -147,6 +252,7 @@ namespace GoyDPI
         public long Size;
         public bool IsNewer;
         internal UpdateInfo Flowseal;
+        internal bool FeedOnly;
     }
 
     public static class Zapret
@@ -263,7 +369,7 @@ namespace GoyDPI
 
         public static string MeasuredPath
         {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ZapretWidget", "measured.txt"); }
+            get { return Path.Combine(WindowsNetworkProfiles.UserDirectory, "measured.txt"); }
         }
 
         public static void SaveMeasured(string file, string strategy, int discordOk, int discordTotal, int youtubeOk, int youtubeTotal, int latencyMs)
@@ -833,7 +939,7 @@ namespace GoyDPI
 
         public static string DefaultBase
         {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ZapretWidget"); }
+            get { return WindowsNetworkProfiles.RuntimeDirectory; }
         }
 
         public static string TargetFor(string baseDir, string version)
@@ -966,7 +1072,8 @@ namespace GoyDPI
             {
                 if (Array.IndexOf(args, "--auto-config-dpi") >= 0)
                     return AutoConfigureDpi(baseDir, Program.Arg(args, "--pending"), Program.Arg(args, "--cancel-file"),
-                        Net.ProbeTimeout(Program.Arg(args, "--probe-timeout")));
+                        Net.ProbeTimeout(Program.Arg(args, "--probe-timeout")),
+                        Array.IndexOf(args, "--lists-only") >= 0, Array.IndexOf(args, "--strategies-only") >= 0);
 
                 if (Array.IndexOf(args, "--auto-pick") >= 0)
                     return AutoPick(baseDir, Program.Arg(args, "--cancel-file"), Net.ProbeTimeout(Program.Arg(args, "--probe-timeout")),
@@ -1261,7 +1368,8 @@ namespace GoyDPI
 
         internal static string AutoConfigDpiReport { get { return Path.Combine(DefaultBase, "auto-config-dpi.txt"); } }
 
-        private static int AutoConfigureDpi(string baseDir, string pending, string cancelFile, int timeout)
+        private static int AutoConfigureDpi(string baseDir, string pending, string cancelFile, int timeout,
+            bool listsOnly, bool strategiesOnly)
         {
             LockBase(baseDir);
             string root = Find(baseDir) ?? PrepareListRoot(baseDir);
@@ -1273,8 +1381,18 @@ namespace GoyDPI
                 if (PickNetworkChanged() || Zapret.ReadProcess().IsService)
                     throw new InvalidOperationException("Перед настройкой отключите VPN, WARP и внешнюю службу zapret");
                 if (File.Exists(cancelFile)) return 0;
-                ListTools.ApplyPending(root, pending);
-                report.Add("Списки применены");
+                if (!strategiesOnly)
+                {
+                    ListTools.ApplyPending(root, pending);
+                    report.Add("Списки применены");
+                }
+                if (listsOnly)
+                {
+                    var active = Zapret.ReadProcess();
+                    if (active.Running && !string.IsNullOrEmpty(active.Strategy))
+                        StartHidden(root, active.Strategy, baseDir);
+                    return 0;
+                }
                 StrategyInfo first = null, second = null;
                 AutoPick(baseDir, cancelFile, timeout, "", false, false, value => first = value);
                 if (File.Exists(cancelFile)) return 0;
@@ -1450,11 +1568,73 @@ namespace GoyDPI
         }
     }
 
+    internal static class GitHubReleaseFeed
+    {
+        internal static bool RateLimited(WebException error)
+        {
+            var response = error.Response as HttpWebResponse;
+            return response != null && ((int)response.StatusCode == 429 ||
+                (response.StatusCode == HttpStatusCode.Forbidden &&
+                    (response.Headers["X-RateLimit-Remaining"] == "0" || response.Headers["Retry-After"] != null)));
+        }
+
+        internal static async Task<UpdateInfo> Check(string repository, string localVersion, int? major = null)
+        {
+            string releaseRoot = "https://github.com/" + repository + "/releases";
+            string atom;
+            using (var client = new WebClient { Encoding = Encoding.UTF8 })
+            {
+                client.Headers[HttpRequestHeader.UserAgent] = "GoyDPI";
+                using (var timer = new System.Threading.Timer(_ => client.CancelAsync(), null, 12000, System.Threading.Timeout.Infinite))
+                    atom = await client.DownloadStringTaskAsync(releaseRoot + ".atom").ConfigureAwait(false);
+            }
+            return Parse(atom, releaseRoot, localVersion, major);
+        }
+
+        internal static UpdateInfo Parse(string atom, string releaseRoot, string localVersion, int? major)
+        {
+            var document = new XmlDocument { XmlResolver = null };
+            using (var input = new StringReader(atom))
+            using (var reader = XmlReader.Create(input, new XmlReaderSettings
+                { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 2 * 1024 * 1024 }))
+                document.Load(reader);
+
+            var ns = new XmlNamespaceManager(document.NameTable);
+            ns.AddNamespace("atom", "http://www.w3.org/2005/Atom");
+            string heading = releaseRoot + "/tag/";
+            var matches = document.SelectNodes("/atom:feed/atom:entry/atom:link[@href]", ns).OfType<XmlElement>()
+                .Select(link => link.GetAttribute("href"))
+                .Where(href => href.StartsWith(heading, StringComparison.OrdinalIgnoreCase))
+                .Select(href => href.Substring(heading.Length))
+                .Where(tag => Regex.IsMatch(tag, @"\Av?[0-9]+(?:\.[0-9]+){1,3}\z"))
+                .Select(tag => new { Tag = tag, Number = new Version(tag.TrimStart('v')) })
+                .Where(item => !major.HasValue || item.Number.Major == major)
+                .OrderByDescending(item => item.Number).FirstOrDefault();
+            if (matches == null) throw new InvalidDataException("В ленте GitHub нет подходящего выпуска");
+            Version local;
+            return new UpdateInfo { Tag = matches.Tag, PageUrl = heading + matches.Tag, FeedOnly = true,
+                IsNewer = !Version.TryParse(localVersion, out local) || matches.Number > local };
+        }
+    }
+
     public static class Updater
     {
         private const string Repo = "Flowseal/zapret-discord-youtube";
         private const string Zapret2Repo = "bol-van/zapret2";
         private const string UserAgent = "GoyDPI";
+
+        internal static async Task<UpdateInfo> CheckReleaseFeeds(string localVersion, string localFlowseal, bool zapret2)
+        {
+            if (!zapret2) return await GitHubReleaseFeed.Check(Repo, localVersion, 1).ConfigureAwait(false);
+            var engine = GitHubReleaseFeed.Check(Zapret2Repo, localVersion);
+            var strategies = GitHubReleaseFeed.Check(Repo, localFlowseal, 2);
+            await Task.WhenAll(engine, strategies).ConfigureAwait(false);
+            var found = engine.Result;
+            found.Flowseal = strategies.Result;
+            if (!found.IsNewer && found.Flowseal.IsNewer) found.PageUrl = found.Flowseal.PageUrl;
+            found.IsNewer |= found.Flowseal.IsNewer;
+            return found;
+        }
 
         private static WebClient NewClient()
         {

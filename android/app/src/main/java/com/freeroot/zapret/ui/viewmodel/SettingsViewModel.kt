@@ -65,25 +65,24 @@ class SettingsViewModel(
 
     fun cancelAutoSetup() { autoSetupJob?.cancel() }
 
-    fun startAutoSetup(context: Context, strategies: StrategiesViewModel, lists: RoutesAndListsViewModel) {
+    fun startAutoSetup(context: Context, strategies: StrategiesViewModel, lists: RoutesAndListsViewModel,
+        onlyStage: String? = null) {
         if (_autoSetupRunning.value || _warpState.value is WarpGenerationState.Generating) return
-        _autoSetupResults.value = emptyMap()
+        if (onlyStage != null && onlyStage !in autoSetupStages) return
         val app = context.applicationContext
         if (ZapretVpnService.instance != null || WarpGenerator.hasActiveVpn(app) || VpnService.prepare(app) != null) {
             _autoSetupStatus.value = "Отключите активный VPN и разрешите создание нового."
             return
         }
+        _autoSetupResults.value = if (onlyStage == null) emptyMap() else _autoSetupResults.value - onlyStage
         _autoSetupRunning.value = true
         autoSetupJob = viewModelScope.launch {
-            var completed = 0
             suspend fun step(name: String, reason: String, run: suspend () -> Boolean) {
+                if (onlyStage != null && onlyStage != name) return
                 _autoSetupStage.value = name
                 _autoSetupStatus.value = "Проверяю $name…"
                 val result = try {
-                    if (run()) {
-                        completed++
-                        "Готово"
-                    } else reason
+                    if (run()) "Готово" else reason
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -91,9 +90,25 @@ class SettingsViewModel(
                 }
                 _autoSetupResults.value = _autoSetupResults.value + (name to result)
             }
+            suspend fun <T> withWarp(profile: AmneziaWgProfile, run: suspend () -> T): T = withContext(Dispatchers.IO) {
+                val tunnel = WarpBackend(app)
+                try {
+                    tunnel.start(profile)
+                    run()
+                } finally {
+                    tunnel.stop()
+                }
+            }
+            suspend fun relayOverWarp(): String? {
+                val manager = app.getSystemService(ConnectivityManager::class.java)
+                val network = manager.activeNetwork ?: return null
+                if (manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) return null
+                _autoSetupStatus.value = "Проверяю реле Telegram через WARP…"
+                return TgRelayAutoSelector.selectBestRelay(TgRelayAutoSelector.benchmarkRelays(network = network))
+            }
             try {
                 step("Списки", "рекомендуемый набор недоступен") { lists.enableRecommendedList() }
-                var selectedDpi: DpiStrategy? = null
+                var selectedDpi: DpiStrategy? = if (onlyStage == "Реле Telegram") strategies.savedStrategy() else null
                 step("ByeDPI", "тестовые сервисы не ответили") {
                     selectedDpi = strategies.chooseStrategy()?.strategy
                     if (selectedDpi == null) {
@@ -102,7 +117,9 @@ class SettingsViewModel(
                     }
                     selectedDpi != null
                 }
-                var selectedWarp: AmneziaWgProfile? = null
+                var selectedWarp: AmneziaWgProfile? =
+                    if (onlyStage == "DNS" || onlyStage == "Реле Telegram")
+                        amneziaWgRepository.getProfileByIdOneShot(WarpGenerator.AUTO_PROFILE_ID) else null
                 step("WARP", "рабочий туннель не найден") {
                     val result = findWarpProfile(app, null, false) { state ->
                         if (state is WarpGenerationState.Generating) _autoSetupStatus.value = state.stepMessage
@@ -114,27 +131,15 @@ class SettingsViewModel(
                 var relayViaWarp: String? = null
                 step("DNS", if (selectedWarp == null) "нет проверенного WARP" else "нет стабильного DNS через WARP") {
                     val profile = selectedWarp ?: return@step false
-                    val dns = withContext(Dispatchers.IO) {
-                        val tunnel = WarpBackend(app)
-                        try {
-                            tunnel.start(profile)
+                    val dns = withWarp(profile) {
                             val testedDns = SmartDnsTester().testAllResolvers(app) { tested, total ->
                                 _autoSetupStatus.value = "Проверяю DNS · $tested/$total"
                             }
                                 .filter { it.canApply }
                                 .minWithOrNull(compareByDescending<DnsResolverTestResult> { it.smartRouteVerified }
                                     .thenBy { it.medianLatencyMs })
-                            val manager = app.getSystemService(ConnectivityManager::class.java)
-                            val network = manager.activeNetwork
-                            if (network != null && manager.getNetworkCapabilities(network)
-                                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
-                                _autoSetupStatus.value = "Проверяю реле Telegram через WARP…"
-                                relayViaWarp = TgRelayAutoSelector.selectBestRelay(TgRelayAutoSelector.benchmarkRelays(network = network))
-                            }
+                            if (onlyStage == null) relayViaWarp = relayOverWarp()
                             testedDns
-                        } finally {
-                            tunnel.stop()
-                        }
                     }
                     if (dns != null) appConfigRepository.setDnsServers(dns.address, "")
                     dns != null
@@ -156,6 +161,9 @@ class SettingsViewModel(
                             }
                         }
                     } else null
+                    if (directRelay == null && dpiRelay == null && onlyStage != null) {
+                        relayViaWarp = selectedWarp?.let { profile -> withWarp(profile) { relayOverWarp() } }
+                    }
                     val relay = directRelay ?: dpiRelay ?: relayViaWarp
                     relayRoute = when {
                         directRelay != null -> "напрямую"
@@ -169,7 +177,10 @@ class SettingsViewModel(
                     relay != null
                 }
                 relayRoute?.let { _autoSetupResults.value = _autoSetupResults.value + ("Реле Telegram" to "Готово $it") }
-                _autoSetupStatus.value = "Выполнено $completed из ${autoSetupStages.size} этапов."
+                _autoSetupStatus.value = if (onlyStage == null) {
+                    val completed = _autoSetupResults.value.values.count { it.startsWith("Готово") }
+                    "Выполнено $completed из ${autoSetupStages.size} этапов."
+                } else "$onlyStage · ${_autoSetupResults.value[onlyStage].orEmpty()}"
             } catch (_: CancellationException) {
                 _autoSetupStatus.value = "Настройка остановлена."
             } finally {

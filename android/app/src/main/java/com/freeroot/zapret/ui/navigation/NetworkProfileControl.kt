@@ -1,6 +1,7 @@
 package com.freeroot.zapret.ui.navigation
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -12,11 +13,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,12 +34,24 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.freeroot.zapret.data.local.NetworkProfile
+import com.freeroot.zapret.data.local.ProfileNetwork
 
 @Composable
 internal fun NetworkProfileControl(
     profiles: List<NetworkProfile>,
     activeId: String,
     canSwitch: Boolean,
+    automatic: Boolean,
+    network: ProfileNetwork?,
+    wifiName: String?,
+    wifiHint: String?,
+    wifiProfile: String?,
+    suggestedId: String?,
+    assignments: Map<ProfileNetwork, String>,
+    onAutomatic: (Boolean) -> Unit,
+    onAssign: (ProfileNetwork, String) -> Unit,
+    onReadWifi: () -> Unit,
+    onAssignWifi: (String?) -> Unit,
     onSelect: (String) -> Unit,
     onCreate: (String) -> Unit,
     onRename: (String) -> Unit
@@ -45,9 +61,18 @@ internal fun NetworkProfileControl(
     var editing by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
+    var assigning by remember { mutableStateOf<ProfileNetwork?>(null) }
+    var assigningWifi by remember { mutableStateOf(false) }
 
     OutlinedButton(onClick = { showProfiles = true }, modifier = Modifier.fillMaxWidth()) {
-        Text(active.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f)) {
+            Text(active.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (automatic && network != null) {
+                val detail = if (activeId == suggestedId) "Автовыбор · ${network.title}"
+                    else if (!canSwitch) "${network.title} · смена после отключения" else "${network.title} · вручную"
+                Text(detail, style = MaterialTheme.typography.labelSmall)
+            }
+        }
         Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Профили сети")
     }
 
@@ -56,12 +81,12 @@ internal fun NetworkProfileControl(
             onDismissRequest = { showProfiles = false },
             title = { Text("Профили сети") },
             text = {
-                Column {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                     if (!canSwitch) {
                         Text("Для смены профиля отключите подключение и дождитесь завершения проверок.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()).selectableGroup()) {
+                    Column(Modifier.selectableGroup()) {
                         profiles.forEach { profile ->
                             val selected = profile.id == activeId
                             Row(
@@ -74,6 +99,54 @@ internal fun NetworkProfileControl(
                             ) {
                                 RadioButton(selected, onClick = null, enabled = canSwitch)
                                 Text(profile.name, Modifier.padding(start = 12.dp))
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Автовыбор по сети", Modifier.weight(1f))
+                        Switch(checked = automatic, onCheckedChange = onAutomatic)
+                    }
+                    if (automatic) {
+                        ProfileNetwork.entries.forEach { type ->
+                            val assigned = profiles.firstOrNull { it.id == assignments[type] }
+                            Box {
+                                TextButton(onClick = { assigning = type }) {
+                                    Text("${type.title} · ${assigned?.name.orEmpty()}")
+                                }
+                                DropdownMenu(expanded = assigning == type, onDismissRequest = { assigning = null }) {
+                                    profiles.forEach { profile ->
+                                        DropdownMenuItem(text = { Text(profile.name) }, onClick = {
+                                            assigning = null
+                                            onAssign(type, profile.id)
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                        if (network == ProfileNetwork.WIFI) {
+                            if (wifiName == null) {
+                                TextButton(onClick = onReadWifi) { Text("Привязать текущий Wi-Fi") }
+                                if (wifiHint != null) Text(wifiHint, style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                Box {
+                                    val profileName = profiles.firstOrNull { it.id == wifiProfile }?.name
+                                    TextButton(onClick = { assigningWifi = true }) {
+                                        Text("$wifiName · ${profileName ?: "общий профиль Wi-Fi"}", maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis)
+                                    }
+                                    DropdownMenu(expanded = assigningWifi, onDismissRequest = { assigningWifi = false }) {
+                                        DropdownMenuItem(text = { Text("Общий профиль Wi-Fi") }, onClick = {
+                                            assigningWifi = false
+                                            onAssignWifi(null)
+                                        })
+                                        profiles.forEach { profile ->
+                                            DropdownMenuItem(text = { Text(profile.name) }, onClick = {
+                                                assigningWifi = false
+                                                onAssignWifi(profile.id)
+                                            })
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
