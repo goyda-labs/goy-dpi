@@ -1,6 +1,6 @@
 # GoyDPI 1.3.3 для macOS и Linux
 
-Выпуск для Apple Silicon, Intel Mac и Linux на ARM64 и x86-64. Windows и Android остаются на прежней версии.
+Первый выпуск для macOS и Linux. Для Windows и Android доступна [версия 1.3.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.2).
 
 ## Подключение
 
@@ -13,7 +13,6 @@
 
 - Восемь встроенных стратегий, включая Split 2, Split SNI и Disorder. Одинаковые параметры при импорте пропускаются.
 - Однострочные подписи и отдельные строки для результатов замеров.
-
 - Отдельные профили домашней и мобильной сети, повтор отдельных этапов и экспорт отчёта.
 - Карточки стратегий с замерами, встроенные tpws и ByeDPI, импорт совместимых TCP-параметров zapret1 из Windows.
 - Обмен списками в JSON, поиск по каталогу Tachyon и общая диагностика сервисов.
@@ -21,7 +20,7 @@
 
 ## Установка Linux
 
-[Скрипт установки и инструкция](https://github.com/goyda-labs/goy-dpi#установка-linux) · [SHA-256](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.3/SHA256SUMS.txt)
+[Скрипт установки 1.3.3](https://github.com/goyda-labs/goy-dpi/blob/ab7fbf2928d62e8c270f96efabe965bde092a81f/install-linux.sh) · [SHA-256](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.3/SHA256SUMS.txt)
 
 Скрипт проверяет контрольную сумму и выбирает способ установки. На совместимых системах он использует APT. В остальных случаях клиент устанавливается в домашний каталог. Запускайте приложение без sudo.
 
@@ -31,4 +30,4 @@
 
 Сверьте SHA-256 архива и распакуйте его целиком. На Mac откройте GoyDPI.app, на Linux запустите ./GoyDPI.sh. [Инструкция и зависимости](https://github.com/goyda-labs/goy-dpi/blob/v1.3.3/desktop/README.md) · [Сравнение с Windows](https://github.com/goyda-labs/goy-dpi/blob/v1.3.3/desktop/WINDOWS-COMPARISON.md)
 
-Сборки macOS подписаны локально без нотариального заверения Apple. Системные маршруты приложений на Mac требуют дополнительной проверки. Работа WARP зависит от сети. Из стратегий Windows импортируются совместимые параметры TCP. Поддержка zapret2 не менялась.
+Сборки macOS подписаны локально без нотариального заверения Apple. Работа WARP зависит от сети. Из стратегий Windows импортируются совместимые параметры TCP. Поддержка zapret2 не менялась.
