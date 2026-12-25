@@ -119,7 +119,7 @@ textarea{resize:vertical}
 <button type=button class="full primary" data-do=auto>Автоматически настроить GoyDPI</button><div class=tiles><section><small>Пинг</small><strong>{{.Metrics.Ping}}</strong></section><section><small>Джиттер</small><strong>{{.Metrics.Jitter}}</strong></section><section><small>Потери</small><strong>{{.Metrics.Loss}}</strong></section></div>
 <section><div class=row><div><h2>Сервисы</h2><small class=last>Нет результатов</small></div><button type=button data-do=health>Проверить</button></div><div class=health></div></section>
 <section><div class=row><h2>Telegram</h2><small id=tgState></small></div>
-<p>Встроенный прокси для Telegram Desktop</p>
+<label class=check><input type=checkbox id=tgWarp checked> Через WARP</label>
 <div class=grid><button type=button id=tgSwitch data-do=tgStart>Запустить прокси</button><button type=button data-do=tgLocal>В Telegram</button></div>
 <button class=full type=button data-do=telegramServer>Сервер и публичные прокси…</button><div hidden id=telegramTools>
 <button type=button data-do=tgRelays>Загрузить серверы</button><select id=choice><option value="">Автоматически</option></select>
@@ -129,12 +129,21 @@ textarea{resize:vertical}
 <section class=row><h2>Трафик прокси</h2><small id=bytes></small></section>
 <section><div class=row><h2>WARP</h2>{{if .Active}}<button name=action value=down>Отключить</button>{{else if .Saved}}<button class=primary name=action value=up>Подключить</button>{{else}}<label for=more>Открыть .conf</label>{{end}}</div><p class=traffic>{{if .Active}}{{.Traffic}}{{else}}{{.Coverage}}{{end}}</p></section>
 <section class=row><div><h2>Пинг до {{.Metrics.Target}}</h2><small>4 пакета ICMP</small></div><button name=action value=ping>Измерить</button></section></article>
-<article class=strategies><section><h2>Подбор стратегии</h2>
+<article class=strategies>
+<section id=tcpPanel hidden><div class=row><h2>Системный TCP</h2><small id=tcpStatus></small></div>
+<p>HTTP и HTTPS через выбранную стратегию</p>
+<button type=button class=full id=tcpButton data-do=tcpRoute>Включить</button></section>
+<section id=packetPanel hidden><div class=row><h2>Системный режим</h2><small id=packetStatus></small></div>
+<p>TCP 80 и 443 · QUIC по выбору</p>
+<button type=button class=full data-do=packetFetch>Загрузить zapret1 и zapret2</button>
+<select id=packetSelect></select>
+<button type=button class=full data-do=packetStart>Включить для пользователя</button>
+<button type=button class=full data-do=packetStop>Отключить</button></section><section><h2>Подбор стратегии</h2>
 <div class=grid><button type=button class=primary data-do=pick>Автоподбор</button><button type=button data-do=export>Экспорт .txt</button></div></section>
-<div id=cards></div><button type=button class=full data-do=importStrategies>Импорт стратегий zapret1…</button><section id=legacy>
+<div id=cards></div><button type=button class=full data-do=importStrategies>Обновление и импорт стратегий…</button><section id=legacy>
 <select name=preset>{{range .Presets}}<option value="{{.ID}}" {{if eq .ID $.Selected}}selected{{end}}>{{.Name}}</option>{{end}}</select>
 {{if .Running}}<button type=button data-do=replace>Применить с проверкой HTTPS</button>{{else}}<p>Выберите стратегию и нажмите «Запустить».</p>{{end}}</section></article>
-<article class=lists><section><h2>Правила локального прокси</h2>
+<article class=lists><section><h2>Правила подключения</h2>
 <select id=kind><option value=hosts>Обход</option><option value=exclude>Исключения</option><option value=ips>IP-исключения</option><option value=block>Блокировка</option></select>
 <div class=grid><button type=button data-do=addRule>Добавить</button><button type=button data-do=pasteRules>Вставить</button></div>
 <textarea rows=10 id=hosts spellcheck=false {{if .Running}}disabled{{end}}>{{.Hosts}}</textarea>

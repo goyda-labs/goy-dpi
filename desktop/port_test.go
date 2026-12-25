@@ -10,6 +10,7 @@ import (
 	"github.com/amnezia-vpn/amneziawg-go/device"
 	"github.com/amnezia-vpn/amneziawg-go/tun/netstack"
 	"golang.org/x/net/dns/dnsmessage"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -184,6 +185,59 @@ func TestIsolatedAWG(t *testing.T) {
 	got, err := resolve(context.Background(), "10.13.0.1", "goydpi-test.example", n.DialContext)
 	if err != nil || got != "192.0.2.11" {
 		t.Fatalf("DNS over tunnel: %q, %v", got, err)
+	}
+
+	if os.Getenv("GOY_TEST_RELAY") != "" {
+		sandbox(t)
+		// Route relay names to our isolated peer. Only the peer can receive
+		// this ClientHello, even in a container without external interfaces.
+		remoteTCP, e := stack.ListenTCPAddrPort(netip.MustParseAddrPort("10.13.0.1:443"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer remoteTCP.Close()
+		listener, e := net.Listen("tcp4", "127.0.0.1:0")
+		if e != nil {
+			t.Fatal(e)
+		}
+		gateway := newGateway(listener, "", rules{})
+		defer gateway.close()
+		gateway.warpDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if !strings.HasPrefix(addr, "kws2.") || !strings.HasSuffix(addr, ":443") {
+				return nil, invalid
+			}
+			return n.DialContext(ctx, network, "10.13.0.1:443")
+		}
+		go gateway.serve()
+		hello := make(chan bool, 1)
+		go func() {
+			for {
+				stream, err := remoteTCP.Accept()
+				if err != nil {
+					return
+				}
+				stream.SetReadDeadline(time.Now().Add(4 * time.Second))
+				var header [3]byte
+				_, err = io.ReadFull(stream, header[:])
+				stream.Close()
+				if err == nil && header[0] == 22 && header[1] == 3 {
+					select {
+					case hello <- true:
+					default:
+					}
+				}
+			}
+		}()
+		_, localPort, _ := net.SplitHostPort(listener.Addr().String())
+		if _, e = relayCall(context.Background(), "fastest", "", localPort); e == nil {
+			t.Fatal("unexpected success without TLS server")
+		}
+		select {
+		case <-hello:
+			t.Log("Telegram TLS reached the isolated AmneziaWG peer")
+		case <-time.After(2 * time.Second):
+			t.Fatal("no ClientHello over AmneziaWG")
+		}
 	}
 
 }

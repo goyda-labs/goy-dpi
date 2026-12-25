@@ -138,3 +138,63 @@ func TestLiveBoxDownload(t *testing.T) {
 	}
 	t.Log(msg)
 }
+
+func TestTCPRoute(t *testing.T) {
+	data, e := tcpConfig(1234, rules{Include: "example.com", Block: "blocked.example.com", Exclude: "direct.example.com", IPs: "192.0.2.0/24"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if binary := os.Getenv("GOYDPI_CHECK_BOX"); binary != "" {
+		cmd := exec.Command(binary, "check", "-c", "stdin")
+		cmd.Stdin = strings.NewReader(string(data))
+		if out, e := cmd.CombinedOutput(); e != nil {
+			t.Fatal(e, string(out))
+		}
+	}
+}
+
+func TestBoxIsolatedTCP(t *testing.T) {
+	if os.Getenv("GOYDPI_TEST_BOX") != "container" {
+		t.Skip()
+	}
+	sandbox(t)
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	g := newGateway(l, "", rules{})
+	defer g.close()
+	g.warpDial = func(ctx context.Context, network, target string) (net.Conn, error) {
+		a, b := net.Pipe()
+		go func() {
+			defer b.Close()
+			buf := make([]byte, 4096)
+			b.Read(buf)
+			io.WriteString(b, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npass")
+		}()
+		return a, nil
+	}
+	go g.serve()
+	data, e := tcpConfig(l.Addr().(*net.TCPAddr).Port, rules{Include: "example.com", Block: "blocked.example.com", Exclude: "direct.example.com", IPs: "203.0.113.12/32"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	dir := t.TempDir()
+	cmd := exec.Command("/bin/sh", "-c", strings.ReplaceAll(routerScript("/usr/bin/sing-box", dir, data), " >\"$d/log\" 2>&1", ""))
+	cmd.Stderr = os.Stderr
+	if e = cmd.Start(); e != nil {
+		t.Fatal(e)
+	}
+	defer func() { os.RemoveAll(dir); cmd.Wait() }()
+	time.Sleep(time.Second)
+	if len(tunNames()) == 0 {
+		t.Fatal("no TUN")
+	}
+	for _, pair := range [][2]string{{"www.example.com", "11"}, {"direct.example.com", "11"}, {"blocked.example.com", "11"}, {"www.example.com", "12"}, {"unlisted.example", "11"}} {
+		out, err := exec.Command("curl", "-s", "--max-time", "1", "--noproxy", "*", "-H", "Host: "+pair[0], "http://203.0.113."+pair[1]+"/").Output()
+		t.Log(pair, string(out), err)
+		if (string(out) == "pass") != (pair[0] == "www.example.com" && pair[1] == "11") {
+			t.Fatal("wrong route")
+		}
+	}
+}

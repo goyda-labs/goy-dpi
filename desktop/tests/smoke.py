@@ -56,7 +56,13 @@ with tempfile.TemporaryDirectory() as home:
             report=pathlib.Path(api('report'))
             assert report.read_text().strip()==result.strip()
         assert api('tgRelays')
-        api('tgStart')
+        try:
+            api('tgStart')
+            raise AssertionError('missing profile must not start a direct relay')
+        except urllib.error.HTTPError as ex:
+            assert 'WARP' in ex.read().decode()
+        assert not api('state')['tg']
+        api('tgStart',tgWarp='false')
         assert api('state')['tg']
         if '--network' in sys.argv:
             try: print('Relay check:',api('tgCheck'))

@@ -26,6 +26,16 @@ func tcpPresets(raw string) ([]preset, int) {
 			arg = strings.Trim(arg, "\"^")
 			key, value, _ := strings.Cut(arg, "=")
 			switch key {
+			case "--lua-desync":
+				name, params, _ := strings.Cut(value, ":")
+				if name == "multisplit" || name == "multidisorder" {
+					for _, param := range strings.Split(params, ":") {
+						if marker, ok := strings.CutPrefix(param, "pos="); ok {
+							pos = marker
+							mode = strings.TrimPrefix(name, "multi")
+						}
+					}
+				}
 			case "--filter-udp":
 				udp = true
 			case "--dpi-desync-split-pos":
@@ -74,10 +84,11 @@ func tcpPresets(raw string) ([]preset, int) {
 	return out, skipped
 }
 func availablePresets() []preset {
-	imported, _ := tcpPresets(readSetting("tcp-presets"))
+	imported, _ := tcpPresets(readSetting("tcp-presets") + " --new " + readSetting("flow-presets"))
 	return append(presets[:len(presets):len(presets)], imported...)
 }
-func importStrategies(raw string) (string, error) {
+func importStrategies(raw string) (string, error) { return storeStrategies("tcp-presets", raw) }
+func storeStrategies(key, raw string) (string, error) {
 	if len(raw) > 1<<20 {
 		return "", errors.New("Лимит импорта · 1 МБ")
 	}
@@ -93,7 +104,7 @@ func importStrategies(raw string) (string, error) {
 		}
 		lines = append(lines, "--dpi-desync="+mode+" --dpi-desync-split-pos="+strings.TrimPrefix(p.args[0], "--split-pos="))
 	}
-	if err := writeSetting("tcp-presets", strings.Join(lines, " --new ")); err != nil {
+	if err := writeSetting(key, strings.Join(lines, " --new ")); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("TCP · %d · пропущено %d", len(imported), skipped), nil

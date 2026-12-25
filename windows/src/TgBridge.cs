@@ -434,7 +434,11 @@ namespace GoyDPI
                 Task deadline = Task.Delay(timeoutMs);
                 try
                 {
+#if GOYDPI_UNIX
+                    Task connect = UnixRelay.ConnectAsync(tcp, host, tls ? 443 : 80);
+#else
                     Task connect = tcp.ConnectAsync(host, tls ? 443 : 80);
+#endif
                     if (await Task.WhenAny(connect, deadline) != connect) { tcp.Close(); return null; }
                     await connect;
                     Stream s = tcp.GetStream();

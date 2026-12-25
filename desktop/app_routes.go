@@ -101,7 +101,16 @@ func fetchRouter(ctx context.Context) (string, error) {
 		return "", err
 	}
 	name := "sing-box-" + boxVersion + "-" + boxTarget
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://github.com/SagerNet/sing-box/releases/download/v"+boxVersion+"/"+name+".tar.gz", nil)
+	return fetchTool(ctx, dest, "https://github.com/SagerNet/sing-box/releases/download/v"+boxVersion+"/"+name+".tar.gz", name+"/sing-box", boxSHA[boxTarget], "sing-box "+boxVersion)
+}
+
+type archiveTool struct{ path, hash string }
+
+func fetchTool(ctx context.Context, dest, url, member, hash, label string) (string, error) {
+	return fetchTools(ctx, url, label, map[string]archiveTool{member: {dest, hash}})
+}
+func fetchTools(ctx context.Context, url, label string, files map[string]archiveTool) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return "", err
 	}
@@ -125,9 +134,11 @@ func fetchRouter(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if h.Name != name+"/sing-box" {
+		file, ok := files[h.Name]
+		if !ok {
 			continue
 		}
+		dest, hash := file.path, file.hash
 		if h.Typeflag != tar.TypeReg || h.Size > 128<<20 {
 			return "", invalid
 		}
@@ -145,13 +156,16 @@ func fetchRouter(ctx context.Context) (string, error) {
 		if end != nil {
 			return "", end
 		}
-		if fmt.Sprintf("%x", digest.Sum(nil)) != boxSHA[boxTarget] {
-			return "", errors.New("Не совпадает SHA-256 sing-box")
+		if fmt.Sprintf("%x", digest.Sum(nil)) != hash {
+			return "", errors.New("Не совпадает SHA-256 " + label)
 		}
 		if err = os.Rename(f.Name(), dest); err != nil {
 			return "", err
 		}
-		return "sing-box " + boxVersion + " · SHA-256 проверена", nil
+		delete(files, h.Name)
+		if len(files) == 0 {
+			return label + " · SHA-256 проверена", nil
+		}
 	}
 }
 func routerScript(binary, dir string, config []byte) string {

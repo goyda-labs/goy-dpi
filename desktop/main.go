@@ -46,6 +46,7 @@ var presets = []preset{
 }
 
 type proxy struct {
+	router  *routeSession
 	gw      *gateway
 	mu      sync.Mutex
 	binary  string
@@ -109,6 +110,8 @@ func (p *proxy) startWith(strategy preset, binary string) error {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if p.process == cmd {
+			p.router.stop()
+			p.router = nil
 			if p.gw != nil {
 				p.gw.close()
 				p.gw = nil
@@ -152,6 +155,8 @@ func socksReady(address string) bool {
 }
 
 func (p *proxy) stopLocked() {
+	p.router.stop()
+	p.router = nil
 	if p.process == nil {
 		return
 	}
@@ -242,8 +247,13 @@ func serve(listener net.Listener, p *proxy, watch bool) error {
 	mux := http.NewServeMux()
 	a := &panel{proxy: p}
 	a.register(mux, token)
-	defer a.telegram.stop()
-	defer a.apps.stop()
+	defer func() {
+		a.gate.Lock()
+		defer a.gate.Unlock()
+		a.stopTelegram()
+		a.apps.stop()
+		a.stopPacket()
+	}()
 	var metricsMu sync.Mutex
 	metrics := measurements{readSetting("ping"), "—", "—", "—"}
 	if metrics.Target == "" {
@@ -305,8 +315,20 @@ func serve(listener net.Listener, p *proxy, watch bool) error {
 			http.Error(w, "Запрос отклонён", http.StatusForbidden)
 			return
 		}
+		if a.packetName() != "" && (r.PostForm.Get("action") == "start" || r.PostForm.Get("action") == "up") {
+			render(w, "Сначала отключите nfqws", nil)
+			return
+		}
 		switch r.PostForm.Get("action") {
 		case "import", "up", "down", "delete":
+			if p.routedTCP() {
+				render(w, "Сначала остановите системный TCP", nil)
+				return
+			}
+			if a.tgTunnel.running() {
+				render(w, "Сначала остановите реле Telegram", nil)
+				return
+			}
 			if a.apps.running() {
 				render(w, "Остановите WARP приложений", nil)
 				return
@@ -359,8 +381,8 @@ func serve(listener net.Listener, p *proxy, watch bool) error {
 			}
 			http.Redirect(w, r, "/"+token+"/", http.StatusSeeOther)
 		case "lists":
-			if running, _, _ := p.status(); running {
-				render(w, "Сначала остановите ByeDPI", nil, "lists")
+			if running, _, _ := p.status(); running || a.packetName() != "" {
+				render(w, "Сначала остановите движок", nil, "lists")
 				return
 			}
 			hosts, err := domains(r.PostForm.Get("hosts"))

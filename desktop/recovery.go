@@ -46,11 +46,44 @@ func (a *panel) watch(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	misses := 0
+	var lastFailed *packetSession
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+		if a.gate.TryLock() {
+			if !a.telegram.running() && a.tgTunnel.running() {
+				a.stopTelegram()
+			}
+			s := a.packet
+			if s != nil {
+				_, e := fmt.Fprintln(s.in, "status")
+				if e == nil {
+					wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+					e = s.read(wait, "live")
+					cancel()
+				}
+				a.gate.Unlock()
+				if e != nil || successes(diagnostics(ctx, "")) == 0 {
+					if (e != nil || lastFailed == s) && a.gate.TryLock() {
+						if a.packet == s {
+							msg := a.recoverPacket(ctx, e == nil)
+							s = nil
+							a.mu.Lock()
+							a.notice = msg
+							a.mu.Unlock()
+						}
+						a.gate.Unlock()
+					}
+					lastFailed = s
+				} else {
+					lastFailed = nil
+				}
+				continue
+			}
+			a.gate.Unlock()
 		}
 		if !active() || readSetting("routes") != "" || readSetting("failover") != "true" || readSetting("reserves") == "" {
 			misses = 0

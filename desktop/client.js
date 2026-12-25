@@ -303,34 +303,53 @@ function configure(op) {
     mtus,
     servers,
     systemd,
-    connect,
+    connect, compare, packet, flowUpdate, tcpRoute,
     region,
     mode;
-  const steps = ['Списки', 'Стратегия', 'WARP', 'DNS WARP', 'Telegram'],
+  const steps = ['Списки', 'Стратегия', 'WARP', 'DNS WARP', 'Режим', 'Подключение', 'Telegram'],
     rows = [];
   if (op === 'auto')
     for (const s of steps) {
       const row = add(content, 'div', '', 'row');
       add(row, 'span', s);
       const status = add(row, 'small', 'Ожидает');
-      button('↻', () => launch('stage', s), false, row);
+      if (s !== 'Режим') button('↻', () => launch('stage', s), false, row);
       rows.push(status);
     }
   if (op === 'auto' && !state.endpoint) {
     create = toggle('Зарегистрировать WARP у Cloudflare');
-    add(content, 'p', 'Без профиля WARP и DNS пропускаются.');
+    add(content, 'p', 'Без WARP пропустим DNS и Telegram.');
   }
   if (op === 'auto') {
-    connect = toggle('Подключить WARP после подбора');
+    compare = toggle('Сравнить и включить лучший режим',true);
+    connect = toggle('Подключить системный WARP');
+    add(content,'p','Реле Telegram работает через WARP.');
     activeContent = add(content, 'details');
     add(activeContent, 'summary', 'Параметры WARP и прокси');
   }
   if (op === 'pick' || op === 'auto')
     start = toggle('Запустить выбранный прокси', true);
+  if (start) {
+    flowUpdate=toggle('Обновить стратегии Flowseal');
+    tcpRoute=toggle(state.routerReady?'Системный TCP через sing-box':'Загрузить sing-box для системного TCP');
+  }
+  if (compare) {
+    if (state.os==='Linux') packet = toggle(state.packetReady?'Сравнить zapret1 и zapret2 · Polkit':'Загрузить и сравнить zapret1 и zapret2');
+    compare.onchange = () => {
+      start.disabled = compare.checked;
+      if (packet) packet.disabled = !compare.checked;
+      tcpRoute.disabled = !compare.checked && (connect.checked || !start.checked);
+      connect.parentElement.lastChild.textContent = compare.checked ? ' Учитывать системный WARP' : ' Подключить системный WARP';
+    };
+    start.onchange=connect.onchange=compare.onchange;
+    compare.onchange();
+  }
   if (state.os === 'Linux' && op === 'pick') {
     systemd = toggle('Сравнить системные zapret1 и zapret2');
     systemd.onchange = () => {
       start.disabled = systemd.checked;
+      tcpRoute.disabled = systemd.checked || !start.checked;
+      flowUpdate.disabled = systemd.checked;
     };
     add(
       activeContent,
@@ -431,7 +450,11 @@ function configure(op) {
         step,
         region: region?.value || '',
         mode: compatValue(),
-        connect: String(!!connect?.checked),
+        tcpRoute:String(!!tcpRoute?.checked && !tcpRoute.disabled),
+        flow: String(!!flowUpdate?.checked),
+        compare: String(!!compare?.checked),
+        packet: String(!!packet?.checked && !!compare?.checked),
+        connect: String(!!connect?.checked || step === 'Подключение'),
         systemd: String(!!systemd?.checked),
         choice: $('choice').value,
         ports: ports?.value || '',
@@ -483,7 +506,8 @@ async function health(via = 'system') {
   }
 }
 function tgState(on) {
-  $('tgState').textContent = on ? 'Запущен' : 'Выключен';
+  $('tgState').textContent = on ? ($('tgWarp').checked ? 'Через WARP' : 'Системная сеть') : 'Выключен';
+  $('tgWarp').disabled = on || state.warpActive;
   $('tgSwitch').textContent = on ? 'Остановить' : 'Запустить прокси';
   $('tgSwitch').dataset.do = on ? 'tgStop' : 'tgStart';
 }
@@ -550,10 +574,15 @@ async function action(op) {
       return;
     }
     case 'importStrategies':{
-      dialog('Импорт стратегий zapret1');
-      add(content,'p','Импорт заменит прошлую подборку профиля.');
-      add(content,'p','Переносим позиции TCP и порядок фрагментов.');
-      add(content,'p','Без UDP, подмены пакетов и фильтров Windows.');
+      dialog('Стратегии zapret1 и zapret2');
+      button('Обновить Flowseal',async()=>{
+        note('Получаем стратегии…');
+        note(await api('release',{repo:'Flowseal/zapret-discord-youtube',download:'true'}));
+        refreshOnClose=true;
+      },false,content);
+      add(content,'p','Ручной импорт заменит предыдущий.');
+      add(content,'p','Импортируем только разделение TCP.');
+      add(content,'p','Сброс удалит оба набора.');
       const files=add(content,'input');
       files.type='file';files.accept='.bat,.txt';files.multiple=true;styleFile(files);
       button('Импортировать',async()=>{
@@ -664,10 +693,23 @@ async function action(op) {
       loadRules();
       return;
     }
+    case 'tcpRoute':
+    case 'tcpDirect':
+      if (op==='tcpRoute' && !state.routerReady) await api('fetchRouter');
+      await api(op);
+      reload();
+      return;
+    case 'packetFetch':
+    case 'packetStart':
+    case 'packetStop':
+      await api(op, {mode: $('packetSelect').value});
+      reload();
+      return;
     case 'tgStart':
     case 'tgStop':
-      note(await api(op, { choice: $('choice').value }));
-      tgState(op === 'tgStart');
+      note(await api(op, { choice: $('choice').value, tgWarp: String($('tgWarp').checked) }));
+      state.tg = op === 'tgStart';
+      tgState(state.tg);
       return;
     case 'tgOpen':
     case 'tgLocal':
@@ -784,7 +826,7 @@ document.addEventListener('mouseover', (event) => {
 });
 const preset = document.querySelector('[name=preset]');
 preset.onchange = () => {
-  if (!state?.running)
+  if (!state?.running && !state?.packetName)
     $('engine').textContent = preset.selectedOptions[0].text
       .split(' · ')
       .slice(0, 2)
@@ -796,9 +838,43 @@ let previous = 0,
 const flow = [];
 async function stats() {
   try {
-    const [bytes, warp, browser, total, notice] = await (
+    const [bytes, warp, browser, total, notice, live] = await (
       await fetch('stats')
     ).json();
+    if (live && !busy && !modal.open) {
+      if (!live.tcp && state.tcpRoute) {
+        state.tcpRoute=false;
+        $('tcpStatus').textContent='Отключён';
+        $('tcpButton').textContent='Включить';
+        $('tcpButton').dataset.do='tcpRoute';
+        note('Системный TCP отключён');
+      }
+      if (live.packet && state.packetName && state.packetName!==live.packet) {
+        state.packetName=live.packet;
+        $('packetStatus').textContent=live.packet;
+        $('engine').nextElementSibling.textContent=live.packet;
+        $('packetSelect').value=String(state.packetModes.indexOf(live.packet));
+      }
+      if (state.packetName && !live.packet) {
+        $('engine').nextElementSibling.textContent = 'Отключён';
+        $('packetStatus').textContent = 'Отключён';
+        state.packetName = '';
+        $('packetSelect').disabled = false;
+        document.querySelector('[data-do=packetStart]').hidden = false;
+        for (const btn of all('[data-do=packetStop]')) btn.hidden = true;
+        const top = document.querySelector('button[value=start]');
+        top.removeAttribute('data-do');
+        top.onclick=null;
+        top.type='submit';
+        top.hidden=false;
+        top.textContent='Запустить';
+        preset.onchange();
+      }
+      if (!live.tg && state.tg) {
+        state.tg=false;
+        tgState(false);
+      }
+    }
     if (notice) note(notice);
     $('bytes').textContent = bytes;
     if (warp) for (const el of all('.traffic')) el.textContent = warp;
@@ -844,6 +920,29 @@ async function metrics() {
 run(async () => {
   state = await api('state');
   $('version').textContent = state.version;
+  $('tgWarp').checked = !state.tg || state.tgWarp;
+  $('tcpPanel').hidden=!state.running;
+  $('tcpButton').dataset.do=state.tcpRoute?'tcpDirect':'tcpRoute';
+  $('tcpStatus').textContent=state.tcpRoute?'Включён':'Выключен';
+  $('tcpButton').textContent=state.tcpRoute?'Отключить':state.routerReady?'Включить':'Загрузить sing-box и включить';
+  $('packetPanel').hidden = state.os !== 'Linux';
+  $('packetStatus').textContent = state.packetName || 'Выключен';
+  for (const [i,name] of state.packetModes.entries()) $('packetSelect').add(new Option(name,i));
+  $('packetSelect').value = state.packetMode || '0';
+  $('packetSelect').hidden = !state.packetReady;
+  $('packetSelect').disabled = !!state.packetName;
+  document.querySelector('[data-do=packetFetch]').hidden = state.packetReady;
+  document.querySelector('[data-do=packetStart]').hidden = !state.packetReady || !!state.packetName;
+  document.querySelector('[data-do=packetStop]').hidden = !state.packetName;
+  if (state.packetName) {
+    const top = document.querySelector('button[value=start]');
+    $('engine').textContent = 'Системный режим';
+    $('engine').nextElementSibling.textContent = state.packetName;
+    top.type='button';
+    top.dataset.do='packetStop';
+    top.textContent='Остановить';
+    top.onclick=run(() => action('packetStop'));
+  }
   $('autostart').checked=state.startup;
   $('trayStart').checked=state.tray;
   $('trayStart').disabled=!state.startup;
@@ -875,7 +974,7 @@ run(async () => {
         document.querySelector('[name=action][value=start]').click();
       }
     }, false, card);
-    toggle.disabled = active;
+    toggle.disabled = active || !!state.packetName || state.tcpRoute;
   }
   $('legacy').hidden = true;
   $('version').style.fontSize = '12px';
@@ -930,7 +1029,7 @@ run(async () => {
     $('update').checked &&
     !state.warpActive &&
     !state.tg &&
-    !state.running &&
+    !state.running && !state.packetName &&
     !sessionStorage.updateChecked
   ) {
     sessionStorage.updateChecked = 'yes';

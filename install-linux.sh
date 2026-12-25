@@ -6,9 +6,9 @@ base="https://github.com/goyda-labs/goy-dpi/releases/download/v$version"
 die() { printf 'GoyDPI: %s\n' "$*" >&2; exit 1; }
 usage() {
     echo 'bash install-linux.sh [--user | --with-warp]'
-    echo 'Ubuntu 26.10 amd64 — APT. Другие Linux x86-64 и ARM64 — установка в домашний каталог.'
+    echo 'На совместимых системах доступен APT. В остальных случаях клиент установится в домашний каталог.'
     echo '--user       Установить только для текущего пользователя без sudo.'
-    echo '--with-warp  Добавить AmneziaWG для Ubuntu 26.10 amd64.'
+    echo '--with-warp  Добавить AmneziaWG при установке через APT.'
 }
 [[ $# -le 1 ]] || { usage; exit 2; }
 mode=${1:-auto}
@@ -41,7 +41,7 @@ if [[ $ID == ubuntu && $VERSION_ID == 26.10 && $arch == amd64 && $mode != --user
         done
     fi
 else
-    [[ $mode != --with-warp ]] || die 'Пакет AmneziaWG рассчитан на Ubuntu 26.10 x86-64.'
+    [[ $mode != --with-warp ]] || die 'Пакет AmneziaWG несовместим с этой системой.'
     (( EUID != 0 )) || die 'Для локальной установки запустите без sudo.'
     asset="goydpi-linux-$arch.tar.gz"
     dest="$HOME/.local/opt/GoyDPI"

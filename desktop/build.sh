@@ -34,7 +34,7 @@ if [ "$platform" = darwin ]; then
   mkdir -p "$resources"
   rm -f "$folder/icon.png" "$folder/Relay.exe"
 fi
-mcs -warn:0 -out:"$resources/Relay.exe" native/Relay.cs ../windows/src/Telegram.cs ../windows/src/TgBridge.cs
+mcs -define:GOYDPI_UNIX -warn:0 -out:"$resources/Relay.exe" native/Relay.cs ../windows/src/Telegram.cs ../windows/src/TgBridge.cs
 cp assets/icon.png "$resources/"
 ./licenses.sh > "$base/THIRD-PARTY.txt"
 target=$folder/goydpi

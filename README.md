@@ -19,7 +19,7 @@ GoyDPI помогает подобрать и проверить настрой�
 
 [Что нового в 1.3.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.2) · [Все выпуски](https://github.com/goyda-labs/goy-dpi/releases) · [Контрольные суммы SHA‑256](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/SHA256SUMS.txt)
 
-В 1.3.1 исправлен запуск полного профиля ByeDPI на Android TV с Android 9. В режиме **Только ByeDPI** воспроизведение YouTube проверено на Xiaomi MiTV.
+На Android TV доступен полный профиль ByeDPI.
 
 <details>
 <summary>Проверить скачанные файлы</summary>
@@ -34,6 +34,8 @@ Get-FileHash .\GoyDPI-Android.apk -Algorithm SHA256
 
 </details>
 
+В [тестовой версии для macOS и Linux](desktop/README.md#в-тестовой-сборке-140) появились системные стратегии и отдельный WARP для Telegram. Ссылки выше и скрипт установки ведут на стабильный выпуск.
+
 ## Установка Linux
 
 Скачайте [скрипт установки](install-linux.sh) и запустите его от обычного пользователя. Нужны Bash, curl и Python 3.
@@ -43,8 +45,8 @@ curl -fsSL https://raw.githubusercontent.com/goyda-labs/goy-dpi/main/install-lin
 bash install-linux.sh
 ```
 
-- **Ubuntu 26.10 x86-64.** Скрипт проверит SHA‑256 и установит клиент с зависимостями через APT. Для системного WARP без установленного AmneziaWG используйте `bash install-linux.sh --with-warp`. Запуск из меню или командой `goydpi` без sudo.
-- **Другие дистрибутивы x86-64 и ARM64.** Сначала установите [зависимости](desktop/README.md#установка). Скрипт распакует клиент в `~/.local/opt/GoyDPI` и добавит ярлык. Такой вариант доступен и в Ubuntu по флагу `--user`. Запуск из меню или командой `~/.local/opt/GoyDPI/GoyDPI.sh`.
+- **Системная установка.** На совместимых системах x86-64 скрипт проверит SHA‑256 и установит клиент с зависимостями через APT. Для системного WARP без установленного AmneziaWG используйте `bash install-linux.sh --with-warp`. Запускайте GoyDPI из меню приложений или командой `goydpi` без sudo.
+- **Установка для пользователя на x86-64 и ARM64.** Сначала установите [зависимости](desktop/README.md#установка). Скрипт распакует клиент в `~/.local/opt/GoyDPI` и добавит ярлык. Чтобы выбрать этот вариант вручную, добавьте `--user`. Запуск из меню или командой `~/.local/opt/GoyDPI/GoyDPI.sh`.
 
 При первом запуске откройте **Тесты → Через систему**. Для WARP добавьте профиль в **Ещё**. Скрипт не включает VPN и не меняет маршруты.
 

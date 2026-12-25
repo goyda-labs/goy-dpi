@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +21,9 @@ var script string
 var icon []byte
 
 type panel struct {
+	packet   *packetSession
 	notice   string
+	tgTunnel browserTunnel
 	apps     browserTunnel
 	gate     sync.Mutex
 	mu       sync.Mutex
@@ -34,7 +37,7 @@ func (a *panel) log(s string) { a.mu.Lock(); defer a.mu.Unlock(); a.lines = appe
 func (a *panel) read() string { a.mu.Lock(); defer a.mu.Unlock(); return strings.Join(a.lines, "\n") }
 func (a *panel) busy() bool {
 	running, _, _ := a.proxy.status()
-	return running || a.apps.running() || active() || a.telegram.running()
+	return running || a.packetName() != "" || a.apps.running() || active() || a.telegram.running()
 }
 func jsonReply(w http.ResponseWriter, data any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -67,7 +70,12 @@ func (a *panel) register(mux *http.ServeMux, token string) {
 		notice := a.notice
 		a.notice = ""
 		a.mu.Unlock()
-		jsonReply(w, []any{stats, tunnelStatus(), a.apps.status(), total, notice})
+		var running any
+		if a.gate.TryLock() {
+			running = map[string]any{"packet": a.packetName(), "tg": a.telegram.running(), "tcp": a.proxy.routedTCP()}
+			a.gate.Unlock()
+		}
+		jsonReply(w, []any{stats, tunnelStatus(), a.apps.status(), total, notice, running})
 	})
 	mux.HandleFunc("POST "+base+"api", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
@@ -100,7 +108,11 @@ func (a *panel) register(mux *http.ServeMux, token string) {
 			return
 		}
 		defer a.gate.Unlock()
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		limit := 5 * time.Minute
+		if op == "auto" || op == "pick" {
+			limit = 20 * time.Minute
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), limit)
 		a.mu.Lock()
 		a.abort = cancel
 		a.mu.Unlock()
@@ -121,23 +133,48 @@ func (a *panel) run(ctx context.Context, op string, f map[string]string) (any, e
 			return nil, stopped
 		}
 		if f["reset"] == "true" {
+			if e := writeSetting("flow-presets", ""); e != nil {
+				return nil, e
+			}
 			return "Сброшено", writeSetting("tcp-presets", "")
 		}
 		return importStrategies(f["raw"])
+	case "tcpRoute":
+		if active() || a.apps.running() || a.packetName() != "" {
+			return nil, stopped
+		}
+		return "Системный TCP включён", a.proxy.routeTCP(ctx)
+	case "tcpDirect":
+		a.proxy.stopTCP()
+		return "Оставлен локальный прокси", nil
+	case "packetFetch":
+		if a.busy() {
+			return nil, stopped
+		}
+		return fetchPacket(ctx)
+	case "packetStart":
+		i, e := strconv.Atoi(f["mode"])
+		if e != nil {
+			return nil, invalid
+		}
+		return a.startPacket(ctx, i)
+	case "packetStop":
+		return "nfqws отключён", a.stopPacket()
 	case "fetchRouter":
 		return fetchRouter(ctx)
 	case "state":
+		names, _ := packetCatalog()
 		_, routerErr := os.Stat(routerBinary())
 		autoStart, tray := startupSettings()
 		data, _, _ := saved()
 		on, _, _ := a.proxy.status()
 		return map[string]any{
-			"startup": autoStart, "tray": tray, "routerReady": routerErr == nil, "appNames": readSetting("app-processes"), "appInverse": readSetting("app-inverse"), "scores": readSetting("scores.json"), "regions": modes.Regions, "running": on, "failover": readSetting("failover"), "serviceDNS": readDNS(),
+			"tcpRoute": a.proxy.routedTCP(), "packetReady": packetReady(), "packetModes": names, "packetMode": strconv.Itoa(max(0, savedMode(names))), "packetName": a.packetName(), "startup": autoStart, "tray": tray, "routerReady": routerErr == nil, "appNames": readSetting("app-processes"), "appInverse": readSetting("app-inverse"), "scores": readSetting("scores.json"), "regions": modes.Regions, "running": on, "failover": readSetting("failover"), "serviceDNS": readDNS(),
 			"allDNS": catalogDNS(), "installed": managed(), "browsers": browsers(),
 			"reserves": readSetting("reserves"), "profile": current(), "profiles": profileNames(),
 			"rules": getRules(), "groups": groups(), "dns": dnsNames(), "endpoint": field(data, "Endpoint"),
 			"resolvers": field(data, "DNS"), "mtu": field(data, "MTU"), "routes": readSetting("routes"),
-			"timeout": int(timeout() / time.Second), "tg": a.telegram.running(), "os": serviceName(),
+			"timeout": int(timeout() / time.Second), "tgWarp": a.tgTunnel.running(), "tg": a.telegram.running(), "os": serviceName(),
 			"version": version, "update": readSetting("update"), "interval": readSetting("interval"),
 			"choice": readSetting("relay"), "warpActive": active(),
 		}, nil
@@ -149,7 +186,7 @@ func (a *panel) run(ctx context.Context, op string, f map[string]string) (any, e
 		}
 		return a.apps.startRouting(ctx, f["names"], f["inverse"] == "true", authorizeTunnel)
 	case "browser":
-		if active() {
+		if active() || a.tgTunnel.running() {
 			return nil, stopped
 		}
 		return a.apps.launch(ctx, f["browser"])
@@ -168,7 +205,7 @@ func (a *panel) run(ctx context.Context, op string, f map[string]string) (any, e
 		a.mu.Unlock()
 		return current(), nil
 	case "rules":
-		if on, _, _ := a.proxy.status(); on {
+		if on, _, _ := a.proxy.status(); on || a.packetName() != "" {
 			return nil, stopped
 		}
 		return "Правила сохранены", saveRules(rules{f["hosts"], f["exclude"], f["ips"], f["block"], f["widget"] == "true"})
@@ -178,7 +215,15 @@ func (a *panel) run(ctx context.Context, op string, f map[string]string) (any, e
 		b, _ := json.MarshalIndent(getRules(), "", "  ")
 		return exportText("rules", string(b))
 	case "route":
-		return explain(ctx, strings.TrimSpace(f["site"]))
+		text, e := explain(ctx, strings.TrimSpace(f["site"]))
+		if e == nil {
+			if name := a.packetName(); name != "" {
+				text = name + "\n" + strings.TrimPrefix(text, "SOCKS5 · ")
+			} else if a.proxy.routedTCP() {
+				text = "Системный TCP · " + strings.TrimPrefix(text, "SOCKS5 · ")
+			}
+		}
+		return text, e
 	case "health":
 		addr := ""
 		if f["via"] == "proxy" {
@@ -212,7 +257,7 @@ func (a *panel) run(ctx context.Context, op string, f map[string]string) (any, e
 	case "report":
 		return exportText("auto", a.read())
 	case "warpEdit":
-		if active() || a.apps.running() {
+		if active() || a.tgTunnel.running() || a.apps.running() {
 			return nil, stopped
 		}
 		raw, _, e := saved()
@@ -240,7 +285,7 @@ func (a *panel) run(ctx context.Context, op string, f map[string]string) (any, e
 		_ = os.Remove(setting("reserves"))
 		return "Профиль обновлён", writeSetting("routes", clean)
 	case "generate":
-		if active() || a.apps.running() {
+		if active() || a.tgTunnel.running() || a.apps.running() {
 			return nil, stopped
 		}
 		if _, e := os.Stat(profilePath()); e == nil {
@@ -252,15 +297,40 @@ func (a *panel) run(ctx context.Context, op string, f map[string]string) (any, e
 		}
 		return "Профиль создан", saveProfile(data)
 	case "replace":
+		if a.proxy.routedTCP() {
+			return nil, errors.New("Сначала отключите системный TCP")
+		}
 		return a.replaceStrategy(ctx, f["preset"])
 	case "ai":
+		if dial := a.existingDial(); dial != nil {
+			if _, e := trace(ctx, dial); e != nil {
+				return nil, e
+			}
+			var out string
+			for _, host := range []string{"chatgpt.com", "gemini.google.com"} {
+				out += host + " · " + httpCheck(ctx, host, host, dial) + "\n"
+			}
+			return out, nil
+		}
+		if active() {
+			return nil, stopped
+		}
 		return isolatedServices(ctx)
 	case "warpCheck":
+		if dial := a.existingDial(); dial != nil {
+			if _, e := trace(ctx, dial); e != nil {
+				return nil, e
+			}
+			return "Выход WARP подтверждён", nil
+		}
 		if active() && readSetting("routes") == "" {
 			if _, e := trace(ctx, nil); e != nil {
 				return nil, e
 			}
 			return "Системный выход WARP подтверждён", nil
+		}
+		if active() {
+			return nil, stopped
 		}
 		d, _, e := saved()
 		if e != nil {
@@ -277,12 +347,12 @@ func (a *panel) run(ctx context.Context, op string, f map[string]string) (any, e
 		}
 		return "Восстановлено", restore()
 	case "tgStart":
-		if e := a.telegram.start(f["choice"]); e != nil {
+		if e := a.startTelegram(ctx, f["choice"], f["tgWarp"] != "false", false); e != nil {
 			return nil, e
 		}
 		return "Реле запущено", writeSetting("relay", f["choice"])
 	case "tgStop":
-		a.telegram.stop()
+		a.stopTelegram()
 		return "Реле остановлено", nil
 	case "tgFind":
 		return relayCall(ctx, "find", "")
@@ -339,7 +409,7 @@ func (a *panel) run(ctx context.Context, op string, f map[string]string) (any, e
 	return nil, errors.New("Неизвестная операция")
 }
 
-var tracked = []string{"tcp-presets", "app-processes", "app-inverse", "scores.json", "rules.json", "service-dns.json", "reserves", "preset", "warp.conf", "routes", "timeout", "ping", "interval", "update"}
+var tracked = []string{"packet-mode", "flow-presets", "tcp-presets", "app-processes", "app-inverse", "scores.json", "rules.json", "service-dns.json", "reserves", "preset", "warp.conf", "routes", "timeout", "ping", "interval", "update"}
 
 func backup() error {
 	snap := map[string]string{}
@@ -384,16 +454,22 @@ func (a *panel) configure(ctx context.Context, op string, f map[string]string) (
 			return "", errors.New("Остановите прокси для повторного подбора")
 		}
 	}
-	if a.apps.running() || active() || op != "stage" && a.busy() {
+	retryTelegram := op == "stage" && f["step"] == "Telegram"
+	if a.apps.running() || a.tgTunnel.running() || (!retryTelegram && (a.packetName() != "" || active())) || op != "stage" && a.busy() {
 		return "", errors.New("Остановите подключения GoyDPI перед подбором")
 	}
-	if e := backup(); e != nil {
-		return "", e
+	if !retryTelegram {
+		if e := backup(); e != nil {
+			return "", e
+		}
 	}
 	a.mu.Lock()
 	a.lines = []string{time.Now().Format("02.01.2006 15:04") + " · " + current()}
 	a.mu.Unlock()
-	steps := []string{"Списки", "Стратегия", "WARP", "DNS WARP", "Telegram"}
+	steps := []string{"Списки", "Стратегия", "WARP", "DNS WARP", "Режим", "Подключение", "Telegram"}
+	compare := op == "auto" && f["compare"] == "true"
+	connect := f["connect"] == "true"
+	launch := f["start"] == "true"
 	only := map[string]string{"pick": "Стратегия", "warpPick": "WARP", "dnsPick": "DNS WARP", "stage": f["step"]}[op]
 	var warpOK, startedWarp bool
 	var winner preset
@@ -405,6 +481,22 @@ func (a *panel) configure(ctx context.Context, op string, f map[string]string) (
 		if ctx.Err() != nil {
 			break
 		}
+		if stage == "Режим" && !compare {
+			a.log(stage + " · пропущено")
+			continue
+		}
+		if stage == "Подключение" && !connect {
+			a.log(stage + " · пропущено")
+			continue
+		}
+		if only == "" && (stage == "DNS WARP" || stage == "Telegram") && !warpOK {
+			a.log(stage + " · пропущено")
+			continue
+		}
+		if stage == "Подключение" && !warpOK && only == "" {
+			a.log(stage + " · пропущено")
+			continue
+		}
 		a.log(stage + " · проверка")
 		e := func() error {
 			switch stage {
@@ -413,6 +505,14 @@ func (a *panel) configure(ctx context.Context, op string, f map[string]string) (
 				r.Widget = true
 				return saveRules(r)
 			case "Стратегия":
+				if f["flow"] == "true" {
+					msg, e := release(ctx, "Flowseal/zapret-discord-youtube", true)
+					if e != nil {
+						a.log("Flowseal · " + e.Error() + " · сохранён прежний набор")
+					} else {
+						a.log("Flowseal · " + msg)
+					}
+				}
 				if f["systemd"] == "true" {
 					return compareUnits(ctx, a.log)
 				}
@@ -458,46 +558,62 @@ func (a *panel) configure(ctx context.Context, op string, f map[string]string) (
 				}
 				a.log("DNS · " + ip)
 				return saveProfile(change(d, "DNS", ip))
-			case "Telegram":
-				if warpOK && f["connect"] == "true" && ctx.Err() == nil {
-					if err := tunnel(true); err != nil {
-						a.log("Подключение WARP · " + err.Error())
-						failed++
+			case "Режим":
+				packets := f["packet"] == "true"
+				if packets && !packetReady() {
+					msg, e := fetchPacket(ctx)
+					if e != nil {
+						a.log("Движки · " + e.Error())
+						packets = false
 					} else {
-						startedWarp = true
-						a.log("Системный WARP подключён")
-						if readSetting("routes") == "" {
-							verifyCtx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
-							_, err := trace(verifyCtx, nil)
-							cancel()
-							if err != nil {
-								a.log("Не подтверждён системный выход WARP")
-								failed++
-								if stop := tunnel(false); stop != nil {
-									a.log("Отключите WARP вручную")
-								} else {
-									a.log("Прежние маршруты восстановлены")
-								}
-							}
-						}
+						a.log(msg)
 					}
 				}
+				choice, err := a.compare(ctx, winner, warpOK && connect && readSetting("routes") == "", packets)
+				connect = choice == "WARP"
+				launch = choice != "" && choice == winner.Name
+				return err
+			case "Подключение":
+				if only != "" {
+					raw, _, e := saved()
+					if e != nil {
+						return e
+					}
+					if _, e = probeWarp(ctx, raw); e != nil {
+						return e
+					}
+				}
+				if err := tunnel(true); err != nil {
+					return err
+				}
+				startedWarp = true
+				if readSetting("routes") != "" {
+					a.log("Подключены выбранные маршруты")
+					return nil
+				}
+				verifyCtx, cancel := context.WithTimeout(ctx, 14*time.Second)
+				defer cancel()
+				if _, err := trace(verifyCtx, nil); err != nil {
+					if stop := tunnel(false); stop != nil {
+						return errors.New("Отключите WARP вручную")
+					}
+					startedWarp = false
+					return fmt.Errorf("%w · маршруты восстановлены", err)
+				}
+				a.log("Системный выход WARP подтверждён")
+				return nil
+			case "Telegram":
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				choice := f["choice"]
-				if choice == "" {
-					if relay, e := relayCall(ctx, "fastest", ""); e == nil {
-						choice = relay
-						a.log("Реле · " + choice)
-					}
-				}
-				if e := a.telegram.start(choice); e != nil {
+
+				if e := a.startTelegram(ctx, f["choice"], true, true); e != nil {
 					return e
 				}
+				a.log("Telegram · через WARP")
 				v, e := relayCall(ctx, "check", a.telegram.link)
 				if e != nil {
-					a.telegram.stop()
+					a.stopTelegram()
 					return e
 				}
 				a.log(v)
@@ -512,9 +628,45 @@ func (a *panel) configure(ctx context.Context, op string, f map[string]string) (
 			a.log(stage + " · готово")
 		}
 	}
+	localStarted := false
+	if ctx.Err() == nil && winner.ID != "" && launch {
+		if e := a.proxy.start(winner); e != nil {
+			a.log(e.Error())
+			failed++
+		} else {
+			localStarted = true
+		}
+		if localStarted && f["tcpRoute"] == "true" && !active() {
+			e := func() error {
+				if _, e := os.Stat(routerBinary()); os.IsNotExist(e) {
+					if _, e = fetchRouter(ctx); e != nil {
+						return e
+					}
+				}
+				return a.proxy.routeTCP(ctx)
+			}()
+			if e != nil {
+				a.log("Только локальный прокси · " + e.Error())
+				failed++
+			} else {
+				a.log("Системный TCP включён")
+			}
+		}
+	}
 	if ctx.Err() != nil {
+		if localStarted {
+			a.proxy.stop()
+		}
+		if op == "stage" && only == "Telegram" {
+			a.stopTelegram()
+			a.log("Telegram · остановлено")
+			return a.read(), nil
+		}
 		if only == "" || only == "Telegram" {
-			a.telegram.stop()
+			a.stopTelegram()
+		}
+		if a.packet != nil && compare {
+			_ = a.stopPacket()
 		}
 		if startedWarp && active() {
 			if err := tunnel(false); err != nil {
@@ -528,12 +680,6 @@ func (a *panel) configure(ctx context.Context, op string, f map[string]string) (
 			a.log("Остановлено · параметры восстановлены")
 		}
 		return a.read(), nil
-	}
-	if winner.ID != "" && f["start"] == "true" {
-		if e := a.proxy.start(winner); e != nil {
-			a.log(e.Error())
-			failed++
-		}
 	}
 	a.log(fmt.Sprintf("Завершено · ошибок %d", failed))
 	return a.read(), nil

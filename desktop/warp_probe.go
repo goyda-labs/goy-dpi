@@ -193,22 +193,38 @@ func trace(ctx context.Context, d dialFunc) (time.Duration, error) {
 	t := &http.Transport{DialContext: d, DisableKeepAlives: true}
 	defer t.CloseIdleConnections()
 	c := &http.Client{Transport: t, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	req, _ := http.NewRequestWithContext(ctx, "GET", "https://1.1.1.1/cdn-cgi/trace", nil)
 	start := time.Now()
-	res, e := c.Do(req)
-	if e != nil {
-		return 0, errors.New("Таймаут HTTPS")
-	}
-	defer res.Body.Close()
-	b, e := io.ReadAll(io.LimitReader(res.Body, 4096))
-	if e == nil && res.StatusCode == 200 {
-		for _, l := range strings.Fields(string(b)) {
-			if l == "warp=on" || l == "warp=plus" {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	failure := errors.New("Нет ответа HTTPS от Cloudflare")
+	for _, host := range []string{"1.1.1.1", "1.0.0.1", "www.cloudflare.com"} {
+		if ctx.Err() != nil {
+			break
+		}
+		attempt, stop := context.WithTimeout(ctx, 2*time.Second)
+		req, _ := http.NewRequestWithContext(attempt, "GET", "https://"+host+"/cdn-cgi/trace", nil)
+		res, e := c.Do(req)
+		if e != nil {
+			stop()
+			continue
+		}
+		b, e := io.ReadAll(io.LimitReader(res.Body, 4096))
+		res.Body.Close()
+		stop()
+		if e != nil || res.StatusCode != 200 {
+			continue
+		}
+		failure = errors.New("Выход WARP не подтверждён")
+		for _, line := range strings.Fields(string(b)) {
+			if line == "warp=on" || line == "warp=plus" {
 				return time.Since(start), nil
+			}
+			if line == "warp=off" {
+				return 0, failure
 			}
 		}
 	}
-	return 0, errors.New("Выход WARP не подтверждён")
+	return 0, failure
 }
 func probeWarp(ctx context.Context, raw string) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)

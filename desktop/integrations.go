@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.3.3"
+const version = "1.4.0"
 
 type relay struct {
 	cmd  *exec.Cmd
@@ -66,7 +66,7 @@ func (r *relay) stop() {
 	}
 	*r = relay{}
 }
-func (r *relay) start(choice string) error {
+func (r *relay) start(choice, port string) error {
 	if r.running() {
 		return nil
 	}
@@ -75,6 +75,7 @@ func (r *relay) start(choice string) error {
 		return errors.New("Неверное имя реле")
 	}
 	cmd := exec.Command(mono(), relayPath(), "start")
+	cmd.Env = append(os.Environ(), "GOYDPI_TG_SOCKS="+port)
 	in, e := cmd.StdinPipe()
 	if e != nil {
 		return e
@@ -107,10 +108,13 @@ func (r *relay) start(choice string) error {
 	r.stop()
 	return errors.New("Реле не запустилось")
 }
-func relayCall(ctx context.Context, mode, link string) (string, error) {
+func relayCall(ctx context.Context, mode, link string, ports ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, mono(), relayPath(), mode)
+	if len(ports) > 0 {
+		cmd.Env = append(os.Environ(), "GOYDPI_TG_SOCKS="+ports[0])
+	}
 	cmd.Stdin = strings.NewReader(link + "\n")
 	b, e := cmd.Output()
 	if e != nil {
@@ -237,7 +241,8 @@ func newer(tag string) bool {
 	return false
 }
 func release(ctx context.Context, repo string, download bool) (string, error) {
-	if repo != "hufrea/byedpi" && repo != "bol-van/zapret" && repo != "bol-van/zapret2" {
+	const flow = "Flowseal/zapret-discord-youtube"
+	if repo != flow && repo != "hufrea/byedpi" && repo != "bol-van/zapret" && repo != "bol-van/zapret2" {
 		repo = "goyda-labs/goy-dpi"
 	}
 	c := &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -261,7 +266,12 @@ func release(ctx context.Context, repo string, download bool) (string, error) {
 	}
 	name := "goydpi-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
 	var member, bin string
-	if repo != "goyda-labs/goy-dpi" {
+	if repo == flow {
+		if !tagPattern.MatchString(info.Tag) {
+			return "", invalid
+		}
+		name = "zapret-discord-youtube-" + strings.TrimPrefix(info.Tag, "v") + ".zip"
+	} else if repo != "goyda-labs/goy-dpi" {
 		name, member, bin = engineAsset(repo, info.Tag, runtime.GOOS, runtime.GOARCH)
 		if name == "" {
 			return info.Tag + " · нет совместимой сборки", nil
@@ -279,6 +289,9 @@ func release(ctx context.Context, repo string, download bool) (string, error) {
 			return "", e
 		}
 		dir := filepath.Join(home, "Downloads")
+		if repo == flow {
+			dir = os.TempDir()
+		}
 		if e = os.MkdirAll(dir, 0700); e != nil {
 			return "", e
 		}
@@ -302,6 +315,9 @@ func release(ctx context.Context, repo string, download bool) (string, error) {
 		end := f.Close()
 		if e != nil || end != nil || n != a.Size || fmt.Sprintf("sha256:%x", h.Sum(nil)) != a.Digest {
 			return "", errors.New("Не совпадает SHA-256")
+		}
+		if repo == flow {
+			return loadFlow(f.Name())
 		}
 		if bin != "" {
 			return installEngine(f.Name(), member, bin, info.Tag)

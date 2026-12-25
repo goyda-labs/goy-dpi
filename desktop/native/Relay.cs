@@ -1,10 +1,45 @@
 using System;
 using System.Linq;
+using System.IO;
+using System.Net.Sockets;
+using System.Text;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 using System.Net;
 namespace GoyDPI {
     static class UnixRelay {
+        static async Task<byte[]> ReadExact(Stream stream, int count) {
+            var bytes = new byte[count];
+            for (int i = 0; i < count;) {
+                int n = await stream.ReadAsync(bytes, i, count - i);
+                if (n == 0) throw new EndOfStreamException();
+                i += n;
+            }
+            return bytes;
+        }
+
+        public static async Task ConnectAsync(TcpClient tcp, string host, int port) {
+            string proxy = Environment.GetEnvironmentVariable("GOYDPI_TG_SOCKS");
+            if (String.IsNullOrEmpty(proxy)) {
+                await tcp.ConnectAsync(host, port);
+                return;
+            }
+            await tcp.ConnectAsync(IPAddress.Loopback, Int32.Parse(proxy));
+            var stream = tcp.GetStream();
+            await stream.WriteAsync(new byte[]{5,1,0}, 0, 3);
+            var auth = await ReadExact(stream, 2);
+            if (auth[0] != 5 || auth[1] != 0) throw new IOException();
+            var domain = Encoding.ASCII.GetBytes(host);
+            if (domain.Length > 255) throw new IOException();
+            var request = new byte[]{5,1,0,3,(byte)domain.Length}.Concat(domain)
+                .Concat(new byte[]{(byte)(port >> 8),(byte)port}).ToArray();
+            await stream.WriteAsync(request, 0, request.Length);
+            // The local GoyDPI gateway always sends an IPv4 bind reply.
+            var reply = await ReadExact(stream, 10);
+            if (reply[0] != 5 || reply[1] != 0 || reply[2] != 0 || reply[3] != 1)
+                throw new IOException();
+        }
+
         static int Main(string[] args) {
             try {
                 ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
