@@ -1,0 +1,180 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><title>GoyDPI</title>
+<style>
+:root{color-scheme:dark;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#17181e;color:#f3f4f6}
+*{box-sizing:border-box}body{margin:0}
+header{display:flex;align-items:center;gap:10px;font-weight:650;font-size:17px;height:44px;margin:0 4px}
+i{border-radius:9px;padding:4px 9px;background:#4bc4ff;color:#112039;font:bold 20px system-ui}
+main{padding:0 12px 12px;margin:auto;max-width:640px}h1{font-size:23px;margin:0 0 20px}h2{font-size:15px;margin:0}
+section{padding:12px 14px;background:#28292f;border-radius:10px;border:1px solid #34353d;margin-bottom:8px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px}p,small{font-size:13px;color:#b1bbcb;line-height:1.55;margin:5px 0}
+button,select,label{display:inline-block;padding:8px 11px;border:0;border-radius:7px;background:#424349;color:inherit;font:inherit;cursor:pointer}
+button:hover,label:hover{filter:brightness(1.17)}button:disabled{opacity:.45;cursor:default}
+.primary{background:#48c2ff;color:#071925;font-weight:550;min-width:92px}
+input[type=radio],article{display:none}aside label{display:block;margin-bottom:5px;background:none}
+b{color:#56e3ac}.error{background:#5b3038;color:#ffe4e7;padding:14px;border-radius:8px;margin-bottom:14px}
+textarea{background:#191a20;width:100%;margin:12px 0;padding:12px;border:1px solid #454851;border-radius:7px}
+summary{cursor:pointer;color:#61caff;margin-top:12px}hr{border:0;border-top:1px solid #41424b;margin:14px 0}
+footer{position:absolute;bottom:18px;left:20px;color:#9da7bb}
+#home:checked~article.home{display:block}#home:checked~aside [for=home]{background:#383941;color:#4cc2ff;box-shadow:inset 0 -2px #4cc2ff}
+#strategies:checked~article.strategies{display:block}#strategies:checked~aside [for=strategies]{background:#383941;color:#4cc2ff;box-shadow:inset 0 -2px #4cc2ff}
+#lists:checked~article.lists{display:block}#lists:checked~aside [for=lists]{background:#383941;color:#4cc2ff;box-shadow:inset 0 -2px #4cc2ff}
+#tests:checked~article.tests{display:block}#tests:checked~aside [for=tests]{background:#383941;color:#4cc2ff;box-shadow:inset 0 -2px #4cc2ff}
+#net:checked~article.net{display:block}#net:checked~aside [for=net]{background:#383941;color:#4cc2ff;box-shadow:inset 0 -2px #4cc2ff}
+#more:checked~article.more{display:block}#more:checked~aside [for=more]{background:#383941;color:#4cc2ff;box-shadow:inset 0 -2px #4cc2ff}
+
+aside,.tiles{display:grid;grid-template-columns:repeat(6,1fr);margin:0 0 8px;gap:2px}
+aside label{text-align:center;padding:5px 0;font-size:11px;color:#b9bdc7;margin:0}aside span{display:block;font:18px system-ui}
+.tiles{grid-template-columns:repeat(3,1fr);gap:6px}.tiles section{margin:0;padding:10px}
+strong{display:block;margin-top:4px;font-size:16px}
+input[type=text],select{background:#1b1c22;color:white;border:1px solid #444651;border-radius:6px;padding:8px;min-width:0;flex:1}
+button{white-space:nowrap}h2{font-size:14px}small,p{font-size:12px}input[type=file]{max-width:100%}select{width:100%;margin-top:8px}article{overflow-wrap:normal}
+
+header{font-weight:650;font-size:15px}header button{font-size:12px;padding:6px 9px;font-weight:400}
+header small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#buttons{position:sticky;bottom:-14px;background:#25262e;padding:10px 0}
+#content .row small{max-width:48%;overflow-wrap:normal}
+#content .row button{padding:5px 10px}
+#content .row{padding:3px 0;border-bottom:1px solid #ffffff0f}
+#content details{padding:7px 0}
+#content .row span{flex:1}
+#content .row button:disabled{opacity:.55}
+header img{border-radius:8px}header small{flex:1}
+.full{width:100%;margin-bottom:6px}.full.primary{font-weight:600;padding:11px}
+aside{position:sticky;top:0;z-index:2;background:#17181e;padding:3px 0}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:8px}
+.grid button{white-space:nowrap;padding:8px 4px}button:hover{background:#565762}.primary:hover{background:#74d1ff}
+input[type=text],textarea{width:100%;margin:5px 0 7px}input[type=checkbox]{accent-color:#4cc2ff}
+.check{display:block;background:none;padding:6px 0;color:#d9dce6}
+dialog{background:#25262e;color:inherit;width:min(94%,450px);border:1px solid #484852;border-radius:12px;padding:14px;max-height:90vh;box-shadow:0 12px 40px #0007}
+dialog::backdrop{background:#0008}dialog .head{cursor:move;user-select:none;touch-action:none;margin-bottom:8px}
+pre{white-space:pre;overflow-wrap:normal;font:12px/1.6 system-ui;max-height:36vh;overflow:auto}
+summary{margin-top:5px}details[open] summary{margin-bottom:8px}
+#toast{position:fixed;bottom:12px;left:12px;right:12px;z-index:6;background:#bfe7ff;color:#071925;padding:12px;border-radius:10px;overflow-wrap:normal;box-shadow:0 6px 22px #0008}
+.health .row{padding:5px 0;border-top:1px solid #393a41;font-size:12px;gap:4px}.health small{text-align:right;margin:0}
+#report{background:#191a20;border-radius:8px;padding:8px}
+#flow,#pingGraph{display:flex;gap:3px;align-items:end;height:52px;margin-top:6px}#flow i,#pingGraph i{flex:1;padding:0;border-radius:2px;max-width:12px}
+[hidden]{display:none!important}.sub{color:#a3a8b3;font-size:12px}a{color:#4cc2ff}
+
+html,body,main,form{height:100%}form{display:flex;flex-direction:column}form>article{min-height:0;overflow:auto;scrollbar-width:thin}form>article::-webkit-scrollbar{width:4px}form>article::-webkit-scrollbar-thumb{background:#53555d;border-radius:4px}
+form>header,form>section,form>aside{flex:none}
+.power{gap:10px;padding:12px 15px;border-radius:12px}.power:before{content:"";border-radius:50%;background:#a3a8b3;width:13px;height:13px;flex:none;box-shadow:0 0 0 11px #a3a8b322;margin:0 9px}.power.online:before{background:#56e3ac;box-shadow:0 0 0 11px #56e3ac22}.power>div{flex:1}
+.power h2{font-size:16px}.power small,.strategy small{display:block;line-height:1.35;margin:3px 0 0}
+.strategy{border-radius:7px;padding:9px 12px;margin-bottom:6px;gap:6px}.strategy.active{border-color:#39b781}.strategy button{font-size:12px}.strategy button:disabled{opacity:1;color:#56e3ac;background:#56e3ac12}
+aside label[for]{box-shadow:none!important}aside span{margin-bottom:3px}
+header button[data-window]{font:18px system-ui;background:transparent;color:#bec4d0;padding:2px 6px}header button[data-window]:hover{color:#4cc2ff;background:#34353d}
+dialog{border-radius:11px;background:#1e1f25;padding:0 14px 12px;scroll-padding-top:50px}
+dialog .head{position:sticky;top:0;background:#1e1f25;padding:9px 0;z-index:3;border-bottom:1px solid #34353d}
+dialog .head h2{font-size:15px}#closeDlg{font-size:15px;background:transparent;color:#bec4d0;padding:4px 8px}
+#buttons{bottom:-12px;background:#1e1f25}#buttons:empty,#message:empty{display:none}
+
+#content .row{min-height:37px}#content .row select{width:auto;margin:0}
+#content .row small{text-align:right}#content .row small[data-state=ok]{color:#56e3ac}#content .row small[data-state=error]{color:#ffb574}
+.check{display:flex;align-items:center;gap:8px;cursor:pointer}
+.check input[type=checkbox]{appearance:none;flex:none;width:36px;height:20px;border-radius:12px;background:#45464c;border:1px solid #74757c;padding:2px;margin:0}
+.check input:before{content:"";display:block;width:14px;height:14px;border-radius:50%;background:#dfdfe2;transition:transform .12s}
+.check input:checked{background:#4cc2ff;border-color:#4cc2ff}.check input:checked:before{background:#102030;transform:translateX(16px)}
+
+.full{display:block}
+article,dialog{white-space:normal}
+button,summary,h2,small,p,label,span,strong,.row,.strategy{white-space:nowrap}
+#content .row{max-width:100%}
+#content .row>div{overflow-x:auto}
+#buttons button{overflow-x:auto}
+textarea{white-space:pre}
+
+.row>*,.grid>*,article>*{min-width:0}
+.row>button,.row>label,.row>input[type=checkbox]{flex-shrink:0}
+p,small,h2,summary,.row>span,.strategy span,.error,#message,#toast,#public button{max-width:100%;overflow-x:auto;scrollbar-width:none}
+small,.strategy span{display:block}
+#report,#message,.error,#toast,textarea{white-space:pre;overflow:auto}
+input[type=text],textarea,select{max-width:100%}
+button,label,summary{white-space:nowrap}
+#content .row select{min-width:0}
+#content .row>small,.health .row>small{flex:0 1 auto}
+#content .row>span{min-width:72px}
+#public button{display:block;margin:4px 0}
+.grid button{font-size:12px}
+#telegramTools>button,#telegramTools>input,#telegramTools>select{display:block;width:100%;margin:7px 0}
+
+aside svg{display:block;width:17px;height:17px;margin:2px auto 5px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.grid+button,.grid+.full{display:block;width:100%;margin:6px 0 0}
+#buttons.single{grid-template-columns:1fr}
+
+#buttons.three button:last-child{grid-column:1/-1}
+select:not([size]){appearance:none;min-height:32px;padding:5px 25px 5px 10px;background-color:#1b1c22;background-image:linear-gradient(45deg,transparent 48%,#bcc3cf 50%),linear-gradient(135deg,#bcc3cf 50%,transparent 52%);background-size:5px 5px;background-position:right 15px center,right 10px center;background-repeat:no-repeat}
+#closeDlg:focus:not(:focus-visible){outline:none}
+#closeDlg:focus-visible{outline:1px solid #4cc2ff;outline-offset:-2px}
+.fileChoice{display:flex;align-items:center;gap:10px;margin:9px 0}
+.fileChoice small{min-width:0;white-space:nowrap;overflow-x:auto}
+.fileChoice button{flex:none}
+textarea{resize:vertical}
+#content>button{display:block;width:100%;margin:8px 0}
+#buttons{padding-bottom:4px}
+</style><script defer src="client.js"></script><main><form method=post enctype="multipart/form-data" action="action"><input type=hidden name=token value="{{.Token}}">
+<header><img src="icon.png" width=22 height=22> GoyDPI <small id=version></small><button type=button data-window=pin title="Поверх всех окон" hidden>⚐</button><button type=button data-window=compact title="Компактный режим" hidden>⤢</button></header>
+<section class="row power {{if .Running}}online{{end}}"><div><h2 id=engine>Прокси</h2><small>{{if .Running}}<b>Запущен</b>{{else}}Выключен{{end}} · {{.Address}}</small></div>
+{{if .Running}}<button name=action value=stop>Остановить</button>{{else}}<button class=primary name=action value=start>Запустить</button>{{end}}</section>
+<input type=radio name=tab id=home {{if eq .Tab "home"}}checked{{end}}><input type=radio name=tab id=strategies {{if eq .Tab "strategies"}}checked{{end}}><input type=radio name=tab id=lists {{if eq .Tab "lists"}}checked{{end}}><input type=radio name=tab id=tests {{if eq .Tab "tests"}}checked{{end}}><input type=radio name=tab id=net {{if eq .Tab "net"}}checked{{end}}><input type=radio name=tab id=more {{if eq .Tab "more"}}checked{{end}}><aside><label for=home><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 3 21 11V21H15V14H9V21H3Z"/></svg>Обзор</label><label for=strategies><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6H8M12 6H21M3 12H14M18 12H21M3 18H6M10 18H21 M8 4V8H12V4Z M14 10V14H18V10Z M6 16V20H10V16Z"/></svg>Стратегии</label><label for=lists><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5H5M4 12H5M4 19H5M10 5H21M10 12H21M10 19H21"/></svg>Списки</label><label for=tests><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12H7L10 4 14 20 17 12H22"/></svg>Тесты</label><label for=net><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8Q12 -1 22 8M5 12Q12 5 19 12M8 16Q12 12 16 16M12 20H12.1"/></svg>Сеть</label><label for=more><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4L10 2H14L15 4 18 5 20 5 22 9 20 11V13L22 15 20 19 17 19 15 20 14 22H10L9 20 6 19 4 19 2 15 4 13V11L2 9 4 5H6Z M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12Z"/></svg>Ещё</label></aside>{{if .Message}}<div class=error>{{.Message}}</div>{{end}}
+<article class=home><button type=button class=full data-do=profiles>Профили сети…</button>
+<button type=button class="full primary" data-do=auto>Автоматически настроить GoyDPI</button><div class=tiles><section><small>Пинг</small><strong>{{.Metrics.Ping}}</strong></section><section><small>Джиттер</small><strong>{{.Metrics.Jitter}}</strong></section><section><small>Потери</small><strong>{{.Metrics.Loss}}</strong></section></div>
+<section><div class=row><div><h2>Сервисы</h2><small class=last>Нет результатов</small></div><button type=button data-do=health>Проверить</button></div><div class=health></div></section>
+<section><div class=row><h2>Telegram</h2><small id=tgState></small></div>
+<p>Встроенный прокси для Telegram Desktop</p>
+<div class=grid><button type=button id=tgSwitch data-do=tgStart>Запустить прокси</button><button type=button data-do=tgLocal>В Telegram</button></div>
+<button class=full type=button data-do=telegramServer>Сервер и публичные прокси…</button><div hidden id=telegramTools>
+<button type=button data-do=tgRelays>Загрузить серверы</button><select id=choice><option value="">Автоматически</option></select>
+<input type=text id=link placeholder="tg://proxy?server=…" autocomplete=off>
+<div class=grid><button type=button data-do=tgCheck>Проверить</button><button type=button data-do=tgOpen>В Telegram</button></div>
+<p>Публичные серверы видят ваш IP.</p><button type=button data-do=tgFind>Найти</button><div id=public></div></div></section>
+<section class=row><h2>Трафик прокси</h2><small id=bytes></small></section>
+<section><div class=row><h2>WARP</h2>{{if .Active}}<button name=action value=down>Отключить</button>{{else if .Saved}}<button class=primary name=action value=up>Подключить</button>{{else}}<label for=more>Открыть .conf</label>{{end}}</div><p class=traffic>{{if .Active}}{{.Traffic}}{{else}}{{.Coverage}}{{end}}</p></section>
+<section class=row><div><h2>Пинг до {{.Metrics.Target}}</h2><small>4 пакета ICMP</small></div><button name=action value=ping>Измерить</button></section></article>
+<article class=strategies><section><h2>Подбор стратегии</h2>
+<div class=grid><button type=button class=primary data-do=pick>Автоподбор</button><button type=button data-do=export>Экспорт .txt</button></div></section>
+<div id=cards></div><button type=button class=full data-do=importStrategies>Импорт стратегий zapret1…</button><section id=legacy>
+<select name=preset>{{range .Presets}}<option value="{{.ID}}" {{if eq .ID $.Selected}}selected{{end}}>{{.Name}}</option>{{end}}</select>
+{{if .Running}}<button type=button data-do=replace>Применить с проверкой HTTPS</button>{{else}}<p>Выберите стратегию и нажмите «Запустить».</p>{{end}}</section></article>
+<article class=lists><section><h2>Правила локального прокси</h2>
+<select id=kind><option value=hosts>Обход</option><option value=exclude>Исключения</option><option value=ips>IP-исключения</option><option value=block>Блокировка</option></select>
+<div class=grid><button type=button data-do=addRule>Добавить</button><button type=button data-do=pasteRules>Вставить</button></div>
+<textarea rows=10 id=hosts spellcheck=false {{if .Running}}disabled{{end}}>{{.Hosts}}</textarea>
+<textarea rows=10 id=exclude hidden></textarea><textarea rows=10 id=ips hidden></textarea><textarea rows=10 id=block hidden></textarea>
+<label class=check><input type=checkbox id=widget> Сервисы виджета</label>
+<select hidden id=group></select><button type=button class=full data-do=catalog>Tachyon…</button>
+<div class=grid><button type=button data-do=resetRules>Отменить</button><button type=button class=primary data-do=rules>Применить</button></div>
+<button type=button data-do=shareRules>Поделиться…</button></section></article>
+<article class=tests><button class=full type=button data-do=serviceDNS>DNS по сервисам…</button><section><h2>Диагностика сервисов</h2><p class=last>Нет результатов</p>
+<div class=grid><button type=button class=primary data-do=health>Через систему</button><button type=button data-do=proxyCheck {{if not .Running}}disabled{{end}}>Через прокси</button></div>
+<label class=check><input type=checkbox id=interval> Проверять каждые 30 с</label>
+<div class=health></div><div class=grid><button type=button data-do=route>Маршрут сайта</button><button type=button data-do=healthReport>Экспорт .txt</button></div></section></article>
+<article class=net><section><div class=row><h2>Скорость сети</h2><button type=button data-do=speed>Измерить</button></div><small id=rate>Загрузка · 1 МБ</small><p>Скорость локального прокси · <span id=instant>0 Мбит/с</span></p><div id=flow></div></section><div class=tiles><section><small>Пинг</small><strong>{{.Metrics.Ping}}</strong></section><section><small>Джиттер</small><strong>{{.Metrics.Jitter}}</strong></section><section><small>Потери</small><strong>{{.Metrics.Loss}}</strong></section></div><section><h2>Пинг до {{.Metrics.Target}}</h2><p>Домен или IPv4</p><div class=row><input type=text name=target value="{{.Metrics.Target}}"><button name=action value=ping>Применить</button></div><div id=pingGraph></div></section>
+<section><h2>Подключение WARP</h2><p>{{.Coverage}}</p><p class=traffic>{{.Traffic}}</p><button type=button data-do=warpCheck>Проверить выход</button></section></article>
+<article class=more><section><div class=row><h2>Приложение GoyDPI</h2><button type=button data-do=release>Проверить</button></div><p id=releaseInfo></p>
+<button type=button data-do=install>Установить</button> <button type=button data-do=download>Скачать и сверить SHA-256</button><label class=check><input type=checkbox id=update> Обновлять при запуске</label></section><section><div class=row><div><h2>WARP {{if .Active}}<b>· {{.Traffic}}</b>{{end}}</h2><p>Системный туннель AmneziaWG</p></div>
+{{if .Active}}<button name=action value=down>Отключить</button>{{else}}<button class=primary name=action value=up {{if not .Saved}}disabled{{end}}>Подключить</button>{{end}}</div>
+<hr><small>{{.Coverage}}</small>
+<div class=grid><button type=button class=primary data-do=warpPick>Подобрать WARP</button><button type=button data-do=export>Экспорт .txt</button>
+<button type=button data-do=generate>Создать профиль</button><button type=button data-do=warpCheck>Проверить WARP</button>
+<button type=button data-do=warpEdit>Маршруты…</button><button type=button data-do=routeApps>Приложения…</button><button type=button data-do=endpoint>Сменить сервер…</button><button type=button data-do=dnsPick>DNS WARP…</button></div>
+<button type=button class=full data-do=ai>Проверить ChatGPT и Gemini</button>{{if not .Active}}<details {{if not .Saved}}open{{end}}><summary>Импорт профиля WARP</summary>
+<div><input type=file name=config accept=".conf"></div><textarea rows=3 autocomplete=off autocorrect=off autocapitalize=off spellcheck=false name=profile placeholder="Или вставьте содержимое .conf"></textarea>
+<div class=row><button name=action value=import>Сохранить профиль</button>{{if .Saved}}<button name=action value=delete>Удалить профиль</button>{{end}}</div></details>
+{{else}}<p>После выхода туннель останется включён.</p>{{end}}</section>
+<section><h2>Обновления движков</h2><div class=grid><button type=button data-do=engines>Обновить…</button><button type=button data-do=z2>Версия zapret2</button></div>
+<button type=button data-do=github>Диагностика GitHub</button></section>
+<section><div class=row><h2>Приложения WARP</h2><button type=button data-do=routeApps>Маршруты…</button></div>
+<p>WARP в отдельном профиле браузера.</p>
+<small id=browserStatus></small><select id=browser></select>
+<div class=grid><button type=button data-do=browser>Открыть</button><button type=button data-do=browserStop>Остановить</button></div>
+<p id=reserves></p><label class=check><input type=checkbox id=failover> Резерв системного WARP</label>
+<p>Для полного туннеля.</p><p>Смена порта может потребовать прав.</p></section><section id=linux hidden><h2>Системные службы Linux</h2><p>Для установленных служб systemd</p>
+<select id=service><option>zapret</option><option>zapret2</option></select><div class=grid><button type=button data-do=serviceStart>Запустить</button><button type=button data-do=serviceStop>Остановить</button></div>
+<button type=button data-do=serviceStatus>Состояние</button></section>
+<section><h2>Виджет</h2><div class=row>Таймаут проверок<select id=timeout style="max-width:100px"><option value=2>2 с</option><option value=3>3 с</option><option value=5>5 с</option><option value=7>7 с</option><option value=10>10 с</option></select></div>
+<label class=check><input type=checkbox id=autostart>Открывать при входе в систему</label>
+<label class=check><input type=checkbox id=trayStart>Запускать свёрнутым в трей</label></section>
+</article></form></main>
+<div id=toast hidden></div>
+<dialog id=modal><div class="row head"><h2 id=title></h2><button id=closeDlg>✕</button></div>
+<div id=content></div><pre id=report hidden></pre><div class=grid id=buttons></div><p id=message></p></dialog>
+</html>

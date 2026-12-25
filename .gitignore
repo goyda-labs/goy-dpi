@@ -8,3 +8,6 @@
 *.jks
 *.pfx
 *.p12
+
+/desktop/dist/
+/desktop/mono_crash.*.json

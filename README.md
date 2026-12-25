@@ -2,16 +2,20 @@
 
 ![GoyDPI — фирменный знак в бирюзовых и мятных цветах](docs/media/brand-hero-v120.jpg)
 
-GoyDPI помогает подобрать и проверить настройки для вашей сети. На Android отдельные профили хранят настройки для домашнего Wi‑Fi и мобильного интернета. На Windows приложение сравнивает стратегии zapret1 и zapret2. Обе версии умеют настраивать WARP, DNS и встроенный прокси Telegram.
+GoyDPI помогает подобрать и проверить настройки для вашей сети. На Android отдельные профили хранят настройки для домашнего Wi‑Fi и мобильного интернета. На Windows приложение сравнивает стратегии zapret1 и zapret2. На macOS и Linux доступны tpws и ByeDPI. Все четыре версии поддерживают WARP, DNS и прокси Telegram.
 
 [Скачать](#скачивание) · [Быстрый старт](#быстрый-старт) · [Профили Android](#профили-android) · [Настройки Windows](#настройки-windows) · [Диагностика](#диагностика)
 
 ## Скачивание
 
-| Платформа | Скачать GoyDPI 1.3.2 | Требования |
+| Платформа | Скачать GoyDPI | Требования |
 | --- | --- | --- |
-| **Android и Android TV** | [APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Android.apk) | Android 9 и новее |
-| **Windows** | [Установщик x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Windows-x64-Setup.exe) · [Портативный EXE](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Windows-x64.exe) | Windows 10 или новее, x64, .NET Framework 4.8, права администратора |
+| **Android и Android TV 1.3.2** | [APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Android.apk) | Android 9 и новее |
+| **Windows 1.3.2** | [Установщик x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Windows-x64-Setup.exe) · [Портативный EXE](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Windows-x64.exe) | Windows 10 или новее, x64, .NET Framework 4.8, права администратора |
+| **macOS 1.3.3** | [Apple Silicon](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.3/goydpi-darwin-arm64.tar.gz) · [Intel](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.3/goydpi-darwin-amd64.tar.gz) | macOS 12+ на Apple Silicon, macOS 14+ на Intel |
+| **Linux 1.3.3** | [x86-64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.3/goydpi-linux-amd64.tar.gz) · [ARM64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.3/goydpi-linux-arm64.tar.gz) | Python 3, GTK 3, PyGObject, WebKit2 4.1 |
+
+[Что нового в 1.3.3](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.3) · [Установка и зависимости](desktop/README.md) · [SHA-256 для macOS и Linux](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.3/SHA256SUMS.txt)
 
 [Что нового в 1.3.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.2) · [Все выпуски](https://github.com/goyda-labs/goy-dpi/releases) · [Контрольные суммы SHA‑256](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/SHA256SUMS.txt)
 
@@ -31,6 +35,19 @@ Get-FileHash .\GoyDPI-Android.apk -Algorithm SHA256
 </details>
 
 ## Быстрый старт
+
+**macOS и Linux · 1.3.3**
+
+Клиент открывается в отдельном окне. Для [маршрутов по приложениям](desktop/README.md#маршруты-приложений) выберите **Ещё → WARP → Приложения…**. Для всей системы используйте **WARP**. Верхняя кнопка **Запустить** включает отдельный локальный SOCKS5-прокси на `127.0.0.1:10808`.
+
+1. Откройте `GoyDPI.app` на macOS или `./GoyDPI.sh` на Linux. [Зависимости и сборка](desktop/README.md).
+2. Выберите профиль сети. В **Ещё → WARP** импортируйте свой `.conf` или создайте профиль. При прямой регистрации закрытый ключ создаётся на устройстве. Внешний генератор знает выдаваемый им ключ.
+3. Отключите другие VPN. В **Обзоре** откройте **Автоматически настроить GoyDPI**. Для смены системных маршрутов включите **Подключить WARP после подбора**. Подбор без этой отметки проверяет WARP изолированно.
+4. В **Тестах** проверьте соединение через систему. Для полного туннеля строка Cloudflare должна показывать `warp=on` или `warp=plus`. Для выборочных маршрутов проверьте адрес назначения через **Маршрут сайта**.
+
+**Важно.** При импорте приложение заменяет AllowedIPs в своей копии на маршрут по умолчанию для адресов профиля. При профиле только с IPv4 трафик IPv6 идёт вне туннеля. Для отдельных подсетей выберите **Ещё → Маршруты и DNS**. Перед выходом нажмите **Отключить**, если хотите остановить системный туннель.
+
+В клиент входят три стратегии zapret1 через tpws и две стратегии ByeDPI. Linux дополнительно умеет сравнивать установленные системные службы zapret и zapret2. [Отличия от Windows](desktop/README.md#отличия-от-windows).
 
 **Android и Android TV**
 
