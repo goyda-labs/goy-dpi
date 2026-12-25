@@ -42,6 +42,22 @@
     const modal=id('modal');
     if(!modal.open) throw Error(name+' closed');
     for(const details of modal.querySelectorAll('details')) details.open=true;
+    if(name==='catalog'){
+      const boxes=modal.querySelectorAll('.setRow input');
+      if(boxes.length<100)throw Error('Missing Tachyon sets');
+      boxes[0].click();boxes[1].click();
+      const query=modal.querySelector('input[type=text]');
+      query.value='видео';query.oninput();
+      if(!modal.querySelector('.setRow'))throw Error('Group search');
+      query.value='';query.oninput();
+      if(modal.querySelectorAll('.setRow input:checked').length!==2)throw Error('Selection lost');
+    }
+    if(name==='warpPick'){
+      const trials=modal.querySelectorAll('.trial select');
+      if(trials.length!==2||trials[1].value!=='1280, 1360')throw Error('WARP defaults');
+      trials[0].value='manual';trials[0].onchange();
+      if(trials[0].parentNode.nextElementSibling.hidden)throw Error('Manual UDP');
+    }
     check(modal,name);
     id('message').textContent='Очень длинный результат проверки '.repeat(5);
     check(modal,name);

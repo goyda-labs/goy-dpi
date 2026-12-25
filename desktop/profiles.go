@@ -203,3 +203,32 @@ func group(name string) (string, error) {
 	}
 	return domains(strings.Join(items, "\n"))
 }
+
+type tachyonEntry struct {
+	ID, Group, Title, Description string
+	Action                        string `json:"recommended_action"`
+	Counts                        map[string]int
+}
+
+var tachyonCatalog = sync.OnceValue(func() []tachyonEntry {
+	var doc struct{ Lists []tachyonEntry }
+	z, e := zip.NewReader(bytes.NewReader(snapshot), int64(len(snapshot)))
+	if e != nil {
+		return nil
+	}
+	f, e := z.Open("catalog.json")
+	if e != nil {
+		return nil
+	}
+	defer f.Close()
+	if json.NewDecoder(f).Decode(&doc) != nil {
+		return nil
+	}
+	var entries []tachyonEntry
+	for _, entry := range doc.Lists {
+		if catalog()[entry.ID] != nil {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+})

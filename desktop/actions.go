@@ -109,7 +109,7 @@ func (a *panel) register(mux *http.ServeMux, token string) {
 		}
 		defer a.gate.Unlock()
 		limit := 5 * time.Minute
-		if op == "auto" || op == "pick" {
+		if op == "auto" || op == "pick" || op == "warpPick" {
 			limit = 20 * time.Minute
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), limit)
@@ -172,7 +172,7 @@ func (a *panel) run(ctx context.Context, op string, f map[string]string) (any, e
 			"tcpRoute": a.proxy.routedTCP(), "packetReady": packetReady(), "packetModes": names, "packetMode": strconv.Itoa(max(0, savedMode(names))), "packetName": a.packetName(), "startup": autoStart, "tray": tray, "routerReady": routerErr == nil, "appNames": readSetting("app-processes"), "appInverse": readSetting("app-inverse"), "scores": readSetting("scores.json"), "regions": modes.Regions, "running": on, "failover": readSetting("failover"), "serviceDNS": readDNS(),
 			"allDNS": catalogDNS(), "installed": managed(), "browsers": browsers(),
 			"reserves": readSetting("reserves"), "profile": current(), "profiles": profileNames(),
-			"rules": getRules(), "groups": groups(), "dns": dnsNames(), "endpoint": field(data, "Endpoint"),
+			"rules": getRules(), "groups": groups(), "tachyon": tachyonCatalog(), "dns": dnsNames(), "endpoint": field(data, "Endpoint"),
 			"resolvers": field(data, "DNS"), "mtu": field(data, "MTU"), "routes": readSetting("routes"),
 			"timeout": int(timeout() / time.Second), "tgWarp": a.tgTunnel.running(), "tg": a.telegram.running(), "os": serviceName(),
 			"version": version, "update": readSetting("update"), "interval": readSetting("interval"),
@@ -396,6 +396,9 @@ func (a *panel) run(ctx context.Context, op string, f map[string]string) (any, e
 		}
 		return release(ctx, f["repo"], f["download"] == "true")
 	case "service":
+		if (f["verb"] == "install" || f["verb"] == "start") && a.busy() {
+			return nil, stopped
+		}
 		return systemService(ctx, f["name"], f["verb"])
 	case "prefs":
 		if f["timeout"] != "2" && f["timeout"] != "3" && f["timeout"] != "5" && f["timeout"] != "7" && f["timeout"] != "10" {
@@ -477,7 +480,7 @@ func (a *panel) configure(ctx context.Context, op string, f map[string]string) (
 	var winner preset
 	var failed int
 	for _, stage := range steps {
-		if only != "" && stage != only {
+		if only != "" && stage != only && !(op == "warpPick" && stage == "DNS WARP" && warpOK && f["autoDNS"] == "true") {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -526,25 +529,7 @@ func (a *panel) configure(ctx context.Context, op string, f map[string]string) (
 				a.log("Выбрано · " + p.Name)
 				return writeSetting("preset", p.ID)
 			case "WARP":
-				d, _, e := saved()
-				existing := e == nil
-				if e != nil {
-					if !os.IsNotExist(e) || f["generate"] != "true" {
-						return errors.New("Нужен .conf или разрешение на генерацию")
-					}
-					d, e = createWarp(ctx, f)
-					if e != nil {
-						return e
-					}
-				}
-				choice, e := pickWarp(ctx, d, f["ports"], f["mtus"], a.log)
-				if existing && errors.Is(e, noWarp) && f["renew"] == "true" && ctx.Err() == nil {
-					a.log("Проверка нового профиля Cloudflare")
-					d, e = createWarp(ctx, map[string]string{})
-					if e == nil {
-						choice, e = pickWarp(ctx, d, f["ports"], f["mtus"], a.log)
-					}
-				}
+				choice, e := selectWarp(ctx, f, a.log)
 				if e != nil {
 					return e
 				}
@@ -571,7 +556,7 @@ func (a *panel) configure(ctx context.Context, op string, f map[string]string) (
 				}
 				servers := f["servers"]
 				if servers == "" {
-					servers = "1.1.1.1 8.8.8.8 5.175.161.40"
+					servers = automaticDNS(d)
 				}
 				ip, e := pickDNS(ctx, d, servers, a.log)
 				if e != nil {

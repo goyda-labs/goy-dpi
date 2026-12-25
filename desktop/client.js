@@ -326,7 +326,7 @@ function warpEdit(endpointOnly=false) {
 const names = {
   auto: 'Автонастройка GoyDPI',
   pick: 'Подбор стратегий',
-  warpPick: 'Подбор WARP',
+  warpPick: 'Расширенный подбор WARP',
   dnsPick: 'DNS WARP',
   generate: 'Генератор WARP',
 };
@@ -334,7 +334,7 @@ function configure(op) {
   if (op==='generate' && state.endpoint) return note('Создайте отдельный профиль сети для нового ключа.');
 
   dialog(names[op]);
-  let external, renew,
+  let external, current, template, autoDNS, dnsMode,
     create,
     start,
     ports,
@@ -397,7 +397,7 @@ function configure(op) {
     add(activeContent,'p','Лучшая служба останется включённой.',
     );
   }
-  if (['warpPick', 'auto', 'generate'].includes(op) && !state.endpoint) {
+  if (op==='generate' && !state.endpoint) {
     if (!create)
       create = toggle('Зарегистрировать WARP у Cloudflare', op === 'generate');
     external = toggle('Внешний генератор вместо Cloudflare');
@@ -421,12 +421,41 @@ function configure(op) {
       mode.add(new Option(v, k));
   }
   if (op === 'auto' || op === 'warpPick') {
-    if(state.endpoint)renew=toggle('При неудаче создать профиль Cloudflare');
-    ports = text('Дополнительные порты UDP', '443, 500, 4500');
-    mtus = text('Дополнительные MTU', '1380');
-    add(activeContent, 'p', 'Системные маршруты не изменятся.');
+    if(state.endpoint){
+      current=toggle('Текущий профиль',true);
+      template=toggle('Новый профиль из шаблона');
+    }
+    if(!create)create=toggle('Новая регистрация Cloudflare',!state.endpoint);
+    external=toggle('WARP Generation · 3 варианта');
+    const warning=add(activeContent,'p','Генератор знает закрытый ключ.');
+    warning.hidden=true;
+    external.onchange=()=>warning.hidden=!external.checked;
+    function trial(label,suggested){
+      const line=add(activeContent,'div','','row trial');
+      add(line,'span',label);
+      const sel=add(line,'select');
+      sel.add(new Option('Авто · '+suggested,suggested));
+      sel.add(new Option('Из профиля',''));
+      sel.add(new Option('Вручную','manual'));
+      const input=add(activeContent,'input');
+      input.type='text';input.placeholder=suggested;input.hidden=true;
+      sel.onchange=()=>input.hidden=sel.value!=='manual';
+      return {get value(){return input.hidden?sel.value:input.value.trim()}};
+    }
+    ports=trial('UDP-порты','2408, 500, 4500');
+    mtus=trial('MTU','1280, 1360');
+    if(op==='warpPick')autoDNS=toggle('Автоподбор DNS WARP',true);
   }
-  if (op === 'auto' || op === 'dnsPick') {
+  if (op === 'auto' || op === 'dnsPick'||op==='warpPick') {
+    const dnsBox=add(activeContent,'div');
+    if(autoDNS)autoDNS.onchange=()=>dnsBox.hidden=!autoDNS.checked;
+    dnsMode=add(dnsBox,'select');
+    dnsMode.add(new Option('DNS WARP · Автоматически','auto'));
+    dnsMode.add(new Option('DNS WARP · Вручную','manual'));
+    activeContent=add(dnsBox,'div');
+    const manual=activeContent;
+    manual.hidden=true;
+    dnsMode.onchange=()=>manual.hidden=dnsMode.value!=='manual';
     servers = text('DNS для проверки', '1.1.1.1, 8.8.8.8, 5.175.161.40');
     const choices = add(activeContent, 'select');
     choices.add(new Option('Добавить из каталога', ''));
@@ -442,7 +471,7 @@ function configure(op) {
   }
   activeContent = content;
   const go = button(
-    op === 'generate' ? 'Создать' : 'Начать',
+    op === 'generate' ? 'Создать' : op==='dnsPick'?'Подобрать DNS':op==='warpPick'?'Начать подбор':'Начать',
     () => launch(op),
     true,
   );
@@ -470,6 +499,8 @@ function configure(op) {
     if (busy) return;
     if (mode === 'generate' && !create?.checked && !external?.checked)
       throw Error('Выберите способ регистрации');
+    if(mode==='warpPick'&&![current,template,create,external].some(x=>x?.checked))throw Error('Выберите источник WARP');
+    if(dnsMode?.value==='manual'&&!servers.value.trim()&&(!autoDNS||autoDNS.checked))throw Error('Укажите DNS');
     busy = true;
     for (const btn of content.querySelectorAll('button')) btn.disabled = true;
     cancel.hidden = false;
@@ -498,9 +529,12 @@ function configure(op) {
         choice: $('choice').value,
         ports: ports?.value || '',
         mtus: mtus?.value || '',
-        servers: servers?.value || '',
+        servers: dnsMode?.value==='manual'?servers.value:'',
+        autoDNS:String(!!autoDNS?.checked),
         start: String(!!start?.checked),
-        renew: String(!!renew?.checked),
+        current:String(current?.checked!==false),
+        template:String(!!template?.checked),
+        direct:String(!!create?.checked),
         generate: String(!!create?.checked || !!external?.checked),
         external: String(!!external?.checked),
       });
@@ -574,24 +608,56 @@ async function action(op) {
       return;
     }
     case 'catalog':{
+      const target=$($('kind').value);
+      if(target.id==='ips')throw Error('Выберите список доменов');
       dialog('Каталог Tachyon');
-      const filter=text('Поиск по каталогу');
-      const sel=add(content,'select');
-      sel.size=9;
-      sel.style.height='210px';
-      function update(){
-        options(sel,state.groups.filter(g=>g.toLowerCase().includes(filter.value.toLowerCase())));
-        sel.selectedIndex=0;
+      const filter=text($('kind').selectedOptions[0].text);
+      filter.placeholder='Поиск по названию и группе';
+      const rows=add(content,'div','','tachyon');
+      const selected=new Set();
+      const names={regional:'Региональные ограничения',ai:'ИИ и ассистенты',social:'Общение и соцсети',media:'Видео, музыка и медиа',gaming:'Игры и платформы',tech:'Приложения и разработка',infra:'CDN, облака и DNS'};
+      function category(e){
+        if(e.recommended_action==='direct')return 'Напрямую';
+        if(e.recommended_action==='block')return /^(ads_|android_ads_block|xiaomi_smarttv_ads|win_spy|telemetry_mobile_block)/.test(e.ID)?'Реклама и телеметрия':'Блокировка угроз и контента';
+        if(e.Group==='internal')return e.ID==='google_meet'?names.social:names.regional;
+        return names[e.Group]||'Другие сервисы';
       }
-      filter.oninput=update;
-      update();
-      button('Добавить в список',async()=>{
-        if(!sel.value)throw Error('Выберите категорию');
-        $('group').value=sel.value;
-        await action('group');
+      const apply=button('Добавить',async()=>{
+        if(!selected.size)throw Error('Выберите наборы');
+        const entries=new Set(target.value.split(/[\s,]+/).filter(Boolean));
+        for(const name of selected){
+          const list=await api('group',{name});
+          for(const d of list.split('\n'))if(d)entries.add(d);
+        }
+        target.value=[...entries].join('\n');
+        $('filterRules').value='';
+        renderRules();
         modal.close();
-        note('Категория добавлена. Нажмите «Применить».');
+        note('Нажмите «Применить» для сохранения.');
       },true);
+      function update(){
+        rows.replaceChildren();
+        const q=filter.value.trim().toLowerCase();
+        let last='';
+        for(const e of [...state.tachyon].sort((a,b)=>category(a).localeCompare(category(b),'ru'))){
+          const group=category(e);
+          if(![group,e.Title,e.Description,e.ID].join(' ').toLowerCase().includes(q))continue;
+          if(last!==group){add(rows,'div',group,'groupTitle');last=group;}
+          const row=add(rows,'label','','setRow');
+          const box=add(row,'input');box.type='checkbox';box.checked=selected.has(e.ID);
+          box.onchange=()=>{
+            if(box.checked)selected.add(e.ID);else selected.delete(e.ID);
+            apply.textContent='Добавить · '+selected.size;
+          };
+          const title=add(row,'div',e.Title.split(' — ')[0]||e.ID,'setName');
+          title.title=e.Title+' · '+e.Description;
+          const meta=add(row,'div','','setMeta');
+          add(meta,'div',((e.Counts.domain||0)+(e.Counts.domain_suffix||0)).toLocaleString('ru')+' дом.');
+          add(meta,'div',({direct:'Напрямую',block:'Блокировка',proxy:'Прокси'})[e.recommended_action]||'');
+        }
+        if(!last)add(rows,'p','Нет совпадений');
+      }
+      filter.oninput=update;update();
       return;
     }
     case 'shareRules':{
@@ -840,6 +906,8 @@ async function action(op) {
     case 'startup':
     case 'noStartup':
       return note(await api('startup', { enabled: String(op === 'startup') }));
+    case 'serviceInstall':
+    case 'serviceRemove':
     case 'serviceStart':
     case 'serviceStop':
     case 'serviceStatus':

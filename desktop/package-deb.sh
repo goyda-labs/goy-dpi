@@ -3,7 +3,7 @@ set -eu
 # Run after build.sh on Linux with dpkg-deb installed.
 src=${1:-dist/goydpi-linux-amd64}
 out=${2:-dist}
-version=${3:-1.4.1-1}
+version=${3:-1.4.2-1}
 case "$version" in ""|*[!0-9a-z.~+-]*) exit 2;; esac
 test -x "$src/goydpi"
 test -x "$src/GoyDPI.sh"

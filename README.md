@@ -18,10 +18,10 @@
 | --- | --- | --- |
 | Windows x64 | [1.3.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.2) | [Установщик](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Windows-x64-Setup.exe) · [Портативная версия](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Windows-x64.exe) |
 | Android и Android TV | [1.3.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.2) | [Скачать APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Android.apk) |
-| macOS | [1.4.1](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.4.1) | [Apple Silicon](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.1/goydpi-darwin-arm64.tar.gz) · [Intel](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.1/goydpi-darwin-amd64.tar.gz) |
-| Linux | [1.4.1](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.4.1) | [Скрипт установки](#установка-linux) · [Комплект APT x86-64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.1/GoyDPI-1.4.1-Linux-amd64.zip) · [Архив x86-64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.1/goydpi-linux-amd64.tar.gz) · [Архив ARM64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.1/goydpi-linux-arm64.tar.gz) |
+| macOS | [1.4.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.4.2) | [Apple Silicon](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.2/goydpi-darwin-arm64.tar.gz) · [Intel](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.2/goydpi-darwin-amd64.tar.gz) |
+| Linux | [1.4.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.4.2) | [Скрипт установки](#установка-linux) · [Комплект APT x86-64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.2/GoyDPI-1.4.2-Linux-amd64.zip) · [Архив x86-64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.2/goydpi-linux-amd64.tar.gz) · [Архив ARM64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.2/goydpi-linux-arm64.tar.gz) |
 
-**Контрольные суммы SHA-256** · [Windows и Android](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/SHA256SUMS.txt) · [macOS и Linux](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.1/SHA256SUMS.txt) · [Все выпуски](https://github.com/goyda-labs/goy-dpi/releases)
+**Контрольные суммы SHA-256** · [Windows и Android](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/SHA256SUMS.txt) · [macOS и Linux](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.2/SHA256SUMS.txt) · [Все выпуски](https://github.com/goyda-labs/goy-dpi/releases)
 
 <details>
 <summary>Системные требования и проверка файлов</summary>
@@ -131,6 +131,9 @@
 | **Запустить** в шапке окна | Запускает локальный SOCKS5 на `127.0.0.1:10808`. Укажите его в приложениях, которым нужен прокси |
 | **Стратегии → TCP через прокси** | После запуска локальной стратегии sing-box направит через неё TCP на портах 80 и 443 для распознанных процессов |
 | **Стратегии → Загрузить zapret1 и zapret2** на Linux | Восемь системных режимов для текущего пользователя. Варианты **TCP + QUIC** также обрабатывают UDP 443 |
+| **Ещё → Системные службы Linux** | Установка и управление службами zapret и zapret2 через systemd |
+| **Ещё → Подобрать WARP** | Проверка профилей, UDP-портов и MTU с последующим подбором DNS |
+| **Списки → Tachyon** | Поиск и добавление нескольких наборов доменов |
 | **Ещё → WARP → Приложения…** | Направляет выбранные процессы через WARP или оставляет их на прямом подключении |
 | **Обзор → Telegram → Через WARP** | Запускает отдельный туннель для реле или использует уже активный полный туннель WARP |
 

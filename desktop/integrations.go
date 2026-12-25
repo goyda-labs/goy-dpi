@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.4.1"
+const version = "1.4.2"
 
 type relay struct {
 	cmd  *exec.Cmd
@@ -148,18 +148,7 @@ func systemService(ctx context.Context, name, verb string) (string, error) {
 	if runtime.GOOS != "linux" || name != "zapret" && name != "zapret2" {
 		return "", errors.New("Системная служба недоступна")
 	}
-	unit := name + ".service"
-	if verb == "status" {
-		b, _ := exec.CommandContext(ctx, "/usr/bin/systemctl", "is-active", unit).Output()
-		return unit + " · " + strings.TrimSpace(string(b)), nil
-	}
-	if verb != "start" && verb != "stop" {
-		return "", errors.New("Неизвестная команда")
-	}
-	if exec.Command("/usr/bin/pkexec", "/usr/bin/systemctl", verb, unit).Run() != nil {
-		return "", errors.New("Проверьте установленную службу и разрешения Polkit")
-	}
-	return systemService(ctx, name, "status")
+	return controlUnit(ctx, name, verb)
 }
 func startupSettings() (bool, bool) {
 	home, _ := os.UserHomeDir()

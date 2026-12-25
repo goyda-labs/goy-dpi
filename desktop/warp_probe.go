@@ -273,7 +273,9 @@ func variants(raw, ports, mtus string) ([]string, error) {
 
 type logLine func(string)
 
-type warpChoice struct{ raw, reserves string }
+type warpChoice struct {
+	raw, reserves string
+}
 
 var noWarp = errors.New("Нет устойчивого выхода WARP")
 

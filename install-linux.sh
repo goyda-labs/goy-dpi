@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Keep the release and pinned SHA-256 values in sync with GitHub.
 set -euo pipefail
-version=1.4.1
+version=1.4.2
 base="https://github.com/goyda-labs/goy-dpi/releases/download/v$version"
 die() { printf 'GoyDPI: %s\n' "$*" >&2; exit 1; }
 usage() {
@@ -19,15 +19,15 @@ case "$mode" in
 esac
 [[ $(uname -s) == Linux ]] || die 'Требуется Linux.'
 case $(uname -m) in
-    x86_64) arch=amd64; hash=442885bcb631771da88ecea8b38c8db8c59c56dc87fd75019406d625947c7cb0 ;;
-    aarch64|arm64) arch=arm64; hash=a102e12e540c6cdfcd7e2a78d95c929a368789b33e04e6afe37021bc037ac38a ;;
+    x86_64) arch=amd64; hash=d0420af492ea019bf7406aaa71b22037d65798578b059a9abd5f6028eb13e77c ;;
+    aarch64|arm64) arch=arm64; hash=b812f5d788525d841189cdb459809c1a1c8705ac3669a9f55cdb85ec223ea66b ;;
     *) die 'Поддерживаются x86-64 и ARM64.' ;;
 esac
 ID= VERSION_ID=
 if [[ -r /etc/os-release ]]; then . /etc/os-release; fi
 if [[ $ID == ubuntu && $VERSION_ID == 26.10 && $arch == amd64 && $mode != --user ]]; then
     asset="GoyDPI-$version-Linux-amd64.zip"
-    hash=bb9024a032ae3ba08d728027e1f166ba4431efbcb8c5688425ad58daaf434845
+    hash=ed45228317639ef30e4f7d77cfb7c77b07496259ea546b743d7ad6f2f20c127a
     admin=()
     if (( EUID != 0 )); then
         command -v sudo >/dev/null || die 'Нужен sudo. Для локальной установки используйте --user.'

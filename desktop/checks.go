@@ -144,12 +144,15 @@ func pickDNS(ctx context.Context, raw, servers string, log logLine) (string, err
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			start := time.Now()
+			var timings []time.Duration
+			base, verified := false, false
 			pts := 0
 			var desc []string
 			for _, host := range []string{"google.com", "chatgpt.com", "gemini.google.com"} {
 				c, cancel := context.WithTimeout(ctx, timeout())
+				start := time.Now()
 				found, err := resolve(c, ip, host, n.DialContext)
+				timings = append(timings, time.Since(start))
 				label := "нет DNS"
 				if err == nil {
 					label = "DNS OK"
@@ -157,8 +160,10 @@ func pickDNS(ctx context.Context, raw, servers string, log logLine) (string, err
 						label = httpCheck(c, host, found, n.DialContext)
 					}
 					if strings.HasPrefix(label, "HTTPS") {
+						verified = true
 						pts += 5
 					} else if label == "DNS OK" {
+						base = true
 						pts++
 					} else if label == "проверить в браузере" {
 						pts += 2
@@ -167,8 +172,12 @@ func pickDNS(ctx context.Context, raw, servers string, log logLine) (string, err
 				cancel()
 				desc = append(desc, host+" "+label)
 			}
-			log(ip + " · " + strings.Join(desc, " · "))
-			results <- score{ip, pts, time.Since(start)}
+			sort.Slice(timings, func(i, j int) bool { return timings[i] < timings[j] })
+			median := timings[len(timings)/2]
+			log(fmt.Sprintf("%s · %d мс · %s", ip, median.Milliseconds(), strings.Join(desc, " · ")))
+			if base && verified {
+				results <- score{ip, pts, median}
+			}
 		}()
 	}
 	wg.Wait()
@@ -370,4 +379,20 @@ func serviceName() string {
 		return "Linux"
 	}
 	return "macOS"
+}
+
+func automaticDNS(raw string) string {
+	var out []string
+	seen := map[string]bool{}
+	for _, ip := range strings.Fields(strings.ReplaceAll(field(raw, "DNS"), ",", " ") + " 5.175.161.40 1.1.1.1 8.8.8.8 9.9.9.9 77.88.8.8 94.140.14.14 1.0.0.1 8.8.4.4 149.112.112.112 77.88.8.1 94.140.15.15 208.67.222.222") {
+		a, e := netip.ParseAddr(ip)
+		if e == nil && a.Is4() && a.IsGlobalUnicast() && !seen[ip] {
+			seen[ip] = true
+			out = append(out, ip)
+		}
+		if len(out) == 12 {
+			break
+		}
+	}
+	return strings.Join(out, " ")
 }

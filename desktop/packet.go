@@ -100,6 +100,21 @@ func fetchPacket(ctx context.Context) (string, error) {
 // Snapshot validated text separately. The privileged helper rechecks every
 // digest after copying, so a concurrent profile change cannot substitute data.
 func packetCommand(uid int, dir string, r rules, privileged bool) (*exec.Cmd, func(), error) {
+	files, clean, e := packetSnapshot(dir, r)
+	if e != nil {
+		return nil, nil, e
+	}
+	var setup strings.Builder
+	for _, f := range files {
+		fmt.Fprintf(&setup, "copy '%s' %s %s\n", strings.ReplaceAll(f.path, "'", "'\\''"), filepath.Base(f.path), f.hash)
+	}
+	args := []string{"/bin/sh", "-c", packetScript(uid, setup.String())}
+	if privileged {
+		args = append([]string{"/usr/bin/pkexec"}, args...)
+	}
+	return exec.Command(args[0], args[1:]...), clean, nil
+}
+func packetSnapshot(dir string, r rules) (map[string]archiveTool, func(), error) {
 	tmp, e := os.MkdirTemp("", "goy-rules-")
 	if e != nil {
 		return nil, nil, e
@@ -128,15 +143,7 @@ func packetCommand(uid int, dir string, r rules, privileged bool) (*exec.Cmd, fu
 		}
 		files[name] = archiveTool{path, fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
 	}
-	var setup strings.Builder
-	for _, f := range files {
-		fmt.Fprintf(&setup, "copy '%s' %s %s\n", strings.ReplaceAll(f.path, "'", "'\\''"), filepath.Base(f.path), f.hash)
-	}
-	args := []string{"/bin/sh", "-c", packetScript(uid, setup.String())}
-	if privileged {
-		args = append([]string{"/usr/bin/pkexec"}, args...)
-	}
-	return exec.Command(args[0], args[1:]...), clean, nil
+	return files, clean, nil
 }
 func packetScript(uid int, setup string) string {
 	_, extra := packetCatalog()

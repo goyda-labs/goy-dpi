@@ -117,6 +117,18 @@ textarea{resize:vertical}
 #entries span,#packetStatus{display:block;overflow:auto;white-space:nowrap;min-width:0}
 #entries .row button{background:transparent;color:#bcc6d4;font-size:17px;padding:4px 9px}
 #entries .row button:hover{background:#713c46;color:white}
+.trial select{width:63%;font-size:12px}
+.tachyon{max-height:min(380px,49vh);overflow:auto;padding-right:3px}
+.groupTitle{background:#27303d;color:#63caff;font-size:11px;font-weight:650;text-transform:uppercase;padding:7px 9px;margin:8px 0 3px;border-radius:5px}
+.setRow{display:grid;align-items:center;grid-template-columns:30px minmax(0,1fr) auto;gap:7px;min-height:44px;padding:4px 5px;border-bottom:1px solid #ffffff0d;cursor:pointer}
+.setRow:hover,.setRow:has(:checked){background:#ffffff09}
+.setName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.setMeta{text-align:right;font-size:11px;color:#acb8ca}
+.setMeta div+div{color:#e8bc78}
+.setRow input[type=checkbox]{appearance:none;width:29px;height:16px;border:1px solid #828894;border-radius:12px;background:#414650;margin:0}
+.setRow input:checked{background:#4cc2ff;border-color:#4cc2ff}
+.setRow input:before{display:block;content:'';width:10px;height:10px;margin:2px;background:#eee;border-radius:50%}
+.setRow input:checked:before{transform:translateX(13px);background:#152331}
 </style><script defer src="client.js"></script><main><form method=post enctype="multipart/form-data" action="action"><input type=hidden name=token value="{{.Token}}">
 <header><img src="icon.png" width=22 height=22> GoyDPI <small id=version></small><button type=button data-window=pin title="Поверх всех окон" hidden>⚐</button><button type=button data-window=compact title="Компактный режим" hidden>⤢</button></header>
 <section class="row power {{if .Running}}online{{end}}"><div><h2 id=engine>Прокси</h2><small>{{if .Running}}<b>Запущен</b>{{else}}Выключен{{end}} · {{.Address}}</small></div>
@@ -185,9 +197,9 @@ textarea{resize:vertical}
 <small id=browserStatus></small><select id=browser></select>
 <div class=grid><button type=button data-do=browser>Открыть</button><button type=button data-do=browserStop>Остановить</button></div>
 <p id=reserves></p><label class=check><input type=checkbox id=failover> Резерв системного WARP</label>
-<p>Для полного туннеля.</p><p>Смена порта может потребовать прав.</p></section><section id=linux hidden><h2>Системные службы Linux</h2><p>Для установленных служб systemd</p>
+<p>Для полного туннеля.</p><p>Смена порта может потребовать прав.</p></section><section id=linux hidden><h2>Системные службы Linux</h2><p>Для текущего пользователя · systemd</p>
 <select id=service><option>zapret</option><option>zapret2</option></select><div class=grid><button type=button data-do=serviceStart>Запустить</button><button type=button data-do=serviceStop>Остановить</button></div>
-<button type=button data-do=serviceStatus>Состояние</button></section>
+<div class=grid><button type=button data-do=serviceInstall>Установить</button><button type=button data-do=serviceRemove>Удалить</button></div><button type=button class=full data-do=serviceStatus>Состояние</button></section>
 <section><h2>Виджет</h2><div class=row>Таймаут проверок<select id=timeout style="max-width:100px"><option value=2>2 с</option><option value=3>3 с</option><option value=5>5 с</option><option value=7>7 с</option><option value=10>10 с</option></select></div>
 <label class=check><input type=checkbox id=autostart>Открывать при входе в систему</label>
 <label class=check><input type=checkbox id=trayStart>Запускать свёрнутым в трей</label></section>
