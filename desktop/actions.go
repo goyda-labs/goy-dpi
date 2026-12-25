@@ -204,6 +204,8 @@ func (a *panel) run(ctx context.Context, op string, f map[string]string) (any, e
 		a.lines = nil
 		a.mu.Unlock()
 		return current(), nil
+	case "checkRules":
+		return "Формат списков проверен", validateRules(&rules{f["hosts"], f["exclude"], f["ips"], f["block"], false})
 	case "rules":
 		if on, _, _ := a.proxy.status(); on || a.packetName() != "" {
 			return nil, stopped
@@ -525,6 +527,7 @@ func (a *panel) configure(ctx context.Context, op string, f map[string]string) (
 				return writeSetting("preset", p.ID)
 			case "WARP":
 				d, _, e := saved()
+				existing := e == nil
 				if e != nil {
 					if !os.IsNotExist(e) || f["generate"] != "true" {
 						return errors.New("Нужен .conf или разрешение на генерацию")
@@ -534,11 +537,29 @@ func (a *panel) configure(ctx context.Context, op string, f map[string]string) (
 						return e
 					}
 				}
-				data, e := pickWarp(ctx, d, f["ports"], f["mtus"], a.log)
+				choice, e := pickWarp(ctx, d, f["ports"], f["mtus"], a.log)
+				if existing && errors.Is(e, noWarp) && f["renew"] == "true" && ctx.Err() == nil {
+					a.log("Проверка нового профиля Cloudflare")
+					d, e = createWarp(ctx, map[string]string{})
+					if e == nil {
+						choice, e = pickWarp(ctx, d, f["ports"], f["mtus"], a.log)
+					}
+				}
 				if e != nil {
 					return e
 				}
-				if e = saveProfile(data); e != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				old := readSetting("reserves")
+				if e = writeSetting("reserves", ""); e != nil {
+					return e
+				}
+				if e = saveProfile(choice.raw); e != nil {
+					_ = writeSetting("reserves", old)
+					return e
+				}
+				if e = writeSetting("reserves", choice.reserves); e != nil {
 					return e
 				}
 				warpOK = true

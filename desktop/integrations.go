@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.4.0"
+const version = "1.4.1"
 
 type relay struct {
 	cmd  *exec.Cmd
@@ -192,7 +192,7 @@ func startup(on, tray bool) (string, error) {
 		if strings.ContainsAny(path, "\r\n%$\"\\`") {
 			return "", errors.New("Неподдерживаемый путь")
 		}
-		content = "[Desktop Entry]\nType=Application\nName=GoyDPI\nExec=\"" + sibling("GoyDPI.sh") + "\"\n"
+		content = "[Desktop Entry]\nType=Application\nName=GoyDPI\nStartupWMClass=goydpi\nExec=\"" + sibling("GoyDPI.sh") + "\"\n"
 	}
 	if tray {
 		if runtime.GOOS == "darwin" {

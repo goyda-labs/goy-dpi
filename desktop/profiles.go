@@ -103,7 +103,7 @@ func prefixes(raw string) (string, error) {
 	}
 	return strings.Join(out, "\n"), nil
 }
-func saveRules(r rules) error {
+func validateRules(r *rules) error {
 	for _, p := range []*string{&r.Include, &r.Exclude, &r.Block} {
 		v, e := domains(*p)
 		if e != nil {
@@ -116,6 +116,12 @@ func saveRules(r rules) error {
 		return e
 	}
 	r.IPs = ips
+	return nil
+}
+func saveRules(r rules) error {
+	if err := validateRules(&r); err != nil {
+		return err
+	}
 	b, _ := json.Marshal(r)
 	if len(b) > 10000000 {
 		return errors.New("Список больше 10 МБ")

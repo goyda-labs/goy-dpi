@@ -186,7 +186,7 @@ func install(archive string) (string, error) {
 		if e = os.MkdirAll(dir, 0755); e != nil {
 			return "", e
 		}
-		entry := "[Desktop Entry]\nType=Application\nName=GoyDPI\nCategories=Network;\nExec=\"" + dest + "/GoyDPI.sh\"\nIcon=" + dest + "/icon.png\n"
+		entry := "[Desktop Entry]\nType=Application\nName=GoyDPI\nStartupWMClass=goydpi\nCategories=Network;\nExec=\"" + dest + "/GoyDPI.sh\"\nIcon=" + dest + "/icon.png\n"
 		if e = atomicWrite(dir, "goydpi.desktop", entry); e != nil {
 			return "", e
 		}

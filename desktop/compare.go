@@ -160,6 +160,31 @@ func (a *panel) packetName() string {
 	}
 }
 func (a *panel) startPacket(ctx context.Context, index int) (string, error) {
+	if a.packetName() != "" {
+		s := a.packet
+		if index < 0 || index >= len(s.names) {
+			return "", invalid
+		}
+		if index == s.mode {
+			return s.names[index], nil
+		}
+		baseline := successes(diagnostics(ctx, ""))
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		s.previous = s.mode
+		if err := s.selectMode(ctx, index); err != nil {
+			a.stopPacket()
+			return "", err
+		}
+		hits := successes(diagnostics(ctx, ""))
+		if hits == 0 || hits < baseline || ctx.Err() != nil {
+			restore, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			return "", errors.New(a.recoverPacket(restore, true))
+		}
+		return s.names[index], writeSetting("packet-mode", s.names[index])
+	}
 	if a.busy() {
 		return "", errors.New("Сначала отключите другие режимы")
 	}

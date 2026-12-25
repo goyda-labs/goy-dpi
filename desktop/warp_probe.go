@@ -60,6 +60,7 @@ func routed(data, routes string) (string, error) {
 	return change(data, "AllowedIPs", strings.ReplaceAll(r, "\n", ", ")), nil
 }
 func warpFormat(priv, pub, addr, endpoint string) (string, error) {
+	addr = strings.TrimSuffix(addr, "/32")
 	ip, e := netip.ParseAddr(addr)
 	if e != nil || !ip.Is4() || strings.ContainsAny(priv+pub+endpoint, "\r\n#") {
 		return "", invalid
@@ -122,9 +123,9 @@ func isolated(ctx context.Context, raw string) (*netstack.Net, func(), error) {
 		return nil, nil, err
 	}
 	host, port, _ := net.SplitHostPort(field(raw, "Endpoint"))
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil || len(ips) == 0 {
-		return nil, nil, errors.New("Нет IPv4 для Endpoint")
+		return nil, nil, errors.New("Не найден адрес Endpoint")
 	}
 	var addrs, dns []netip.Addr
 	for _, s := range strings.Split(field(raw, "Address"), ",") {
@@ -197,11 +198,15 @@ func trace(ctx context.Context, d dialFunc) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	failure := errors.New("Нет ответа HTTPS от Cloudflare")
-	for _, host := range []string{"1.1.1.1", "1.0.0.1", "www.cloudflare.com"} {
+	for i, host := range []string{"1.1.1.1", "1.0.0.1", "www.cloudflare.com"} {
 		if ctx.Err() != nil {
 			break
 		}
-		attempt, stop := context.WithTimeout(ctx, 2*time.Second)
+		budget := time.Second
+		if i == 0 {
+			budget = 4 * time.Second
+		}
+		attempt, stop := context.WithTimeout(ctx, budget)
 		req, _ := http.NewRequestWithContext(attempt, "GET", "https://"+host+"/cdn-cgi/trace", nil)
 		res, e := c.Do(req)
 		if e != nil {
@@ -245,8 +250,8 @@ func variants(raw, ports, mtus string) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
 	fields := func(v string) []string { return strings.Fields(strings.ReplaceAll(v, ",", " ")) }
-	for _, a := range fields(p + " " + ports) {
-		for _, b := range fields(mtu + " " + mtus) {
+	for _, b := range fields(mtu + " " + mtus) {
+		for _, a := range fields(p + " " + ports) {
 			port, e := strconv.ParseUint(a, 10, 16)
 			m, er := strconv.Atoi(b)
 			if e != nil || port == 0 || er != nil || m < 1280 || m > 1500 {
@@ -268,58 +273,98 @@ func variants(raw, ports, mtus string) ([]string, error) {
 
 type logLine func(string)
 
-func pickWarp(ctx context.Context, data, ports, mtus string, log logLine) (string, error) {
+type warpChoice struct{ raw, reserves string }
+
+var noWarp = errors.New("Нет устойчивого выхода WARP")
+
+// Bind trials and final connections to the same resolved address.
+// Always keep every distinct port/MTU pair requested by the user.
+func resolvedVariants(opts []string, ips []netip.Addr) []string {
+	var out []string
+	for _, ip := range ips {
+		for _, v := range opts {
+			_, p, _ := net.SplitHostPort(field(v, "Endpoint"))
+			out = append(out, change(v, "Endpoint", net.JoinHostPort(ip.Unmap().String(), p)))
+			if len(out) == 16 {
+				return out
+			}
+		}
+	}
+	return out
+}
+func pickWarp(ctx context.Context, data, ports, mtus string, log logLine) (warpChoice, error) {
 	opts, e := variants(data, ports, mtus)
 	if e != nil {
-		return "", e
+		return warpChoice{}, e
 	}
+	host, _, _ := net.SplitHostPort(field(data, "Endpoint"))
+	resolve, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ips, e := net.DefaultResolver.LookupNetIP(resolve, "ip", host)
+	if e != nil || len(ips) == 0 {
+		return warpChoice{}, fmt.Errorf("Не найден адрес %s", host)
+	}
+	return rankWarp(ctx, resolvedVariants(opts, ips), log, probeWarp)
+}
+
+func rankWarp(ctx context.Context, opts []string, log logLine, probe func(context.Context, string) (time.Duration, error)) (warpChoice, error) {
 	type candidate struct {
-		raw string
-		ms  time.Duration
+		raw   string
+		delay time.Duration
 	}
-	var ok []candidate
-	for _, v := range opts {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		t, e := probeWarp(ctx, v)
-		desc := field(v, "Endpoint") + " · MTU " + field(v, "MTU")
+	var passed, confirmed []candidate
+	// A single key must not roam between simultaneous test tunnels.
+	trial := func(v, phase string) (time.Duration, error) {
+		desc := phase + " · " + field(v, "Endpoint") + " · MTU " + field(v, "MTU")
+		log(desc)
+		t, e := probe(ctx, v)
 		if e != nil {
 			log(desc + " · " + e.Error())
-			continue
+		} else {
+			log(fmt.Sprintf("%s · %d мс", desc, t.Milliseconds()))
 		}
-		log(fmt.Sprintf("%s · %d мс", desc, t.Milliseconds()))
-		ok = append(ok, candidate{v, t})
+		return t, e
 	}
-	sort.SliceStable(ok, func(i, j int) bool { return ok[i].ms < ok[j].ms })
-	if len(ok) == 0 {
-		return "", errors.New("Нет подтверждённых выходов WARP")
-	}
-	for _, v := range ok {
-		if _, e := probeWarp(ctx, v.raw); e == nil {
-			primary := field(v.raw, "Endpoint")
-			var reserves []string
-			for _, alt := range ok {
-				ep := field(alt.raw, "Endpoint")
-				if ep == primary || field(alt.raw, "MTU") != field(v.raw, "MTU") {
-					continue
-				}
-				if _, err := probeWarp(ctx, alt.raw); err == nil {
-					reserves = append(reserves, ep)
-				}
-				if len(reserves) == 2 {
-					break
-				}
-			}
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			if err := writeSetting("reserves", strings.Join(reserves, " ")); err != nil {
-				return "", err
-			}
-			log(fmt.Sprintf("Резервных адресов · %d", len(reserves)))
-			return v.raw, nil
+	for i, v := range opts {
+		if ctx.Err() != nil {
+			return warpChoice{}, ctx.Err()
+		}
+		if t, e := trial(v, fmt.Sprintf("%d/%d", i+1, len(opts))); e == nil {
+			passed = append(passed, candidate{v, t})
 		}
 	}
-	return "", errors.New("Повторная проверка не прошла")
+	sort.SliceStable(passed, func(i, j int) bool { return passed[i].delay < passed[j].delay })
+	for _, v := range passed {
+		if ctx.Err() != nil {
+			return warpChoice{}, ctx.Err()
+		}
+		if t, e := trial(v.raw, "Повтор"); e == nil {
+			v.delay = max(t, v.delay)
+			confirmed = append(confirmed, v)
+		}
+	}
+	if ctx.Err() != nil {
+		return warpChoice{}, ctx.Err()
+	}
+	if len(confirmed) == 0 {
+		return warpChoice{}, noWarp
+	}
+	sort.SliceStable(confirmed, func(i, j int) bool { return confirmed[i].delay < confirmed[j].delay })
+	best := confirmed[0].raw
+	primary := field(best, "Endpoint")
+	primaryHost, _, _ := net.SplitHostPort(primary)
+	var reserves []string
+	for _, v := range confirmed[1:] {
+		ep := field(v.raw, "Endpoint")
+		// awg-quick owns the host route. Recovery can change the port only.
+		host, _, _ := net.SplitHostPort(ep)
+		if host == primaryHost && ep != primary && field(v.raw, "MTU") == field(best, "MTU") {
+			reserves = append(reserves, ep)
+			if len(reserves) == 2 {
+				break
+			}
+		}
+	}
+	log(fmt.Sprintf("Выбрано · %s · MTU %s · резервов %d", primary, field(best, "MTU"), len(reserves)))
+	return warpChoice{best, strings.Join(reserves, " ")}, nil
 }

@@ -16,6 +16,17 @@
     await wait();
     const page=document.querySelector('article.'+tab);
     check(page,tab);
+    if (sessionStorage.getItem('tab')!==tab && tab!=='home') throw Error('tab storage');
+    if(tab==='lists'){
+      id('entry').value='example.org';
+      page.querySelector('[data-do=addRule]').click();
+      await wait();
+      if(id('dirty').hidden || !id('entries').textContent.includes('example.org')) throw Error('add rule');
+      check(page,'rule editor');
+      id('entries').querySelector('button').click();
+      if(id('entries').textContent.includes('example.org')) throw Error('remove rule');
+      page.querySelector('[data-do=resetRules]').click();
+    }
     if (tab==='strategies') {
       const title=page.querySelector('.strategy span');
       title.textContent='Длинная стратегия '.repeat(8);

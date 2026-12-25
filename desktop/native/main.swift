@@ -71,7 +71,7 @@ final class Client: NSObject, NSApplicationDelegate, WKUIDelegate, WKScriptMessa
                   let url = URL(string: line.trimmingCharacters(in: .whitespacesAndNewlines)),
                   url.host == "127.0.0.1" else { throw CocoaError(.fileReadUnknown) }
             window = NSWindow(contentRect: NSRect(x:0,y:0,width:420,height:690),
-                              styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+                              styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
             window.title = "GoyDPI"
             window.minSize = NSSize(width:420,height:210)
             window.appearance = NSAppearance(named:.darkAqua)

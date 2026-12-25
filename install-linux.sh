@@ -1,42 +1,45 @@
 #!/usr/bin/env bash
 # Keep the release and pinned SHA-256 values in sync with GitHub.
 set -euo pipefail
-version=1.4.0
+version=1.4.1
 base="https://github.com/goyda-labs/goy-dpi/releases/download/v$version"
 die() { printf 'GoyDPI: %s\n' "$*" >&2; exit 1; }
 usage() {
-    echo 'bash install-linux.sh [--user | --with-warp]'
+    echo 'bash install-linux.sh [--user | --without-warp]'
     echo 'На совместимых системах доступен APT. В остальных случаях клиент установится в домашний каталог.'
     echo '--user       Установить только для текущего пользователя без sudo.'
-    echo '--with-warp  Добавить AmneziaWG при установке через APT.'
+    echo '--without-warp  Пропустить установку AmneziaWG через APT.'
 }
 [[ $# -le 1 ]] || { usage; exit 2; }
 mode=${1:-auto}
 case "$mode" in
     -h|--help) usage; exit 0 ;;
-    auto|--user|--with-warp) ;;
+    auto|--user|--with-warp|--without-warp) ;;
     *) usage; exit 2 ;;
 esac
 [[ $(uname -s) == Linux ]] || die 'Требуется Linux.'
 case $(uname -m) in
-    x86_64) arch=amd64; hash=779212b524787f26f5d32762f97bf7073d103e9e8c9def5c4c151f61d3df009b ;;
-    aarch64|arm64) arch=arm64; hash=fb82d2a08dd589620c04b1a01e2c9b3a685daa87e339d68a716487c655fb866c ;;
+    x86_64) arch=amd64; hash=442885bcb631771da88ecea8b38c8db8c59c56dc87fd75019406d625947c7cb0 ;;
+    aarch64|arm64) arch=arm64; hash=a102e12e540c6cdfcd7e2a78d95c929a368789b33e04e6afe37021bc037ac38a ;;
     *) die 'Поддерживаются x86-64 и ARM64.' ;;
 esac
 ID= VERSION_ID=
 if [[ -r /etc/os-release ]]; then . /etc/os-release; fi
 if [[ $ID == ubuntu && $VERSION_ID == 26.10 && $arch == amd64 && $mode != --user ]]; then
     asset="GoyDPI-$version-Linux-amd64.zip"
-    hash=89735ccd2fb61168d0256cba40c2aedc1027f95ed904eff1b46f7997007148ac
+    hash=bb9024a032ae3ba08d728027e1f166ba4431efbcb8c5688425ad58daaf434845
     admin=()
     if (( EUID != 0 )); then
         command -v sudo >/dev/null || die 'Нужен sudo. Для локальной установки используйте --user.'
         admin=(sudo)
     fi
-    if [[ $mode == --with-warp ]]; then
+    if [[ $mode != --without-warp ]]; then
+        mode=--with-warp
         for tool in awg awg-quick amneziawg-go; do
             if command -v "$tool" >/dev/null; then
-                die "Уже найден $tool. Проверьте AmneziaWG и запустите без --with-warp."
+                echo "Найден $tool. Сохраняем установленную версию AmneziaWG."
+                mode=--without-warp
+                break
             fi
         done
     fi
@@ -68,7 +71,7 @@ fi
 (cd "$tmp"; printf '%s  %s\n' "$hash" "$asset" | sha256sum -c -)
 if [[ $asset == *.zip ]]; then
     packages=("goydpi_${version}-1_amd64.deb")
-    if [[ $mode == --with-warp ]]; then packages+=("goydpi-awg_${version}-1_amd64.deb"); fi
+    if [[ $mode == --with-warp ]]; then packages+=("goydpi-awg_1.4.0-1_amd64.deb"); fi
     /usr/bin/python3 - "$tmp/$asset" "${packages[@]}" <<'PY'
 import pathlib, sys, zipfile
 path = pathlib.Path(sys.argv[1])
@@ -76,8 +79,7 @@ with zipfile.ZipFile(path) as archive:
     for name in sys.argv[2:]:
         archive.extract(name, path.parent)
 PY
-    "${admin[@]}" apt-get update
-    "${admin[@]}" apt-get --no-remove install "${packages[@]/#/$tmp/}"
+    "${admin[@]}" /bin/sh -ec 'apt-get update; exec apt-get --no-remove install -y "$@"' sh "${packages[@]/#/$tmp/}"
     echo 'Запуск из меню приложений или командой goydpi без sudo.'
 else
     mkdir -p -- "$(dirname "$dest")" "$apps"
@@ -94,6 +96,7 @@ else
 [Desktop Entry]
 Type=Application
 Name=GoyDPI
+StartupWMClass=goydpi
 Categories=Network;
 Exec="$dest/GoyDPI.sh"
 Icon=$dest/icon.png

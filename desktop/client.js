@@ -109,7 +109,18 @@ function dialog(title) {
   modal.scrollTop=0;
   if (!modal.open) modal.showModal();
 }
+const tabs=all('input[name=tab]');
+function rememberTab(){
+  try { sessionStorage.setItem('tab',tabs.find(t=>t.checked)?.id || 'home'); } catch {}
+}
+try {
+  const savedTab=tabs.find(t=>t.id===sessionStorage.getItem('tab'));
+  if ($('home').checked && savedTab) savedTab.checked=true;
+} catch {}
+tabs.forEach(t=>t.addEventListener('change',rememberTab));
+document.addEventListener('submit',rememberTab);
 function reload() {
+  rememberTab();
   location.replace('./');
 }
 $('closeDlg').onclick = () => {
@@ -143,10 +154,37 @@ function loadRules() {
   $('block').value = r.Block;
   $('ips').value = r.IPs;
   $('widget').checked = r.Widget;
+  $('entry').value='';
+  renderRules();
 }
-$('kind').onchange = () => {
-  for (const k of ['hosts', 'exclude', 'ips', 'block'])
-    $(k).hidden = k !== $('kind').value;
+function renderRules(limit=80){
+  const target=$($('kind').value), list=$('entries');
+  const filter=$('filterRules').value.toLowerCase();
+  const values=[...new Set(target.value.split(/[\s,]+/).filter(Boolean))];
+  const matches=values.filter(s=>s.toLowerCase().includes(filter));
+  $('count').textContent='Записи · '+matches.length;
+  $('dirty').hidden=$('widget').checked===state.rules.Widget &&
+    Object.entries({hosts:'Include',exclude:'Exclude',ips:'IPs',block:'Block'}).every(([k,v])=>$(k).value===state.rules[v]);
+  list.replaceChildren();
+  if (!matches.length) add(list,'p',filter?'Нет совпадений':'Список пуст');
+  for(const name of matches.slice(0,limit)){
+    const row=add(list,'div','','row');
+    add(row,'span',name);
+    const remove=add(row,'button','×');
+    remove.type='button';
+    remove.setAttribute('aria-label','Удалить '+name);
+    remove.onclick=()=>{ target.value=values.filter(v=>v!==name).join('\n');renderRules(limit); };
+  }
+  if(matches.length>limit) button('Ещё…',()=>renderRules(limit+80),false,list);
+}
+$('kind').onchange=()=>{
+  $('entry').value=$('filterRules').value='';
+  $('entry').placeholder=$('kind').value==='ips'?'192.0.2.0/24':'example.org';
+  renderRules();
+};
+$('widget').onchange=$('filterRules').oninput=()=>renderRules();
+for(const id of ['filterRules','entry']) $(id).onkeydown=e=>{
+  if(e.key==='Enter'){e.preventDefault();if(id==='entry')document.querySelector('[data-do=addRule]').click();}
 };
 function prefs() {
   return api('prefs', {
@@ -244,7 +282,7 @@ function listEditor(){
   values.rows=6;
   button('Добавить',()=>{
     const entries=(target.value+'\n'+values.value).split(/\s+/).filter(Boolean);
-    target.value=[...new Set(entries)].join('\n');
+    target.value=[...new Set(entries)].join('\n');renderRules();
     modal.close();
     note('Нажмите «Применить», чтобы сохранить список.');
   },true);
@@ -296,7 +334,7 @@ function configure(op) {
   if (op==='generate' && state.endpoint) return note('Создайте отдельный профиль сети для нового ключа.');
 
   dialog(names[op]);
-  let external,
+  let external, renew,
     create,
     start,
     ports,
@@ -383,6 +421,7 @@ function configure(op) {
       mode.add(new Option(v, k));
   }
   if (op === 'auto' || op === 'warpPick') {
+    if(state.endpoint)renew=toggle('При неудаче создать профиль Cloudflare');
     ports = text('Дополнительные порты UDP', '443, 500, 4500');
     mtus = text('Дополнительные MTU', '1380');
     add(activeContent, 'p', 'Системные маршруты не изменятся.');
@@ -461,6 +500,7 @@ function configure(op) {
         mtus: mtus?.value || '',
         servers: servers?.value || '',
         start: String(!!start?.checked),
+        renew: String(!!renew?.checked),
         generate: String(!!create?.checked || !!external?.checked),
         external: String(!!external?.checked),
       });
@@ -567,7 +607,7 @@ async function action(op) {
         const r=JSON.parse(await f.text());
         if(!r||!['Include','Exclude','IPs','Block'].every(k=>typeof r[k]==='string')||typeof r.Widget!=='boolean')throw Error('Нужен файл списков GoyDPI');
         for(const [id,key] of Object.entries({hosts:'Include',exclude:'Exclude',ips:'IPs',block:'Block'}))$(id).value=r[key];
-        $('widget').checked=r.Widget;
+        $('widget').checked=r.Widget;renderRules();
         modal.close();
         note('Проверьте списки и нажмите «Применить».');
       });
@@ -598,12 +638,19 @@ async function action(op) {
     }
     case 'routeApps':return routeApps();
     case 'endpoint':return warpEdit(true);
-    case 'addRule':return listEditor();
+    case 'addRule':{
+      const value=$('entry').value.trim(), target=$($('kind').value);
+      if(!value)return listEditor();
+      target.value=value+'\n'+target.value;
+      $('entry').value=$('filterRules').value='';
+      return renderRules();
+    }
     case 'pasteRules':{
       const target=$($('kind').value);
       try{
         const data=await navigator.clipboard.readText();
         target.value=[...new Set((target.value+'\n'+data).split(/\s+/).filter(Boolean))].join('\n');
+      renderRules();
       }catch{listEditor();note('Вставьте текст с клавиатуры.')}
       return;
     }
@@ -680,14 +727,17 @@ async function action(op) {
       if (k === 'ips') throw Error('Выберите список доменов');
       const list = await api('group', { name: $('group').value });
       $(k).value = ($(k).value + '\n' + list).trim();
+      renderRules();
       return note('Список добавлен. Нажмите «Применить».');
     }
     case 'resetRules':
       return loadRules();
+    case 'checkRules':
     case 'rules': {
       const args = { widget: String($('widget').checked) };
       for (const k of ['hosts', 'exclude', 'ips', 'block'])
         args[k] = $(k).value;
+      if(op==='checkRules')return note(await api(op,args));
       note(await api('rules', args));
       state.rules = (await api('state')).rules;
       loadRules();
@@ -930,9 +980,9 @@ run(async () => {
   for (const [i,name] of state.packetModes.entries()) $('packetSelect').add(new Option(name,i));
   $('packetSelect').value = state.packetMode || '0';
   $('packetSelect').hidden = !state.packetReady;
-  $('packetSelect').disabled = !!state.packetName;
+  document.querySelector('[data-do=packetStart]').textContent=state.packetName?'Применить стратегию':'Включить zapret';
   document.querySelector('[data-do=packetFetch]').hidden = state.packetReady;
-  document.querySelector('[data-do=packetStart]').hidden = !state.packetReady || !!state.packetName;
+  document.querySelector('[data-do=packetStart]').hidden = !state.packetReady;
   document.querySelector('[data-do=packetStop]').hidden = !state.packetName;
   if (state.packetName) {
     const top = document.querySelector('button[value=start]');

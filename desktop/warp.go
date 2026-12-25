@@ -218,7 +218,8 @@ func applyTunnel(up bool, authorize func(string) error) error {
 		quick = "/usr/local/bin/awg-quick"
 		hash = "/usr/bin/shasum -a 256"
 	}
-	if _, e := os.Stat(quick); e != nil {
+	_, missing := os.Stat(quick)
+	if missing != nil && (!os.IsNotExist(missing) || !up || runtime.GOOS != "linux") {
 		return fmt.Errorf("Установите AmneziaWG Tools · нужен %s", quick)
 	}
 	script := "set -eu\numask 077\nexport PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin\ncd /\nd=" + dir + "\nf=$d/goydpi.conf\n"
@@ -242,6 +243,14 @@ func applyTunnel(up bool, authorize func(string) error) error {
 		data, e = routed(data, readSetting("routes"))
 		if e != nil {
 			return e
+		}
+		if missing != nil {
+			setup, cleanup, err := prepareAWG()
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+			script += setup
 		}
 		file, e := os.CreateTemp("/tmp", "goydpi-")
 		if e != nil {

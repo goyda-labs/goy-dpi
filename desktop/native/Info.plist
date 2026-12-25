@@ -4,7 +4,7 @@
 <key>CFBundleIdentifier</key><string>labs.goyda.GoyDPI</string>
 <key>CFBundleName</key><string>GoyDPI</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>140</string><key>CFBundleShortVersionString</key><string>1.4.0</string>
+<key>CFBundleVersion</key><string>141</string><key>CFBundleShortVersionString</key><string>1.4.1</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
