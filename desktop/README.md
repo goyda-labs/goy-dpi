@@ -1,8 +1,8 @@
 # GoyDPI для macOS и Linux
 
-[Версия 1.3.3 для macOS и Linux](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.3)
+[Версия 1.4.0 для macOS и Linux](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.4.0)
 
-## В тестовой сборке 1.4.0
+## Что нового в 1.4.0
 
 **Telegram через WARP.** В «Обзоре» оставьте флажок **Через WARP** включённым и запустите прокси. Нажмите **В Telegram** и подтвердите подключение в Telegram Desktop. Для этого достаточно сохранённого профиля WARP. Клиент проверит выход и откроет отдельный туннель для реле. Системные маршруты останутся прежними.
 

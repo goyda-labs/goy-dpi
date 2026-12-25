@@ -2,7 +2,7 @@
 
 ![GoyDPI — фирменный знак в бирюзовых и мятных цветах](docs/media/brand-hero-v120.jpg)
 
-GoyDPI помогает подобрать и проверить настройки для вашей сети. На Android отдельные профили хранят настройки для домашнего Wi‑Fi и мобильного интернета. На Windows приложение сравнивает стратегии zapret1 и zapret2. На macOS и Linux доступны tpws и ByeDPI. Все четыре версии поддерживают WARP, DNS и прокси Telegram.
+GoyDPI помогает подобрать и проверить настройки для вашей сети. На Android отдельные профили хранят настройки для домашнего Wi‑Fi и мобильного интернета. На Windows приложение сравнивает стратегии zapret1 и zapret2. На macOS и Linux доступны tpws и ByeDPI с системным TCP. На Linux также можно запустить zapret1 и zapret2 через NFQUEUE. Все четыре версии поддерживают WARP, DNS и прокси Telegram.
 
 [Скачать](#скачивание) · [Установка Linux](#установка-linux) · [Быстрый старт](#быстрый-старт) · [Профили Android](#профили-android) · [Настройки Windows](#настройки-windows) · [Диагностика](#диагностика)
 
@@ -12,10 +12,10 @@ GoyDPI помогает подобрать и проверить настрой�
 | --- | --- | --- |
 | **Android и Android TV 1.3.2** | [APK](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Android.apk) | Android 9 и новее |
 | **Windows 1.3.2** | [Установщик x64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Windows-x64-Setup.exe) · [Портативный EXE](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/GoyDPI-Windows-x64.exe) | Windows 10 или новее, x64, .NET Framework 4.8, права администратора |
-| **macOS 1.3.3** | [Apple Silicon](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.3/goydpi-darwin-arm64.tar.gz) · [Intel](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.3/goydpi-darwin-amd64.tar.gz) | macOS 12+ на Apple Silicon, macOS 14+ на Intel |
-| **Linux 1.3.3** | [x86-64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.3/goydpi-linux-amd64.tar.gz) · [ARM64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.3/goydpi-linux-arm64.tar.gz) | Python 3, GTK 3, PyGObject, WebKit2 4.1 |
+| **macOS 1.4.0** | [Apple Silicon](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.0/goydpi-darwin-arm64.tar.gz) · [Intel](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.0/goydpi-darwin-amd64.tar.gz) | macOS 12+ на Apple Silicon, macOS 14+ на Intel |
+| **Linux 1.4.0** | [Комплект APT x86-64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.0/GoyDPI-1.4.0-Linux-amd64.zip) · [x86-64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.0/goydpi-linux-amd64.tar.gz) · [ARM64](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.0/goydpi-linux-arm64.tar.gz) | Python 3, GTK 3, PyGObject, WebKit2 4.1 |
 
-[Что нового в 1.3.3](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.3) · [Установка и зависимости](desktop/README.md) · [SHA-256 для macOS и Linux](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.3/SHA256SUMS.txt)
+[Что нового в 1.4.0](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.4.0) · [Установка и зависимости](desktop/README.md) · [SHA-256 для macOS и Linux](https://github.com/goyda-labs/goy-dpi/releases/download/v1.4.0/SHA256SUMS.txt)
 
 [Что нового в 1.3.2](https://github.com/goyda-labs/goy-dpi/releases/tag/v1.3.2) · [Все выпуски](https://github.com/goyda-labs/goy-dpi/releases) · [Контрольные суммы SHA‑256](https://github.com/goyda-labs/goy-dpi/releases/download/v1.3.2/SHA256SUMS.txt)
 
@@ -34,8 +34,6 @@ Get-FileHash .\GoyDPI-Android.apk -Algorithm SHA256
 
 </details>
 
-В [тестовой версии для macOS и Linux](desktop/README.md#в-тестовой-сборке-140) появились системные стратегии и отдельный WARP для Telegram. Ссылки выше и скрипт установки ведут на стабильный выпуск.
-
 ## Установка Linux
 
 Скачайте [скрипт установки](install-linux.sh) и запустите его от обычного пользователя. Нужны Bash, curl и Python 3.
@@ -52,18 +50,18 @@ bash install-linux.sh
 
 ## Быстрый старт
 
-**macOS и Linux · 1.3.3**
+**macOS и Linux · 1.4.0**
 
 Клиент открывается в отдельном окне. Для [маршрутов по приложениям](desktop/README.md#маршруты-приложений) выберите **Ещё → WARP → Приложения…**. Для всей системы используйте **WARP**. Верхняя кнопка **Запустить** включает отдельный локальный SOCKS5-прокси на `127.0.0.1:10808`.
 
 1. Откройте `GoyDPI.app` на macOS или GoyDPI из меню приложений Linux. Для запуска из распакованного архива Linux используйте `./GoyDPI.sh`. [Зависимости и сборка](desktop/README.md).
 2. Выберите профиль сети. В **Ещё → WARP** импортируйте свой `.conf` или создайте профиль. При прямой регистрации закрытый ключ создаётся на устройстве. Внешний генератор знает выдаваемый им ключ.
-3. Отключите другие VPN. В **Обзоре** откройте **Автоматически настроить GoyDPI**. Для смены системных маршрутов включите **Подключить WARP после подбора**. Подбор без этой отметки проверяет WARP изолированно.
+3. Отключите другие VPN. В **Обзоре** откройте **Автоматически настроить GoyDPI**. Оставьте включённым **Сравнить и включить лучший режим**. Для сравнения с полным туннелем отметьте **Учитывать системный WARP**. На Linux в параметрах можно добавить zapret1 и zapret2.
 4. В **Тестах** проверьте соединение через систему. Для полного туннеля строка Cloudflare должна показывать `warp=on` или `warp=plus`. Для выборочных маршрутов проверьте адрес назначения через **Маршрут сайта**.
 
 **Важно.** При импорте приложение заменяет AllowedIPs в своей копии на маршрут по умолчанию для адресов профиля. При профиле только с IPv4 трафик IPv6 идёт вне туннеля. Для отдельных подсетей выберите **Ещё → Маршруты и DNS**. Перед выходом нажмите **Отключить**, если хотите остановить системный туннель.
 
-В клиент входят шесть стратегий zapret1 через tpws и две стратегии ByeDPI. Linux дополнительно умеет сравнивать установленные системные службы zapret и zapret2. [Отличия от Windows](desktop/README.md#отличия-от-windows).
+Для системного режима Linux откройте **Стратегии → Загрузить zapret1 и zapret2**. На обеих платформах после запуска локальной стратегии доступен **Системный TCP** через sing-box. Встроенный прокси Telegram может подключаться через отдельный туннель WARP. [Отличия от Windows](desktop/README.md#отличия-от-windows).
 
 **Android и Android TV**
 
