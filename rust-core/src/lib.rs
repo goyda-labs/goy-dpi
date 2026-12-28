@@ -99,7 +99,8 @@ fn handshake(mut client: impl Read + Write, policy: &Policy) -> io::Result<Optio
     client.write_all(&[5, 0])?;
     let [version, cmd, reserved, kind] = read(&mut client)?;
     if version != 5 || reserved != 0 { return reject(&mut client, 1, None); }
-    if cmd != 1 { return reject(&mut client, 7, None); }
+    // Consume the entire known request before rejecting it. Unread bytes
+    // can cause Windows to reset the connection before the reply arrives.
     let host = match kind {
         1 => IpAddr::from(read::<4>(&mut client)?).to_string(),
         4 => IpAddr::from(read::<16>(&mut client)?).to_string(),
@@ -107,14 +108,16 @@ fn handshake(mut client: impl Read + Write, policy: &Policy) -> io::Result<Optio
             let [len] = read(&mut client)?;
             let mut raw = vec![0; len as usize];
             client.read_exact(&mut raw)?;
-            match normalize(&String::from_utf8_lossy(&raw)) {
-                Ok(name) => name,
-                Err(_) => return reject(&mut client, 8, None),
-            }
+            String::from_utf8_lossy(&raw).into_owned()
         }
         _ => return reject(&mut client, 8, None),
     };
     let port = u16::from_be_bytes(read(&mut client)?);
+    if cmd != 1 { return reject(&mut client, 7, None); }
+    let host = match normalize(&host) {
+        Ok(name) => name,
+        Err(_) => return reject(&mut client, 8, None),
+    };
     if port == 0 || policy.blocked(&host)? { return reject(&mut client, 2, None); }
     Ok(Some((host, port)))
 }
@@ -214,9 +217,9 @@ mod wire {
         fn flush(&mut self) -> io::Result<()> { Ok(()) }
     }
     fn run(data: &[u8]) -> (Option<(String,u16)>, Vec<u8>) {
-        let mut s = Stream::default();
-        s.input = io::Cursor::new(data.to_vec());
+        let mut s = Stream { input: io::Cursor::new(data.to_vec()), ..Stream::default() };
         let target = handshake(&mut s, &Policy::parse("deny.test").unwrap()).unwrap();
+        assert_eq!(s.input.position(), data.len() as u64);
         (target, s.output)
     }
     #[test]
@@ -242,8 +245,12 @@ mod wire {
         assert_eq!(bytes, [5,0,5,2,0,1,0,0,0,0,0,0]);
     }
     #[test]
+    fn malformed_domain_consumes_port() {
+        assert_eq!(run(&[5,1,0,5,1,0,3,2,b'.',b'.',0,80]).1[3],8);
+    }
+    #[test]
     fn unsupported() {
-        assert_eq!(run(&[5,1,0,5,3,0,1]).1[3],7);
+        assert_eq!(run(&[5,1,0,5,3,0,1,127,0,0,1,0,80]).1[3],7);
         assert_eq!(run(&[5,1,0,5,1,0,2]).1[3],8);
     }
 }

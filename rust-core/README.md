@@ -1,7 +1,7 @@
 # GoyDPI Core 0.3.0-alpha.1
 ## Быстрая диагностика 0.3.0-alpha.1
 
-В распакованном каталоге Linux x86_64 выполните
+В распакованном пакете macOS Universal или из rust-core/ после release-сборки выполните
 
     python3 feedback.py
 
@@ -27,8 +27,7 @@
 
 В исходном дереве workflow лежит в .github/workflows/core.yml относительно
 корня GoyDPI. Он ожидает проект в rust-core/ и после публикации в GitHub
-запускает автономные проверки на трёх настольных ОС. В архиве для справки
-также есть копия core.yml. Она сама по себе не активирует GitHub Actions.
+запускает автономные проверки на трёх настольных ОС.
 
 
 Экспериментальная Rust-библиотека и локальный SOCKS5 CLI для TCP CONNECT.
@@ -68,10 +67,18 @@ Rust 1.80+ и системный линковщик, внешних crates не�
     python3 tests/smoke.py target/release/goydpi-core
 
 Для готового бинарника выполните python3 tests/smoke.py ./goydpi-core при свободном loopback.
-Сборка Linux x86_64 выполнена rustc 1.97.1 в Ubuntu 26.10, требует glibc и libgcc_s.
-Проверены 14 тестов в памяти и команды CLI check, route, --version.
-Проверка TCP заблокирована средой сборки (EPERM при создании сокета).
-Другие ОС и сборка через Cargo не проверялись.
+На macOS с Command Line Tools запустите из rust-core/
+
+    bash test-macos.command
+
+Для сборки Universal установите обе цели Rust и запустите тот же скрипт упаковки, что и в CI
+
+    rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    bash package-macos.sh
+
+Скрипт проверяет обе архитектуры и подпись ad hoc, запускает диагностику на текущей
+архитектуре и создаёт dist/goydpi-macos-universal.tar.gz и dist/universal-report.json.
+Пакет не нотарифицирован Apple.
 
 ## 0.3.0-alpha.1 — исходящий TCP split
 

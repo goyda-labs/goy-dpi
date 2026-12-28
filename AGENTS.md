@@ -4,12 +4,13 @@
 
 Цель — общее ядро Rust для Linux, macOS, Windows, Android и Android TV. Сохраняй работоспособность клиентов 1.x. Не меняй main без отдельного запроса.
 
-## Состояние после 66a7447
+## Состояние после 0590bd6 и локальной проверки macOS
 
-- 0.3.0-alpha.1. Локальный SOCKS5 TCP, фильтры, разделение записей потока по числовым позициям. Каталог и диагностика на Python. Полная совместимость со сторонними движками не подтверждена.
-- Ubuntu: локальные проверки direct и split прошли. Синхронизация GitHub вернула HTTP 403. После изменения загрузчика повторный онлайн-тест ещё нужен.
-- Следующие проверки: GitHub Actions core.yml, сборка Universal и локальные тесты macOS. Наличие workflow не подтверждает успешную сборку.
-- Из rust-core/ на macOS запускай bash test-macos.command. На Linux: cargo build --release --offline, cargo test --offline, python3 feedback.py. Для проверки внешних источников есть флаг --online.
+- 0.3.0-alpha.1. SOCKS5 TCP CONNECT, фильтры, числовой split, Python-каталог и диагностика. Совместимость со сторонними движками не подтверждена.
+- Actions 52355366842 (66a7447): Ubuntu прошла, macOS упала на lipo, Windows на recv в обоих тестах SOCKS5. Упаковка теперь общая для CI и macOS, lipo проверяет архитектуры по отдельности. Перед отказом для известного типа адреса ядро дочитывает запрос до порта, чтобы избежать сброса TCP при закрытии. Причина Windows пока гипотеза.
+- macOS 27.0.1 arm64, Rust/Cargo 1.99.1, Python 3.14.8, Command Line Tools. Прошли release offline, 15 тестов Rust, 9 Python, Clippy с -D warnings, direct и split. До правки SOCKS5 также прошёл feedback --online (15/15), прежний HTTP 403 с Ubuntu здесь не повторился.
+- Из rust-core/ на Mac: bash test-macos.command, затем bash package-macos.sh (цели rustup см. README). Проверены подпись ad hoc и 14 локальных проверок на arm64 и отдельно для извлечённого x86_64 через Rosetta. Архив в dist/, без нотарификации.
+- Следующий шаг после публикации: проверить новый core.yml на трёх ОС, особенно core-windows-latest/feedback.json. На Ubuntu из rust-core/ повторить cargo build --release --offline, cargo test --offline и python3 feedback.py --online.
 
 ## Завершение работы
 

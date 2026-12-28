@@ -49,25 +49,13 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          set -euo pipefail
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          for arch in aarch64 x86_64; do
-            cargo build --release --offline --target "$arch-apple-darwin"
-          done
-          mkdir -p package/tests
-          lipo -create target/{aarch64,x86_64}-apple-darwin/release/goydpi-core -output package/goydpi-core
-          lipo -verify_arch arm64 x86_64 package/goydpi-core
-          codesign --force --sign - package/goydpi-core
-          codesign --verify package/goydpi-core
-          cp README.md rules.txt examples.txt catalog.py feedback.py package/
-          cp tests/*.py package/tests/
-          (cd package && python3 -B feedback.py --output ../universal-report.json)
-          tar -czf goydpi-macos-universal.tar.gz -C package .
+          bash package-macos.sh
       - uses: actions/upload-artifact@v4
         if: success() && runner.os == 'macOS'
         with:
           name: goydpi-macos-universal
           path: |
-            rust-core/goydpi-macos-universal.tar.gz
-            rust-core/universal-report.json
+            rust-core/dist/goydpi-macos-universal.tar.gz
+            rust-core/dist/universal-report.json
           if-no-files-found: error
