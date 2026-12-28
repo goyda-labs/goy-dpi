@@ -4,16 +4,15 @@
 
 Цель — общее ядро Rust для Linux, macOS, Windows, Android и Android TV. Сохраняй работоспособность клиентов 1.x. Не меняй main без отдельного запроса.
 
-## Состояние после 8d9614c и доработки каталога
+## Состояние ядра на 8828d1f
 
 - 0.3.0-alpha.1. SOCKS5 TCP CONNECT, фильтры, числовой split, Python-каталог и диагностика. Совместимость со сторонними движками не подтверждена.
-- Actions 52355366842 (66a7447): Ubuntu прошла, macOS упала на lipo, Windows на recv в обоих тестах SOCKS5. Упаковка теперь общая для CI и macOS, lipo проверяет архитектуры по отдельности. Перед отказом для известного типа адреса ядро дочитывает запрос до порта, чтобы избежать сброса TCP при закрытии. После исправления Windows и Ubuntu прошли в Actions 52357009104.
-- macOS 27.0.1 arm64, Rust/Cargo 1.99.1, Python 3.14.8, Command Line Tools. Прошли release offline, 15 тестов Rust, 9 Python, Clippy с -D warnings, direct и split. До правки SOCKS5 также прошёл feedback --online (15/15), прежний HTTP 403 с Ubuntu здесь не повторился.
-- Из rust-core/ на Mac: bash test-macos.command, затем bash package-macos.sh (цели rustup см. README). Проверены подпись ad hoc и 14 локальных проверок на arm64 и отдельно для извлечённого x86_64 через Rosetta. Архив в dist/, без нотарификации.
-- Повторный запуск --online получил github_api_quota_403 (остаток анонимной квоты 0). При этом ответе sync теперь прекращает запросы к остальным источникам и сохраняет действующий каталог. Обновлены версии Actions для Node 24.
-- В 52357265534 Ubuntu и macOS Universal прошли, Windows split завершился по таймауту. В тесте увеличены очередь эхо-сервера и таймаут сокетов до 15 с, в отчёт добавлены номера строк. CI Windows требует ещё два успешных прогона каждого режима. Таймауты ядра не менялись.
-- 52357583568: таймаут direct при чтении эхо-ответа в группе из 16 передач (строки 69/45/25). Увеличение таймаута само по себе не помогло. Потоки теперь используют ссылки на общие TcpStream через thread::scope без try_clone.
-- Следующий шаг после публикации: проверить новый core.yml на трёх ОС, особенно core-windows-latest/feedback.json. На Ubuntu из rust-core/ повторить cargo build --release --offline, cargo test --offline и python3 feedback.py --online.
+- GitHub Actions https://github.com/goyda-labs/goy-dpi/actions/runs/52361496956 на 8828d1f полностью прошёл на Ubuntu, Windows и macOS. В каждом feedback и отчёте Universal 14/14 локальных проверок, внешняя проверка отключена. Ранее 52357904076 не получил macOS runner за 15 минут. При нехватке машин повторить core.yml на v2-rust.
+- Упаковка через package-macos.sh общая с CI, lipo проверяет архитектуры отдельно. Проверены подпись ad hoc обеих архитектур архива из CI и 14 тестов извлечённого x86_64 через Rosetta. Нотарификации нет.
+- Windows: перед отказом дочитываем известный формат SOCKS5 до порта. При параллельных передачах иногда зависало чтение эхо-ответа, увеличение таймаута не помогло. С 8828d1f потоки используют общие TcpStream через thread::scope без try_clone. Windows прошла по три прогона direct и split в каждом из двух запусков. Причина таймаута окончательно не доказана. При повторении см. timeout_smoke_lines в core-windows-latest/feedback.json.
+- Локально macOS 27.0.1 arm64, Rust/Cargo 1.99.1, Python 3.14.8, Command Line Tools. Прошли release offline, 15 тестов Rust, 10 Python, строгий Clippy и по пять дополнительных запусков direct и split. Из rust-core/ запускать bash test-macos.command и bash package-macos.sh.
+- В начале сессии feedback.py --online прошёл. Затем GitHub исчерпал анонимную квоту (github_api_quota_403). Теперь sync прекращает запросы после первого такого отказа и сохраняет действующий каталог. Проверено на реальном отказе и в тесте.
+- Следующий шаг на Ubuntu из rust-core/: cargo build --release --offline, cargo test --offline и python3 feedback.py --online после обновления квоты. Следить за повторяемостью Windows CI.
 
 ## Завершение работы
 
