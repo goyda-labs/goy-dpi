@@ -76,6 +76,22 @@ class CatalogTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,code):
                     c.get("https://api.github.com/test")
 
+    def test_shared_quota_stops_sync(self):
+        import io
+        import urllib.error
+        error = urllib.error.HTTPError("url", 403, "Forbidden",
+                                       {"X-RateLimit-Remaining": "0"}, io.BytesIO())
+        with tempfile.TemporaryDirectory() as d, patch("urllib.request.build_opener") as opener:
+            root = Path(d)
+            path = root / "catalog.json"
+            c.save(path, c.catalog({"a": b"--split 1"}))
+            before = path.read_bytes()
+            opener.return_value.open.side_effect = error
+            with self.assertRaisesRegex(ValueError, "byedpi: github_api_quota_403"):
+                c.sync(root, ["byedpi", "zapret"])
+            self.assertEqual(opener.return_value.open.call_count, 1)
+            self.assertEqual(path.read_bytes(), before)
+
     def test_changed_branch(self):
         tree = c.encode(dict(sha="a"*40,tree=[dict(type="blob",path="README.md",size=3,sha="b"*40)]))
         with patch.object(c,"get",side_effect=[tree,b"abc"]):

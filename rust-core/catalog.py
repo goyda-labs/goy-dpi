@@ -105,6 +105,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
         return None
 
+class ApiQuotaExceeded(ValueError):
+    pass
+
 def get(url):
     request = urllib.request.Request(url,headers={"User-Agent":"GoyDPI-catalog/0.3"})
     try:
@@ -119,6 +122,8 @@ def get(url):
             tag = "api" if request.host == "api.github.com" else "raw"
             if error.code in (403,429):
                 if error.headers.get("X-RateLimit-Remaining")=="0":
+                    if tag == "api":
+                        raise ApiQuotaExceeded(f"github_api_quota_{error.code}") from None
                     tag += "_quota"
                 elif b"secondary rate limit" in body:
                     tag += "_secondary"
@@ -191,6 +196,9 @@ def sync(root,sources):
                 atomic(path,encode(new))
         except (OSError,ValueError,KeyError,TypeError) as exc:
             errors.append(f"{source}: {exc}")
+            # Every source needs the same API quota. Keep the published snapshot.
+            if isinstance(exc, ApiQuotaExceeded):
+                break
             new = old
         if new:
             versions[source] = new["tree"]

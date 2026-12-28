@@ -4,12 +4,13 @@
 
 Цель — общее ядро Rust для Linux, macOS, Windows, Android и Android TV. Сохраняй работоспособность клиентов 1.x. Не меняй main без отдельного запроса.
 
-## Состояние после 0590bd6 и локальной проверки macOS
+## Состояние после 8d9614c и доработки каталога
 
 - 0.3.0-alpha.1. SOCKS5 TCP CONNECT, фильтры, числовой split, Python-каталог и диагностика. Совместимость со сторонними движками не подтверждена.
-- Actions 52355366842 (66a7447): Ubuntu прошла, macOS упала на lipo, Windows на recv в обоих тестах SOCKS5. Упаковка теперь общая для CI и macOS, lipo проверяет архитектуры по отдельности. Перед отказом для известного типа адреса ядро дочитывает запрос до порта, чтобы избежать сброса TCP при закрытии. Причина Windows пока гипотеза.
+- Actions 52355366842 (66a7447): Ubuntu прошла, macOS упала на lipo, Windows на recv в обоих тестах SOCKS5. Упаковка теперь общая для CI и macOS, lipo проверяет архитектуры по отдельности. Перед отказом для известного типа адреса ядро дочитывает запрос до порта, чтобы избежать сброса TCP при закрытии. После исправления Windows и Ubuntu прошли в Actions 52357009104.
 - macOS 27.0.1 arm64, Rust/Cargo 1.99.1, Python 3.14.8, Command Line Tools. Прошли release offline, 15 тестов Rust, 9 Python, Clippy с -D warnings, direct и split. До правки SOCKS5 также прошёл feedback --online (15/15), прежний HTTP 403 с Ubuntu здесь не повторился.
 - Из rust-core/ на Mac: bash test-macos.command, затем bash package-macos.sh (цели rustup см. README). Проверены подпись ad hoc и 14 локальных проверок на arm64 и отдельно для извлечённого x86_64 через Rosetta. Архив в dist/, без нотарификации.
+- Повторный запуск --online получил github_api_quota_403 (остаток анонимной квоты 0). При этом ответе sync теперь прекращает запросы к остальным источникам и сохраняет действующий каталог. Обновлены версии Actions для Node 24.
 - Следующий шаг после публикации: проверить новый core.yml на трёх ОС, особенно core-windows-latest/feedback.json. На Ubuntu из rust-core/ повторить cargo build --release --offline, cargo test --offline и python3 feedback.py --online.
 
 ## Завершение работы
