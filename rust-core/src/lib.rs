@@ -76,7 +76,7 @@ fn reply(s: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<(
     s.write_all(&bytes)
 }
 
-fn pump(mut src: TcpStream, mut dst: TcpStream, split: Split) {
+fn pump(mut src: &TcpStream, mut dst: &TcpStream, split: Split) {
     if split.forward(&mut src, &mut dst).is_err() {
         let _ = src.shutdown(Shutdown::Both);
         let _ = dst.shutdown(Shutdown::Both);
@@ -152,11 +152,15 @@ fn session(mut client: TcpStream, policy: &Policy, split: Split) -> io::Result<(
         }
         if split.enabled() { upstream.set_nodelay(true)?; }
         reply(&mut client, 0, Some(upstream.local_addr()?))?;
-        let tx = client.try_clone()?;
-        let rx = upstream.try_clone()?;
-        let worker = thread::Builder::new().spawn(move || pump(tx, rx, split))?;
-        pump(upstream, client, Split::default());
-        let _ = worker.join();
+        // Share the same socket handles across both directions, including
+        // half-close, without duplicating Winsock handles for each transfer.
+        thread::scope(|scope| -> io::Result<()> {
+            let worker = thread::Builder::new()
+                .spawn_scoped(scope, || pump(&client, &upstream, split))?;
+            pump(&upstream, &client, Split::default());
+            let _ = worker.join();
+            Ok(())
+        })?;
         return Ok(());
     }
     reply(&mut client, status, None)
