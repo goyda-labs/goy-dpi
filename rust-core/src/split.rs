@@ -13,14 +13,19 @@ enum Marker {
 }
 
 impl Marker {
-    fn offset(self, bytes: &[u8]) -> Option<usize> {
-        match self {
-            Self::Tls => crate::auto::hello(bytes, 1).then_some(5),
-            Self::Sni => Some(crate::tls::sni(bytes)?.start),
-            Self::MidSni => {
-                let name = crate::tls::sni(bytes)?;
-                (name.len() > 1).then_some(name.start + name.len() / 2)
-            }
+    fn offset(self, bytes: &[u8]) -> Result<Option<usize>, ()> {
+        use crate::tls::{scan, Scan};
+        if self == Self::Tls {
+            return if bytes.len() < 6 && bytes.first() == Some(&22) {
+                Err(())
+            } else {
+                Ok(crate::auto::hello(bytes, 1).then_some(5))
+            };
+        }
+        match scan(bytes) {
+            Scan::Name { start, mid } => Ok(Some(if self == Self::Sni { start } else { mid })),
+            Scan::More => Err(()),
+            Scan::Skip => Ok(None),
         }
     }
 }
@@ -62,13 +67,29 @@ impl FromStr for Split {
     }
 }
 
+fn copy_stream(src: &mut impl Read, dst: &mut impl Write) -> io::Result<u64> {
+    let mut buffer = [0; 65536];
+    let mut count = 0;
+    loop {
+        let n = match src.read(&mut buffer) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            other => other?,
+        };
+        if n == 0 {
+            return Ok(count);
+        }
+        dst.write_all(&buffer[..n])?;
+        count += n as u64;
+    }
+}
+
 impl Split {
     pub fn enabled(&self) -> bool {
         !self.0.is_empty() || self.1.is_some()
     }
 
     pub fn forward(&self, src: &mut impl Read, dst: &mut impl Write) -> io::Result<u64> {
-        self.forward_tracked(src, dst, &mut false)
+        self.forward_tracked(src, dst, &mut false, None)
     }
 
     pub(crate) fn forward_tracked(
@@ -76,21 +97,64 @@ impl Split {
         src: &mut impl Read,
         dst: &mut impl Write,
         applied: &mut bool,
+        socket: Option<&std::net::TcpStream>,
     ) -> io::Result<u64> {
         if let Some(marker) = self.1 {
-            // Do not wait for missing bytes from an incomplete or non-TLS peer.
-            let mut first = [0u8; 16389];
-            let n = loop {
-                match src.read(&mut first) {
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    other => break other?,
+            use std::time::{Duration, Instant};
+            let mut first = [0u8; crate::tls::MAX_WIRE];
+            let mut n = 0;
+            let mut previous = None;
+            let mut until = None;
+            let mut at = None;
+            for _ in 0..64 {
+                if n == first.len() {
+                    break;
                 }
-            };
+                if let Some(deadline) = until {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    if let Some(sock) = socket {
+                        if previous.is_none() {
+                            previous = Some(sock.read_timeout()?);
+                        }
+                        sock.set_read_timeout(Some(deadline - now))?;
+                    }
+                }
+                match src.read(&mut first[n..]) {
+                    Ok(0) => break,
+                    Ok(count) => n += count,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e)
+                        if n != 0
+                            && matches!(
+                                e.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                            ) =>
+                    {
+                        break
+                    }
+                    Err(e) => return Err(e),
+                }
+                match marker.offset(&first[..n]) {
+                    Ok(pos) => {
+                        at = pos;
+                        break;
+                    }
+                    Err(()) => {
+                        until.get_or_insert_with(|| Instant::now() + Duration::from_millis(50));
+                    }
+                }
+            }
+            if let (Some(sock), Some(old)) = (socket, previous) {
+                sock.set_read_timeout(old)?;
+            }
             if n == 0 {
                 return Ok(0);
             }
             let data = &first[..n];
-            if let Some(at) = marker.offset(data) {
+            if let Some(at) = at {
                 dst.write_all(&data[..at])?;
                 dst.flush()?;
                 dst.write_all(&data[at..])?;
@@ -98,7 +162,7 @@ impl Split {
             } else {
                 dst.write_all(data)?;
             }
-            return Ok(n as u64 + io::copy(src, dst)?);
+            return Ok(n as u64 + copy_stream(src, dst)?);
         }
         let mut offset = 0;
         let mut buf = [0; 8192];
@@ -117,7 +181,7 @@ impl Split {
             }
             dst.flush()?;
         }
-        Ok(offset as u64 + io::copy(src, dst)?)
+        Ok(offset as u64 + copy_stream(src, dst)?)
     }
 }
 
@@ -135,6 +199,55 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+    #[test]
+    fn slow_incomplete_record_is_released_without_waiting_for_eof() {
+        use std::{
+            net::{Shutdown, TcpListener, TcpStream},
+            time::Duration,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let old = socket.read_timeout().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                "split:sni"
+                    .parse::<Split>()
+                    .unwrap()
+                    .forward_tracked(&mut &socket, &mut &socket, &mut false, Some(&socket))
+                    .unwrap();
+            });
+            client.write_all(&[22, 3, 1]).unwrap();
+            let mut out = [0; 3];
+            client.read_exact(&mut out).unwrap();
+            assert_eq!(out, [22, 3, 1]);
+            client.shutdown(Shutdown::Write).unwrap();
+        });
+        assert_eq!(socket.read_timeout().unwrap(), old);
+    }
+    #[test]
+    fn split_inside_name_across_records() {
+        let hello = crate::tls::fixture();
+        let mut bytes = hello[..70].to_vec();
+        bytes[4] = 65;
+        bytes.extend([22, 3, 3, 0, 8]);
+        bytes.extend(&hello[70..]);
+        let mut src = bytes[..3].chain(&bytes[3..68]).chain(&bytes[68..]);
+        let mut dst = Sink::default();
+        "split:mid-sni"
+            .parse::<Split>()
+            .unwrap()
+            .forward(&mut src, &mut dst)
+            .unwrap();
+        assert_eq!(dst.0, bytes);
+        assert_eq!(dst.1, [77, 83]);
     }
     #[test]
     fn dynamic_writes_and_passthrough() {
@@ -160,9 +273,10 @@ mod tests {
         "split:sni"
             .parse::<Split>()
             .unwrap()
-            .forward_tracked(&mut src, &mut sink, &mut applied)
+            .forward_tracked(&mut src, &mut sink, &mut applied, None)
             .unwrap();
-        assert!(!applied);
+        assert!(applied);
+        assert_eq!(sink.1, [67, hello.len()]);
         assert_eq!(sink.0, hello);
     }
     #[test]

@@ -48,6 +48,30 @@ def request(cmd, addr, dst, expected):
 def domain(name):
     return bytes([3,len(name)])+name.encode()
 
+def udp_check():
+    with connect() as control, socket.socket(type=socket.SOCK_DGRAM) as client, socket.socket(type=socket.SOCK_DGRAM) as peer:
+        client.bind(("127.0.0.1",0))
+        peer.bind(("127.0.0.1",0))
+        for sock in (client,peer):
+            sock.settimeout(3)
+        control.sendall(bytes([5,1,0,5,3,0,1])+bytes(6))
+        assert receive(control,2)==bytes([5,0])
+        reply=receive(control,10)
+        assert reply[:8]==bytes([5,0,0,1,127,0,0,1])
+        endpoint=("127.0.0.1",int.from_bytes(reply[-2:],"big"))
+        header=bytes(3)+local+peer.getsockname()[1].to_bytes(2,"big")
+        client.sendto(bytes([0,0,1])+header[3:]+b"fragment",endpoint)
+        for data in (b"",bytes(range(256))*5,b"end"):
+            client.sendto(header+data,endpoint)
+            received,remote=peer.recvfrom(4096)
+            assert received==data
+            if not data:
+                with socket.socket(type=socket.SOCK_DGRAM) as stranger:
+                    stranger.sendto(b"not allowed",remote)
+                    stranger.sendto(header+b"wrong client",endpoint)
+            peer.sendto(data,remote)
+            assert client.recvfrom(4096)==(header+data,endpoint)
+
 local = bytes([1,127,0,0,1])
 exe = sys.argv[1]
 with EchoServer(('127.0.0.1',0), Echo) as server:
@@ -62,12 +86,13 @@ with EchoServer(('127.0.0.1',0), Echo) as server:
         request(1,domain('X.Blocked.Example.'),80,2)
         request(1,bytes([1,192,0,2,1]),80,2)
         request(1,local,port,2)
-        request(3,local,target,7)
+        request(2,local,target,7)
+        udp_check()
         request(1,domain('bad..name'),80,8)
         request(1,domain('localhost'),target,0)
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             list(pool.map(lambda _: request(1,local,target,0),range(16)))
-        print('PASS: auth, domain/IP rules, recursion, UDP rejection, malformed host, localhost, 16 transfers')
+        print('PASS: auth, domain/IP rules, recursion, UDP relay and BIND rejection, malformed host, localhost, 16 transfers')
     finally:
         proc.terminate()
         proc.wait(timeout=5)

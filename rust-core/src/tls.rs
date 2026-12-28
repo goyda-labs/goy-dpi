@@ -105,6 +105,91 @@ pub fn sni(data: &[u8]) -> Option<Range<usize>> {
     found
 }
 
+pub(crate) const MAX_WIRE: usize = 16384 + 16 * 5;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Scan {
+    More,
+    Skip,
+    Name { start: usize, mid: usize },
+}
+
+// Translate positions in the concatenated handshake to original TCP offsets.
+// Do not merge records on the common path. Record headers are never rewritten.
+pub(crate) fn scan(data: &[u8]) -> Scan {
+    if data.first() != Some(&22) {
+        return Scan::Skip;
+    }
+    let mut offset = 0;
+    let mut merged = Vec::new();
+    let mut segments = [(0usize, 0usize); 16];
+    let mut payload = 0;
+    for i in 0..segments.len() {
+        let rest = &data[offset..];
+        if rest.len() < 5 {
+            return Scan::More;
+        }
+        if rest[0] != 22 || rest[1] != 3 || rest[2] > 3 {
+            return Scan::Skip;
+        }
+        let size = u16::from_be_bytes([rest[3], rest[4]]) as usize;
+        if size == 0 || size > 16384 {
+            return Scan::Skip;
+        }
+        let end = rest.len().min(5 + size);
+        let chunk = &rest[5..end];
+        if i == 0 && chunk.first().is_some_and(|b| *b != 1) {
+            return Scan::Skip;
+        }
+        segments[i] = (payload, offset + 5);
+        payload += chunk.len();
+        if payload > 16384 {
+            return Scan::Skip;
+        }
+        let candidate = if i == 0 {
+            rest
+        } else {
+            if merged.is_empty() {
+                merged.extend_from_slice(&data[..offset]);
+            }
+            merged.extend_from_slice(chunk);
+            let declared = (payload + size - chunk.len()).min(16384) as u16;
+            merged[3..5].copy_from_slice(&declared.to_be_bytes());
+            merged.as_slice()
+        };
+        if let Some(name) = sni(candidate) {
+            if name.len() < 2 {
+                return Scan::Skip;
+            }
+            let wire = |pos: usize| {
+                let logical = pos - 5;
+                let (base, raw) = segments[..=i]
+                    .iter()
+                    .rev()
+                    .find(|(b, _)| *b <= logical)
+                    .unwrap();
+                raw + (logical - base)
+            };
+            return Scan::Name {
+                start: wire(name.start),
+                mid: wire(name.start + name.len() / 2),
+            };
+        }
+        if payload >= 4 {
+            let required =
+                4 + u32::from_be_bytes([0, candidate[6], candidate[7], candidate[8]]) as usize;
+            if required > 16384 || payload >= required {
+                return Scan::Skip;
+            }
+        }
+        if chunk.len() < size {
+            return Scan::More;
+        }
+        offset += end;
+    }
+    Scan::Skip
+}
+
 #[cfg(test)]
 pub(crate) fn fixture() -> Vec<u8> {
     let mut data = vec![22, 3, 1, 0, 0, 1, 0, 0, 0, 3, 3];
@@ -121,6 +206,34 @@ pub(crate) fn fixture() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn all_record_boundaries_map_to_original_bytes() {
+        let raw = fixture();
+        for boundary in 6..raw.len() {
+            let mut wire = raw[..boundary].to_vec();
+            wire[4] = (boundary - 5) as u8;
+            wire.extend([22, 3, 3, 0, (raw.len() - boundary) as u8]);
+            wire.extend(&raw[boundary..]);
+            let mapped = |n| if n >= boundary { n + 5 } else { n };
+            assert_eq!(
+                scan(&wire),
+                Scan::Name {
+                    start: mapped(67),
+                    mid: mapped(72)
+                },
+                "boundary {boundary}"
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_record_count() {
+        let mut bytes = Vec::new();
+        for b in &fixture()[5..21] {
+            bytes.extend([22, 3, 3, 0, 1, *b]);
+        }
+        assert_eq!(scan(&bytes), Scan::Skip);
+    }
     #[test]
     fn large_trailing_extension_can_span_tcp_segments() {
         let mut data = fixture();

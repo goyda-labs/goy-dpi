@@ -60,7 +60,7 @@ impl Selector {
         sni: bool,
     ) {
         // Learn only from TLS handshakes, never from arbitrary application data.
-        if !hello(sent, 1) {
+        if !hello(sent, 1) && !(sni && sent.starts_with(&[22, 3])) {
             return;
         }
         let success = hello(received, 2);
@@ -101,7 +101,7 @@ impl Selector {
                 _ => Mode::Direct,
             }
         };
-        if next == Mode::Direct {
+        if next == Mode::Direct && !success {
             table.remove(host);
             return;
         }
@@ -139,6 +139,8 @@ pub(crate) struct Prefix {
     bytes: [u8; 6],
     len: usize,
     pub sni: bool,
+    pending: Vec<u8>,
+    reads: u8,
 }
 
 impl Prefix {
@@ -152,8 +154,29 @@ impl<R: Read> Read for Observe<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.0.read(buf)?;
         let prefix = &mut self.1;
-        if self.2 && prefix.len == 0 && n >= 6 && buf[5] == 1 {
-            prefix.sni = crate::tls::sni(&buf[..n]).is_some();
+        if self.2 && n != 0 {
+            use crate::tls::{scan, Scan, MAX_WIRE};
+            let limit = n.min(MAX_WIRE - prefix.pending.len());
+            let state = if prefix.pending.is_empty() {
+                scan(&buf[..limit])
+            } else {
+                prefix.pending.extend_from_slice(&buf[..limit]);
+                scan(&prefix.pending)
+            };
+            prefix.reads += 1;
+            if state == Scan::More
+                && prefix.reads < 64
+                && prefix.pending.len() < MAX_WIRE
+                && n < MAX_WIRE
+            {
+                if prefix.pending.is_empty() {
+                    prefix.pending.extend_from_slice(&buf[..limit]);
+                }
+            } else {
+                prefix.sni = matches!(state, Scan::Name { .. });
+                prefix.pending = Vec::new();
+                self.2 = false;
+            }
         }
         if prefix.len < prefix.bytes.len() {
             let take = n.min(prefix.bytes.len() - prefix.len);
@@ -167,6 +190,28 @@ impl<R: Read> Read for Observe<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn observe_fragmented_hello_and_tolerate_direct_disconnect() {
+        let hello = crate::tls::fixture();
+        let mut reader = Observe(hello.as_slice(), Prefix::default(), true);
+        let mut dst = [0; 3];
+        while reader.read(&mut dst).unwrap() > 0 {}
+        assert!(reader.1.sni);
+        let s = Selector::default();
+        let host = "test.example";
+        s.update(
+            host,
+            Mode::Direct,
+            false,
+            &hello,
+            &[22, 3, 3, 0, 9, 2],
+            true,
+        );
+        s.update(host, Mode::Direct, false, &hello, &[], true);
+        assert_eq!(s.choose(host), Mode::Direct);
+        s.update(host, Mode::Direct, false, &hello, &[], true);
+        assert_eq!(s.choose(host), Mode::Sni);
+    }
     #[test]
     fn adaptive_packet_sni_requires_observed_name() {
         let s = Selector::default();
@@ -199,6 +244,9 @@ mod tests {
         s.update(h, Mode::Sni, true, &data, &ok, false);
         assert_eq!(s.choose(h), Mode::Direct);
         s.update(h, Mode::Direct, true, &data, &[], true);
+        assert_eq!(s.choose(h), Mode::Direct);
+        s.update(h, Mode::Direct, true, &data, &[], true);
+        assert_eq!(s.choose(h), Mode::Sni);
         s.update(h, Mode::Sni, true, &data, &[], false);
         assert_eq!(s.choose(h), Mode::Split1);
     }

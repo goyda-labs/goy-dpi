@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod auto;
+mod udp;
 use auto::{Mode, Observe, Prefix, Selector};
 mod lists;
 pub mod packet;
@@ -44,6 +45,7 @@ enum Hook {
 #[derive(Default)]
 pub struct Policy {
     denied: HashSet<String>,
+    denied_ips: HashSet<IpAddr>,
     lists: Option<lists::Lists>,
     selector: Option<Selector>,
     packet: Option<Hook>,
@@ -77,9 +79,11 @@ impl Policy {
         for (i, line) in text.lines().enumerate() {
             let rule = line.split('#').next().unwrap().trim();
             if !rule.is_empty() {
-                policy.denied.insert(normalize(rule).map_err(|_| {
+                let name=normalize(rule).map_err(|_| {
                     io::Error::new(io::ErrorKind::InvalidData, format!("invalid rule at line {}", i+1))
-                })?);
+                })?;
+                if let Ok(ip)=name.parse::<IpAddr>(){policy.denied_ips.insert(ip);}
+                policy.denied.insert(name);
             }
         }
         Ok(policy)
@@ -117,14 +121,15 @@ fn reply(s: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<(
 }
 
 fn pump(mut src: &TcpStream, mut dst: &TcpStream, split: Split, observe: bool, probe_client: bool) -> Prefix {
+    let socket = src;
     let (result, prefix) = if observe {
         let mut reader = Observe(src, Prefix::default(), !split.enabled());
         let mut applied=false;
-        let result=split.forward_tracked(&mut reader, &mut dst, &mut applied);
+        let result=split.forward_tracked(&mut reader, &mut dst, &mut applied,Some(src));
         if split.enabled(){reader.1.sni=applied;}
         (result,reader.1)
     } else {
-        (split.forward(&mut src, &mut dst), Prefix::default())
+        (split.forward_tracked(&mut src, &mut dst,&mut false,Some(socket)), Prefix::default())
     };
     // curl closes the diagnostic socket after the response or its timeout.
     // Normal SOCKS clients retain full TCP half-close support.
@@ -137,12 +142,18 @@ fn pump(mut src: &TcpStream, mut dst: &TcpStream, split: Split, observe: bool, p
     prefix
 }
 
-fn reject(client: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<Option<(String, u16)>> {
+#[derive(Debug,PartialEq)]
+enum Request {
+    Tcp(String,u16),
+    Udp(String,u16),
+}
+
+fn reject(client: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<Option<Request>> {
     reply(client, code, addr)?;
     Ok(None)
 }
 
-fn handshake(mut client: impl Read + Write, policy: &Policy) -> io::Result<Option<(String, u16)>> {
+fn handshake(mut client: impl Read + Write, policy: &Policy) -> io::Result<Option<Request>> {
     let [version, n] = read(&mut client)?;
     if version != 5 { return Err(invalid()); }
     let mut methods = vec![0; n as usize];
@@ -165,13 +176,14 @@ fn handshake(mut client: impl Read + Write, policy: &Policy) -> io::Result<Optio
         _ => return reject(&mut client, 8, None),
     };
     let port = u16::from_be_bytes(read(&mut client)?);
-    if cmd != 1 { return reject(&mut client, 7, None); }
+    if cmd != 1 && cmd != 3 { return reject(&mut client, 7, None); }
     let host = match normalize(&host) {
         Ok(name) => name,
         Err(_) => return reject(&mut client, 8, None),
     };
+    if cmd == 3 { return Ok(Some(Request::Udp(host,port))); }
     if port == 0 || policy.blocked(&host)? { return reject(&mut client, 2, None); }
-    Ok(Some((host, port)))
+    Ok(Some(Request::Tcp(host, port)))
 }
 
 /// One diagnostic tunnel, restricted to the specified HTTPS endpoint.
@@ -198,7 +210,14 @@ fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mu
     let limit = Some(Duration::from_secs(10));
     client.set_read_timeout(limit)?;
     client.set_write_timeout(limit)?;
-    let Some((host, port)) = handshake(&mut client, policy)? else { return Ok(()); };
+    let (host,port)=match handshake(&mut client,policy)? {
+        None=>return Ok(()),
+        Some(Request::Tcp(host,port))=>(host,port),
+        Some(Request::Udp(host,port))=>{
+            if probe.is_some() {return reply(&mut client,7,None);}
+            return udp::associate(client,policy,&host,port);
+        }
+    };
     let addrs = if let Some(test) = &probe {
         if host != test.host || port != 443 { return reply(&mut client, 2, None); }
         vec![SocketAddr::from((test.address, port))].into_iter()
@@ -371,7 +390,7 @@ mod wire {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.output.write(buf) }
         fn flush(&mut self) -> io::Result<()> { Ok(()) }
     }
-    fn run(data: &[u8]) -> (Option<(String,u16)>, Vec<u8>) {
+    fn run(data: &[u8]) -> (Option<Request>, Vec<u8>) {
         let mut s = Stream { input: io::Cursor::new(data.to_vec()), ..Stream::default() };
         let target = handshake(&mut s, &Policy::parse("deny.test").unwrap()).unwrap();
         assert_eq!(s.input.position(), data.len() as u64);
@@ -381,14 +400,14 @@ mod wire {
     fn auth() { assert_eq!(run(&[5,1,2]), (None,vec![5,255])); }
     #[test]
     fn ipv4() {
-        assert_eq!(run(&[5,1,0,5,1,0,1,127,0,0,1,1,187]), (Some(("127.0.0.1".into(),443)),vec![5,0]));
+        assert_eq!(run(&[5,1,0,5,1,0,1,127,0,0,1,1,187]), (Some(Request::Tcp("127.0.0.1".into(),443)),vec![5,0]));
     }
     #[test]
     fn ipv6() {
         let mut data = vec![5,1,0,5,1,0,4];
         data.extend([0;15]);
         data.extend([1,0,80]);
-        assert_eq!(run(&data).0, Some(("::1".into(),80)));
+        assert_eq!(run(&data).0, Some(Request::Tcp("::1".into(),80)));
     }
     #[test]
     fn domain_denied() {
@@ -404,8 +423,12 @@ mod wire {
         assert_eq!(run(&[5,1,0,5,1,0,3,2,b'.',b'.',0,80]).1[3],8);
     }
     #[test]
+    fn udp_unspecified_client() {
+        assert_eq!(run(&[5,1,0,5,3,0,1,0,0,0,0,0,0]).0,Some(Request::Udp("0.0.0.0".into(),0)));
+    }
+    #[test]
     fn unsupported() {
-        assert_eq!(run(&[5,1,0,5,3,0,1,127,0,0,1,0,80]).1[3],7);
+        assert_eq!(run(&[5,1,0,5,2,0,1,127,0,0,1,0,80]).1[3],7);
         assert_eq!(run(&[5,1,0,5,1,0,2]).1[3],8);
     }
 }

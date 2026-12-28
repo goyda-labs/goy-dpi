@@ -84,6 +84,9 @@ jobs:
           }
           if ((Get-AuthenticodeSignature WinDivert64.sys).Status -ne 'Valid') { throw 'Invalid driver signature' }
           .\goydpi-core.exe --version
+      - name: Measure TCP loopback throughput
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.check_driver
+        run: python tests/throughput.py target/release/goydpi-core.exe --mib 512 --runs 7
       - name: Check on-demand driver and TCP reassembly on loopback
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.check_driver
         shell: pwsh

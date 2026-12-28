@@ -8,6 +8,12 @@
 
 Пока не запускать сборки macOS в GitHub Actions из-за очередей. Проверять macOS локально из rust-core/ командами bash test-macos.command и bash package-macos.sh. В core.yml по умолчанию только Windows и Ubuntu. Ручной параметр include_macos оставлять выключенным до отдельной просьбы пользователя. Не перезапускать старые workflow с macOS.
 
+## UDP, фрагменты TLS и скорость после 83e4b10
+
+- SOCKS5 UDP ASSOCIATE, привязка клиента, проверка правил, ограничение ответов по адресам и времени. QUIC проходит без изменения. На Mac tests/quic_local.py с aioquic и OpenSSL проверил сертификат localhost и возврат 1 МиБ. SOCKS5 FRAG не поддерживается. Нет пакетных стратегий QUIC.
+- Потоковый SNI учитывает несколько чтений TCP и записей TLS. Дочитывание в прокси ограничено 50 мс, 16 записями и 64 чтениями. WinDivert пока работает только с первым сегментом. Подтверждённый direct тоже переносит один обрыв. На Mac прошли 45 тестов Rust и 16 проверок feedback.
+- Буфер передачи 64 КиБ. Воспроизведение: python3 tests/throughput.py target/release/goydpi-core --mib 512 --runs 7. Медиана loopback на Apple M3 для direct выросла с 29,0/32,0 до 66,7/72,9 Гбит/с на отправку/приём. Это не замер сети провайдера. Ручной CI check_driver запускает также TCP-бенчмарк Windows.
+
 ## Динамические позиции c93f9f9
 
 - CI 52369514409 и 52369518057 прошли на Windows и Ubuntu. Второй запуск реально загрузил WinDivert и проверил FirstByte и MidSni с восстановлением 128 байт на loopback. Windows ZIP сверен с отчётом CI и комплектом WinDivert. На macOS локально проверены ARM64 и x86_64 через Rosetta, подпись Universal.
