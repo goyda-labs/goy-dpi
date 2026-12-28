@@ -3,6 +3,7 @@ mod auto;
 use auto::{Mode, Observe, Prefix, Selector};
 mod lists;
 pub mod packet;
+pub mod tls;
 mod split;
 pub use split::Split;
 use std::{
@@ -46,6 +47,7 @@ pub struct Policy {
     lists: Option<lists::Lists>,
     selector: Option<Selector>,
     packet: Option<Hook>,
+    sni_hook: Option<VerifiedPacketHook>,
 }
 
 impl Policy {
@@ -62,6 +64,11 @@ impl Policy {
     /// The hook signals only after both segments have been sent in full.
     pub fn with_verified_packet_hook(mut self, hook: VerifiedPacketHook) -> Self {
         self.packet = Some(Hook::Verified(hook));
+        self
+    }
+
+    pub fn with_sni_packet_hook(mut self, hook: VerifiedPacketHook) -> Self {
+        self.sni_hook = Some(hook);
         self
     }
 
@@ -111,8 +118,11 @@ fn reply(s: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<(
 
 fn pump(mut src: &TcpStream, mut dst: &TcpStream, split: Split, observe: bool, probe_client: bool) -> Prefix {
     let (result, prefix) = if observe {
-        let mut reader = Observe(src, Prefix::default());
-        (split.forward(&mut reader, &mut dst), reader.1)
+        let mut reader = Observe(src, Prefix::default(), !split.enabled());
+        let mut applied=false;
+        let result=split.forward_tracked(&mut reader, &mut dst, &mut applied);
+        if split.enabled(){reader.1.sni=applied;}
+        (result,reader.1)
     } else {
         (split.forward(&mut src, &mut dst), Prefix::default())
     };
@@ -230,6 +240,7 @@ fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mu
             None => Mode::Direct,
         };
         let split = match mode {
+            Mode::Sni => "split:mid-sni".parse().unwrap(),
             Mode::Split1 => "split:1".parse().unwrap(),
             Mode::Split2 => "split:2".parse().unwrap(),
             _ if selected => split,
@@ -237,7 +248,12 @@ fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mu
         };
         let mut receipt = None;
         let mut guard = None;
-        if let (Mode::Packet, Some(hook)) = (mode, packet) {
+        let hook = match mode {
+            Mode::Packet => packet,
+            Mode::PacketSni => policy.sni_hook.map(Hook::Verified),
+            _ => None,
+        };
+        if let Some(hook) = hook {
             let attached = match hook {
                 Hook::Legacy(attach) => attach(&upstream),
                 Hook::Verified(attach) => {
@@ -261,10 +277,12 @@ fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mu
         if let Some(test) = &mut probe {
             test.strategy = match mode {
                 Mode::Direct => "direct",
+                Mode::Sni => "split:mid-sni",
                 Mode::Split1 => "split:1",
                 Mode::Split2 => "split:2",
                 Mode::Packet if guard.is_some() => "packet",
-                Mode::Packet => "fallback-direct",
+                Mode::PacketSni if guard.is_some() => "packet-sni",
+                Mode::Packet | Mode::PacketSni => "fallback-direct",
             };
         }
         if split.enabled() { upstream.set_nodelay(true)?; }
@@ -280,12 +298,16 @@ fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mu
             // Join the packet worker before reading its non-blocking receipt.
             drop(guard);
             let confirmed = receipt.map(|rx| rx.try_recv().is_ok());
-            if let Some(test) = probe { test.packet_sent = confirmed == Some(true); }
+            if let Some(test) = probe {
+                test.packet_sent = confirmed == Some(true);
+                if mode==Mode::Sni && !sent.sni {test.strategy="fallback-direct";}
+            }
             if let Some(selector) = adaptive {
-                if mode == Mode::Packet && confirmed == Some(false) {
+                if matches!(mode, Mode::Packet | Mode::PacketSni) && confirmed == Some(false) {
                     selector.reset_packet(&key);
                 } else {
-                    selector.observe(&key, mode, packet.is_some(), sent.bytes(), received.bytes());
+                    let sni = sent.sni && (mode != Mode::Packet || policy.sni_hook.is_some());
+                    selector.update(&key, mode, packet.is_some(), sent.bytes(), received.bytes(), sni);
                 }
             }
             Ok(())

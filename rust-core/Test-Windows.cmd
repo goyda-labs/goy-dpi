@@ -4,7 +4,7 @@ cd /d "%~dp0" || exit /b 1
 title GoyDPI Core - Windows network check
 echo WinDivert loopback test and HTTPS comparison
 echo example.org / www.youtube.com / discord.com
-echo Four rounds. Reports stay in this folder. WinDivert64.sys will be loaded if needed after UAC approval.
+echo Six rounds. Reports stay in this folder. WinDivert64.sys will be loaded if needed after UAC approval.
 if not exist ".\goydpi-core.exe" (
   echo Extract the entire ZIP before starting this test.
   pause

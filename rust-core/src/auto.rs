@@ -8,9 +8,11 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Mode {
     Direct,
+    Sni,
     Split1,
     Split2,
     Packet,
+    PacketSni,
 }
 
 struct Entry {
@@ -37,20 +39,34 @@ impl Selector {
         let mut table = self.0.lock().unwrap();
         if table
             .get(host)
-            .is_some_and(|entry| entry.mode == Mode::Packet)
+            .is_some_and(|entry| matches!(entry.mode, Mode::Packet | Mode::PacketSni))
         {
             table.remove(host);
         }
     }
 
-    pub fn observe(&self, host: &str, mode: Mode, packet: bool, sent: &[u8], received: &[u8]) {
+    #[cfg(test)]
+    fn observe(&self, host: &str, mode: Mode, packet: bool, sent: &[u8], received: &[u8]) {
+        self.update(host, mode, packet, sent, received, false);
+    }
+
+    pub fn update(
+        &self,
+        host: &str,
+        mode: Mode,
+        packet: bool,
+        sent: &[u8],
+        received: &[u8],
+        sni: bool,
+    ) {
         // Learn only from TLS handshakes, never from arbitrary application data.
         if !hello(sent, 1) {
             return;
         }
         let success = hello(received, 2);
         let alert = matches!(received, [21, 3, 0..=3, 0, 2, 2, ..]);
-        if !success && !received.is_empty() && !alert {
+        let missed = mode == Mode::Sni && !sni;
+        if !missed && !success && !received.is_empty() && !alert {
             return;
         }
         let mut table = self.0.lock().unwrap();
@@ -59,7 +75,7 @@ impl Selector {
         }
         // One silent disconnect can be a transient network failure.
         // A fatal TLS alert, however, advances immediately.
-        if received.is_empty() {
+        if !missed && received.is_empty() {
             if let Some(entry) = table.get_mut(host) {
                 if entry.confirmed {
                     entry.confirmed = false;
@@ -67,13 +83,21 @@ impl Selector {
                 }
             }
         }
-        let next = if success {
+        let next = if missed {
+            if success {
+                Mode::Direct
+            } else {
+                Mode::Split1
+            }
+        } else if success {
             mode
         } else {
             match mode {
-                Mode::Direct => Mode::Split1,
+                Mode::Direct if sni => Mode::Sni,
+                Mode::Direct | Mode::Sni => Mode::Split1,
                 Mode::Split1 => Mode::Split2,
                 Mode::Split2 if packet => Mode::Packet,
+                Mode::Packet if sni => Mode::PacketSni,
                 _ => Mode::Direct,
             }
         };
@@ -114,6 +138,7 @@ pub(crate) fn hello(data: &[u8], kind: u8) -> bool {
 pub(crate) struct Prefix {
     bytes: [u8; 6],
     len: usize,
+    pub sni: bool,
 }
 
 impl Prefix {
@@ -122,11 +147,14 @@ impl Prefix {
     }
 }
 
-pub(crate) struct Observe<R>(pub R, pub Prefix);
+pub(crate) struct Observe<R>(pub R, pub Prefix, pub bool);
 impl<R: Read> Read for Observe<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.0.read(buf)?;
         let prefix = &mut self.1;
+        if self.2 && prefix.len == 0 && n >= 6 && buf[5] == 1 {
+            prefix.sni = crate::tls::sni(&buf[..n]).is_some();
+        }
         if prefix.len < prefix.bytes.len() {
             let take = n.min(prefix.bytes.len() - prefix.len);
             prefix.bytes[prefix.len..prefix.len + take].copy_from_slice(&buf[..take]);
@@ -140,9 +168,44 @@ impl<R: Read> Read for Observe<R> {
 mod tests {
     use super::*;
     #[test]
+    fn adaptive_packet_sni_requires_observed_name() {
+        let s = Selector::default();
+        let data = crate::tls::fixture();
+        let h = "example.org";
+        for mode in [
+            Mode::Direct,
+            Mode::Sni,
+            Mode::Split1,
+            Mode::Split2,
+            Mode::Packet,
+        ] {
+            assert_eq!(s.choose(h), mode);
+            s.update(h, mode, true, &data, &[], true);
+        }
+        assert_eq!(s.choose(h), Mode::PacketSni);
+        s.reset_packet(h);
+        assert_eq!(s.choose(h), Mode::Direct);
+    }
+    #[test]
+    fn prefer_sni_only_when_observed_and_applied() {
+        let s = Selector::default();
+        let data = crate::tls::fixture();
+        let h = "example.org";
+        let ok = [22, 3, 3, 0, 9, 2];
+        s.update(h, Mode::Direct, true, &data, &[], true);
+        assert_eq!(s.choose(h), Mode::Sni);
+        s.update(h, Mode::Sni, true, &data, &ok, true);
+        assert_eq!(s.choose(h), Mode::Sni);
+        s.update(h, Mode::Sni, true, &data, &ok, false);
+        assert_eq!(s.choose(h), Mode::Direct);
+        s.update(h, Mode::Direct, true, &data, &[], true);
+        s.update(h, Mode::Sni, true, &data, &[], false);
+        assert_eq!(s.choose(h), Mode::Split1);
+    }
+    #[test]
     fn fragmented_prefix_does_not_change_stream() {
         let bytes = b"abcdefghijkl";
-        let mut reader = Observe(&bytes[..], Prefix::default());
+        let mut reader = Observe(&bytes[..], Prefix::default(), true);
         let mut output = [0; 12];
         for chunk in output.chunks_mut(2) {
             reader.read_exact(chunk).unwrap();

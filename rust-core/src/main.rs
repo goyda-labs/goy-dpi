@@ -2,15 +2,16 @@ mod compare;
 #[cfg(all(target_os="windows",target_arch="x86_64"))]
 mod divert;
 
-fn packet_policy(policy: Policy) -> std::io::Result<Policy> {
+fn packet_policy(policy:Policy)->std::io::Result<Policy>{packet_mode(policy,false)}
+fn packet_mode(policy: Policy, sni:bool) -> std::io::Result<Policy> {
     #[cfg(all(target_os="windows",target_arch="x86_64"))]
     {
         divert::check()?;
-        Ok(policy.with_verified_packet_hook(divert::attach))
+        Ok(policy.with_verified_packet_hook(if sni {divert::attach_sni} else {divert::attach}).with_sni_packet_hook(divert::attach_sni))
     }
     #[cfg(not(all(target_os="windows",target_arch="x86_64")))]
     {
-        let _ = policy;
+        let _ = (policy,sni);
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"packet mode requires Windows x64 and WinDivert 2.2"))
     }
 }
@@ -68,6 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let policy = load(file)?;
             let (policy, split) = match args.get(3).map(String::as_str).unwrap_or("direct") {
                 "auto" => (policy.adaptive(), Split::default()),
+                "packet-sni" => (packet_mode(policy,true)?, Split::default()),
                 "packet" => (packet_policy(policy)?, Split::default()),
                 "auto-packet" => (packet_policy(policy)?.adaptive(), Split::default()),
                 plan => (policy, plan.parse()?),
@@ -76,7 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("SOCKS5 {}", socket.local_addr()?);
             serve_with(socket, policy, split)?;
         }
-        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | compare [--install-driver] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | serve FILE PORT [direct|split:N,N|auto|packet|auto-packet]"),
+        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | compare [--install-driver] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | serve FILE PORT [direct|split:N,N|split:tls|split:sni|split:mid-sni|auto|packet|packet-sni|auto-packet]"),
         _ => return Err("invalid arguments, see --help".into()),
     }
     Ok(())

@@ -8,6 +8,12 @@
 
 Пока не запускать сборки macOS в GitHub Actions из-за очередей. Проверять macOS локально из rust-core/ командами bash test-macos.command и bash package-macos.sh. В core.yml по умолчанию только Windows и Ubuntu. Ручной параметр include_macos оставлять выключенным до отдельной просьбы пользователя. Не перезапускать старые workflow с macOS.
 
+## Динамические позиции после 2a35d9c
+
+- В rust-core/src/tls.rs разбор SNI без копирования имени. Новые планы split:tls, split:sni, split:mid-sni и Windows packet-sni. Полный первый TLS record должен поместиться в первое чтение или первый сегмент соответственно. Нет сборки ClientHello из нескольких записей и доступа к внутреннему имени ECH.
+- auto добавляет split:mid-sni при наличии имени. auto-packet может выбрать packet-sni после packet. Проверка Windows теперь делает шесть раундов, packet-check проверяет обе позиции. Локально 36 тестов Rust и 16 проверок feedback. Отдельно cargo test --offline --release bench_sni -- --ignored --nocapture измеряет разбор, не скорость сети.
+- Следующие проверки — действующая сеть Windows и сравнительный тест пропускной способности. Не считать успех loopback доказательством доступности сайтов.
+
 ## Диагностика Windows на 2faaeef
 
 - Actions 52368020602 (Windows Server 2025) реально проверил подпись SYS, запуск WinDivert по требованию, фильтр loopback, отправку двух сегментов в обратном порядке и сборку 128 байт. Проверка запускалась из распакованного архива через packet-check --install-driver. Это синтетический ClientHello. Графический UAC и сравнение трёх режимов на сайтах через Windows 10/11 пока не проверены.

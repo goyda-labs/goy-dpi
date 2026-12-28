@@ -11,7 +11,7 @@ use std::{
 
 const SITES: [&str; 3] = ["example.org", "www.youtube.com", "discord.com"];
 const MODES: [&str; 3] = ["direct", "packet", "auto-packet"];
-const ROUNDS: usize = 4;
+const ROUNDS: usize = 6;
 
 #[derive(Default)]
 struct Sample {
@@ -28,7 +28,7 @@ impl Sample {
             "error"
         } else if self.strategy == "fallback-direct" || self.strategy == "none" {
             "fallback"
-        } else if self.strategy == "packet" && !self.sent {
+        } else if matches!(self.strategy, "packet" | "packet-sni") && !self.sent {
             "unconfirmed"
         } else if (200..400).contains(&self.code) {
             "ok"
@@ -170,7 +170,7 @@ pub fn run(install: bool) -> io::Result<()> {
     let mut summary = File::create_new(format!("comparison-{stamp}.txt"))?;
     writeln!(
         summary,
-        "GoyDPI {} - HTTPS HEAD, four rounds, first byte in ms",
+        "GoyDPI {} - HTTPS HEAD, {ROUNDS} rounds, first byte in ms",
         env!("CARGO_PKG_VERSION")
     )?;
     println!("Report: {name}");

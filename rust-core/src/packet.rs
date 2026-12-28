@@ -9,16 +9,32 @@ pub enum Outcome {
     Failed,
 }
 
-/// Prepare both segments before sending either. If only the tail was sent,
-/// retry the missing head once. Never send an overlapping full packet after
-/// a successful tail injection. TCP can retransmit a missing head itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    FirstByte,
+    MidSni,
+}
+
 pub fn deliver<A: Copy>(
     raw: &[u8],
     address: A,
     prepare: impl Fn(&mut [u8], &mut A) -> bool,
     send: impl Fn(&[u8], &A) -> bool,
 ) -> Outcome {
-    let Some([mut first, mut rest]) = segment(raw) else {
+    deliver_at(raw, address, Position::FirstByte, prepare, send)
+}
+
+/// Prepare both segments before sending either. If only the tail was sent,
+/// retry the missing head once. Never send an overlapping full packet after
+/// a successful tail injection. TCP can retransmit a missing head itself.
+pub fn deliver_at<A: Copy>(
+    raw: &[u8],
+    address: A,
+    position: Position,
+    prepare: impl Fn(&mut [u8], &mut A) -> bool,
+    send: impl Fn(&[u8], &A) -> bool,
+) -> Outcome {
+    let Some([mut first, mut rest]) = segment_at(raw, position) else {
         return if send(raw, &address) {
             Outcome::Unchanged
         } else {
@@ -41,6 +57,10 @@ pub fn deliver<A: Copy>(
 }
 
 pub fn segment(raw: &[u8]) -> Option<[Vec<u8>; 2]> {
+    segment_at(raw, Position::FirstByte)
+}
+
+pub fn segment_at(raw: &[u8], position: Position) -> Option<[Vec<u8>; 2]> {
     if raw.len() < 46
         || raw[0] != 0x45
         || raw[9] != 6
@@ -59,12 +79,22 @@ pub fn segment(raw: &[u8]) -> Option<[Vec<u8>; 2]> {
     if !crate::auto::hello(data, 1) {
         return None;
     }
-    let mut first = raw[..start + 1].to_vec();
+    let cut = match position {
+        Position::FirstByte => 1,
+        Position::MidSni => {
+            let name = crate::tls::sni(data)?;
+            if name.len() < 2 {
+                return None;
+            }
+            name.start + name.len() / 2
+        }
+    };
+    let mut first = raw[..start + cut].to_vec();
     let mut rest = raw[..start].to_vec();
-    rest.extend_from_slice(&data[1..]);
+    rest.extend_from_slice(&data[cut..]);
     first[33] &= !8;
     let seq = u32::from_be_bytes(raw[24..28].try_into().ok()?);
-    rest[24..28].copy_from_slice(&seq.wrapping_add(1).to_be_bytes());
+    rest[24..28].copy_from_slice(&seq.wrapping_add(cut as u32).to_be_bytes());
     let id = u16::from_be_bytes([raw[4], raw[5]]);
     rest[4..6].copy_from_slice(&id.wrapping_add(1).to_be_bytes());
     for part in [&mut first, &mut rest] {
@@ -90,6 +120,22 @@ mod tests {
         p[3] = p.len() as u8;
         p
     }
+    #[test]
+    fn packet_sni_preserves_options_bytes_and_sequence() {
+        let mut p = hello();
+        assert!(segment_at(&p, Position::MidSni).is_none());
+        p.truncate(52);
+        let tls = crate::tls::fixture();
+        p.extend(&tls);
+        p[3] = p.len() as u8;
+        let [head, tail] = segment_at(&p, Position::MidSni).unwrap();
+        assert!(head.ends_with(b"examp"));
+        assert!(tail[52..].starts_with(b"le.org"));
+        assert_eq!(&tail[24..28], &71u32.to_be_bytes());
+        assert_eq!([&head[52..], &tail[52..]].concat(), tls);
+        assert_eq!(&tail[40..52], &p[40..52]);
+    }
+
     #[test]
     fn varied_tcp_headers_and_payload_lengths() {
         for words in 5u8..=15 {

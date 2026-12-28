@@ -1,4 +1,5 @@
 //! Windows x64 only. WinDivert 2.2 ABI. Only the opt-in diagnostic can start the driver.
+use goydpi_core::packet::Position;
 use std::{ffi::CString, io, net::TcpStream, os::windows::ffi::OsStrExt, sync::OnceLock, thread};
 
 #[link(name = "kernel32")]
@@ -98,7 +99,7 @@ impl Drop for Guard {
     }
 }
 
-fn relay(api: &Api, h: isize, result: std::sync::mpsc::Sender<()>) {
+fn relay(api: &Api, h: isize, position: Position, result: std::sync::mpsc::Sender<()>) {
     let mut buffer = vec![0u8; 65575];
     let mut draining = false;
     loop {
@@ -138,11 +139,11 @@ fn relay(api: &Api, h: isize, result: std::sync::mpsc::Sender<()>) {
         let prepare = |data: &mut [u8], address: &mut Address| unsafe {
             (api.checksums)(data.as_mut_ptr(), data.len() as u32, address, 0) != 0
         };
-        use goydpi_core::packet::{deliver, Outcome};
-        match deliver(raw, addr, prepare, send) {
+        use goydpi_core::packet::{deliver_at, Outcome};
+        match deliver_at(raw, addr, position, prepare, send) {
             Outcome::Reordered => {
                 let _ = result.send(());
-                eprintln!("packet: reordered ClientHello");
+                eprintln!("packet: reordered ClientHello {position:?}");
             }
             Outcome::Recovered => {
                 eprintln!("packet: original forwarded after preparation or send error")
@@ -162,12 +163,27 @@ pub fn attach(
     stream: &TcpStream,
     receipt: std::sync::mpsc::Sender<()>,
 ) -> io::Result<Box<dyn Send>> {
+    attach_at(stream, receipt, Position::FirstByte)
+}
+
+pub fn attach_sni(
+    stream: &TcpStream,
+    receipt: std::sync::mpsc::Sender<()>,
+) -> io::Result<Box<dyn Send>> {
+    attach_at(stream, receipt, Position::MidSni)
+}
+
+fn attach_at(
+    stream: &TcpStream,
+    receipt: std::sync::mpsc::Sender<()>,
+    position: Position,
+) -> io::Result<Box<dyn Send>> {
     let src = stream.local_addr()?;
     let dst = stream.peer_addr()?;
     let api = api()?;
     let h=open(&format!("outbound and ip and tcp and ip.SrcAddr == {} and ip.DstAddr == {} and tcp.SrcPort == {} and tcp.DstPort == {} and tcp.PayloadLength > 0",src.ip(),dst.ip(),src.port(),dst.port()))?;
     let mut guard = Guard(api, h, None);
-    guard.2 = Some(thread::Builder::new().spawn(move || relay(api, h, receipt))?);
+    guard.2 = Some(thread::Builder::new().spawn(move || relay(api, h, position, receipt))?);
     Ok(Box::new(guard))
 }
 
@@ -228,30 +244,35 @@ pub fn selftest(install: bool) -> io::Result<Driver> {
             "already running"
         }
     );
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let timeout = Duration::from_secs(5);
-    let mut sender = TcpStream::connect_timeout(&listener.local_addr()?, timeout)?;
-    let (mut receiver, _) = listener.accept()?;
-    receiver.set_read_timeout(Some(timeout))?;
-    sender.set_write_timeout(Some(timeout))?;
-    let (tx, rx) = mpsc::channel();
-    let _guard = attach(&sender, tx)?;
-    println!("PASS loopback filter");
-    // TLS-shaped synthetic record. No actual TLS session or credentials.
-    let mut data = [0u8; 128];
-    data[..9].copy_from_slice(&[22, 3, 1, 0, 123, 1, 0, 0, 119]);
-    for (i, b) in data[9..].iter_mut().enumerate() {
-        *b = i as u8;
+    for position in [Position::FirstByte, Position::MidSni] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let timeout = Duration::from_secs(5);
+        let mut sender = TcpStream::connect_timeout(&listener.local_addr()?, timeout)?;
+        let (mut receiver, _) = listener.accept()?;
+        receiver.set_read_timeout(Some(timeout))?;
+        sender.set_write_timeout(Some(timeout))?;
+        let (tx, rx) = mpsc::channel();
+        let _guard = attach_at(&sender, tx, position)?;
+        println!("PASS loopback filter");
+        // TLS-shaped synthetic record. No actual TLS session or credentials.
+        let mut data = [0u8; 128];
+        data[..9].copy_from_slice(&[22, 3, 1, 0, 123, 1, 0, 0, 119]);
+        data[9..11].copy_from_slice(&[3, 3]);
+        // Cipher suites, null compression, SNI and padding to 128 bytes.
+        data[43..61]
+            .copy_from_slice(&[0, 0, 2, 0x13, 1, 1, 0, 0, 76, 0, 0, 0, 16, 0, 14, 0, 0, 11]);
+        data[61..72].copy_from_slice(b"example.org");
+        data[72..76].copy_from_slice(&[0, 21, 0, 52]);
+        sender.write_all(&data)?;
+        rx.recv_timeout(timeout)
+            .map_err(|_| io::Error::other("no confirmed packet pair on loopback"))?;
+        println!("PASS both segment sends");
+        let mut received = [0u8; 128];
+        receiver.read_exact(&mut received)?;
+        if received != data {
+            return Err(io::Error::other("loopback payload mismatch"));
+        }
+        println!("PASS TCP reassembly (128 bytes)");
     }
-    sender.write_all(&data)?;
-    rx.recv_timeout(timeout)
-        .map_err(|_| io::Error::other("no confirmed packet pair on loopback"))?;
-    println!("PASS both segment sends");
-    let mut received = [0u8; 128];
-    receiver.read_exact(&mut received)?;
-    if received != data {
-        return Err(io::Error::other("loopback payload mismatch"));
-    }
-    println!("PASS TCP reassembly (128 bytes)");
     Ok(driver)
 }
