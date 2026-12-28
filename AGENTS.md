@@ -11,6 +11,7 @@
 - macOS 27.0.1 arm64, Rust/Cargo 1.99.1, Python 3.14.8, Command Line Tools. Прошли release offline, 15 тестов Rust, 9 Python, Clippy с -D warnings, direct и split. До правки SOCKS5 также прошёл feedback --online (15/15), прежний HTTP 403 с Ubuntu здесь не повторился.
 - Из rust-core/ на Mac: bash test-macos.command, затем bash package-macos.sh (цели rustup см. README). Проверены подпись ad hoc и 14 локальных проверок на arm64 и отдельно для извлечённого x86_64 через Rosetta. Архив в dist/, без нотарификации.
 - Повторный запуск --online получил github_api_quota_403 (остаток анонимной квоты 0). При этом ответе sync теперь прекращает запросы к остальным источникам и сохраняет действующий каталог. Обновлены версии Actions для Node 24.
+- В 52357265534 Ubuntu и macOS Universal прошли, Windows split завершился по таймауту. В тесте увеличены очередь эхо-сервера и таймаут сокетов до 15 с, в отчёт добавлены номера строк. CI Windows требует ещё два успешных прогона каждого режима. Таймауты ядра не менялись.
 - Следующий шаг после публикации: проверить новый core.yml на трёх ОС, особенно core-windows-latest/feedback.json. На Ubuntu из rust-core/ повторить cargo build --release --offline, cargo test --offline и python3 feedback.py --online.
 
 ## Завершение работы

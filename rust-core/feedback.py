@@ -31,13 +31,15 @@ def run(args, expected=None, negative=False, timeout=30):
         codes = re.findall(rb"(byedpi|zapret2?|flowseal): (github_(?:(?:api|raw)(?:_quota|_secondary|_retry)?_[0-9]{3}|blob_mismatch))",proc.stderr)
         if codes:
             raise CheckError(",".join((source+b":"+code).decode() for source,code in codes))
+        lines = re.findall(rb'File "[^"]*smoke.py", line ([0-9]+)',proc.stderr)
+        if lines and b"timed out" in proc.stderr:
+            raise CheckError("timeout_smoke_lines_" + "_".join(n.decode() for n in lines[-3:]))
         for needle, tag in [(b"name resolution","dns"),(b"getaddrinfo","dns"),
                             (b"HTTP Error 403","http_403"),(b"HTTP Error 429","http_429"),
                             (b"HTTP Error 404","http_404"),(b"CERTIFICATE_VERIFY_FAILED","certificate"),
                             (b"timed out","timeout"),(b"ConnectionRefused","refused")]:
             if needle in proc.stderr:
                 raise CheckError(tag)
-        lines = re.findall(rb'File "[^"]*smoke.py", line ([0-9]+)',proc.stderr)
         where = "_line_"+lines[-1].decode() if lines else ""
         raise CheckError("exit_"+str(proc.returncode)+where)
     if expected is not None and proc.stdout.decode().strip()!=expected:

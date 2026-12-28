@@ -6,9 +6,15 @@ import subprocess
 import sys
 import threading
 
+# Leave headroom for scheduling delays on shared CI runners.
+SOCKET_TIMEOUT = 15
+
+class EchoServer(socketserver.ThreadingTCPServer):
+    request_queue_size = 32
+
 class Echo(socketserver.BaseRequestHandler):
     def handle(self):
-        self.request.settimeout(8)
+        self.request.settimeout(SOCKET_TIMEOUT)
         with self.request.makefile('rb') as f:
             data = f.read()
         self.request.sendall(data)
@@ -22,7 +28,7 @@ def receive(s, size):
     return buf
 
 def connect():
-    return socket.create_connection(('127.0.0.1', port), timeout=6)
+    return socket.create_connection(('127.0.0.1', port), timeout=SOCKET_TIMEOUT)
 
 def request(cmd, addr, dst, expected):
     with connect() as s:
@@ -44,7 +50,7 @@ def domain(name):
 
 local = bytes([1,127,0,0,1])
 exe = sys.argv[1]
-with socketserver.ThreadingTCPServer(('127.0.0.1',0), Echo) as server:
+with EchoServer(('127.0.0.1',0), Echo) as server:
     threading.Thread(target=server.serve_forever,daemon=True).start()
     target = server.server_address[1]
     proc = subprocess.Popen([exe,'serve','rules.txt','0',sys.argv[2] if len(sys.argv)>2 else 'split:3,7'],stdout=subprocess.PIPE,text=True)

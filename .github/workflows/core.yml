@@ -35,6 +35,16 @@ jobs:
           name: core-${{ matrix.os }}
           path: rust-core/feedback.json
           if-no-files-found: error
+      - name: Repeat Windows SOCKS5 transfers
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for run in 1 2; do
+            for plan in direct split:3,7; do
+              python tests/smoke.py target/release/goydpi-core.exe "$plan"
+            done
+          done
       - uses: actions/upload-artifact@v6
         if: success() && runner.os != 'macOS'
         with:
