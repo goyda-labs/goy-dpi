@@ -8,6 +8,7 @@
 
 - Приоритет пользователя — нативный Rust и автовыбор, эталон Windows. Встроенные списки отложены. Ориентиры: github.com/bol-van/zapret и zapret2, hufrea/byedpi, ValdikSS/GoodbyeDPI, reqrypt.org/windivert-doc.html. Код свой.
 - serve ... auto выбирает на следующем соединении по заголовкам TLS/443. packet и auto-packet экспериментальны, только Windows x64 с установленным WinDivert 2.2. Условия и ограничения в rust-core/README.md. Библиотека Rust остаётся forbid(unsafe_code), FFI изолирован в src/divert.rs у CLI.
+- 5f5d934: по 16 проверок feedback в Windows и Ubuntu (52363499468), локально macOS Universal и 21 тест Rust. Добавлена явная команда packet-check для Windows x64 с драйвером, проверяет отправку двух сегментов и 128 байт на loopback. Она не устанавливает WinDivert и не запускается в обычном CI. На физической Windows ещё не проверена.
 - Проверены синтетическая сегментация, переходы селектора, loopback с имитацией обработчика, Windows cargo check с macOS. Нужны проверка WinDivert на Windows и сравнение direct/packet/auto-packet на своей сети. Не считать успех CI доказательством работы драйвера или доступности сайта.
 
 ## Пользовательские списки a0554bf

@@ -93,7 +93,7 @@ impl Drop for Guard {
     }
 }
 
-fn relay(api: &Api, h: isize) {
+fn relay(api: &Api, h: isize, result: Option<std::sync::mpsc::Sender<()>>) {
     let mut buffer = vec![0u8; 65575];
     let mut changed = false;
     loop {
@@ -145,6 +145,9 @@ fn relay(api: &Api, h: isize) {
                     && send(&first, &a)
                 {
                     changed = true;
+                    if let Some(tx) = &result {
+                        let _ = tx.send(());
+                    }
                     // Stop diverting application data after the first ClientHello.
                     // Recv still drains packets already queued by the driver.
                     unsafe {
@@ -160,11 +163,57 @@ fn relay(api: &Api, h: isize) {
 }
 
 pub fn attach(stream: &TcpStream) -> io::Result<Box<dyn Send>> {
+    attach_inner(stream, None)
+}
+
+fn attach_inner(
+    stream: &TcpStream,
+    result: Option<std::sync::mpsc::Sender<()>>,
+) -> io::Result<Box<dyn Send>> {
     let src = stream.local_addr()?;
     let dst = stream.peer_addr()?;
     let api = api()?;
     let h=open(&format!("outbound and ip and tcp and ip.SrcAddr == {} and ip.DstAddr == {} and tcp.SrcPort == {} and tcp.DstPort == {} and tcp.PayloadLength > 0",src.ip(),dst.ip(),src.port(),dst.port()))?;
     let mut guard = Guard(api, h, None);
-    guard.2 = Some(thread::Builder::new().spawn(move || relay(api, h))?);
+    guard.2 = Some(thread::Builder::new().spawn(move || relay(api, h, result))?);
     Ok(Box::new(guard))
+}
+
+/// Check a single loopback connection without changing adapter settings or
+/// sending application traffic outside the machine.
+pub fn selftest() -> io::Result<()> {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        time::Duration,
+    };
+    check().map_err(|e| io::Error::new(e.kind(), format!("WinDivert open failed: {e}")))?;
+    println!("PASS WinDivert open (NO_INSTALL)");
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let timeout = Duration::from_secs(5);
+    let mut sender = TcpStream::connect_timeout(&listener.local_addr()?, timeout)?;
+    let (mut receiver, _) = listener.accept()?;
+    receiver.set_read_timeout(Some(timeout))?;
+    sender.set_write_timeout(Some(timeout))?;
+    let (tx, rx) = mpsc::channel();
+    let _guard = attach_inner(&sender, Some(tx))?;
+    println!("PASS loopback filter");
+    // TLS-shaped synthetic record. No actual TLS session or credentials.
+    let mut data = [0u8; 128];
+    data[..9].copy_from_slice(&[22, 3, 1, 0, 123, 1, 0, 0, 119]);
+    for (i, b) in data[9..].iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    sender.write_all(&data)?;
+    rx.recv_timeout(timeout)
+        .map_err(|_| io::Error::other("no confirmed packet pair on loopback"))?;
+    println!("PASS both segment sends");
+    let mut received = [0u8; 128];
+    receiver.read_exact(&mut received)?;
+    if received != data {
+        return Err(io::Error::other("loopback payload mismatch"));
+    }
+    println!("PASS TCP reassembly (128 bytes)");
+    Ok(())
 }
