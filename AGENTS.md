@@ -8,6 +8,11 @@
 
 Пока не запускать сборки macOS в GitHub Actions из-за очередей. Проверять macOS локально из rust-core/ командами bash test-macos.command и bash package-macos.sh. В core.yml по умолчанию только Windows и Ubuntu. Ручной параметр include_macos оставлять выключенным до отдельной просьбы пользователя. Не перезапускать старые workflow с macOS.
 
+## После a8ecfee — экспериментальная перестановка QUIC и нагрузка
+
+- serve ... auto --quic-pair включает в Rust перестановку первой пары соседних Initial одного потока QUIC v1/v2 через SOCKS5 UDP. По умолчанию выключено. Ожидание задано 3 мс, при отсутствии пары возможна дополнительная задержка. Это не системный перехват и не доказательство эффективности на сети провайдера.
+- Локально на macOS проверены QUIC v1/v2 с проверкой порядка датаграмм на сервере и возвратом 1 МиБ. Для параллельных замеров tests/parallel.py и tests/quic_local.py с --load см. README. Для Windows ручной запуск core.yml с check_load=true и include_macos=false.
+
 ## UDP, фрагменты TLS и скорость d6f54ea
 
 - CI 52370991216 и 52370994040 прошли на Windows и Ubuntu. На виртуальной Windows TCP loopback direct 12,77/13,35 Гбит/с, split:3,7 11,19/11,25, split:mid-sni 12,75/10,43, без прокси 52,30/47,63. Отдельно проверены WinDivert FirstByte и MidSni. QUIC на Windows пока не тестировался. Обе архитектуры macOS, подпись, тесты Rust, feedback и QUIC проверены локально (Intel через Rosetta).

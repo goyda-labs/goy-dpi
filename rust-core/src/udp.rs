@@ -15,7 +15,7 @@ const POLL: Duration = Duration::from_millis(100);
 const TTL: Duration = Duration::from_secs(120);
 const MAX_PEERS: usize = 64;
 
-fn address(buf: &[u8], policy: &Policy) -> Option<(SocketAddr, usize)> {
+fn address(buf: &[u8], policy: &Policy) -> Option<(SocketAddr, usize, bool)> {
     if buf.get(..3)? != [0, 0, 0] {
         return None;
     }
@@ -30,6 +30,7 @@ fn address(buf: &[u8], policy: &Policy) -> Option<(SocketAddr, usize)> {
         let port = u16::from_be_bytes(buf.get(end..end + 2)?.try_into().ok()?);
         (port != 0).then_some(port)
     };
+    let mut selected = policy.lists.is_none();
     let (ip, end) = match *buf.get(3)? {
         1 => (IpAddr::from(<[u8; 4]>::try_from(buf.get(4..8)?).ok()?), 8),
         4 => (
@@ -47,6 +48,9 @@ fn address(buf: &[u8], policy: &Policy) -> Option<(SocketAddr, usize)> {
                 .ok()?
                 .take(8)
                 .find(|a| allowed(a.ip()))?;
+            if let Some(lists) = &policy.lists {
+                selected = lists.applies(&host, Some(addr.ip().to_canonical()));
+            }
             (addr.ip().to_canonical(), end)
         }
         _ => return None,
@@ -54,7 +58,7 @@ fn address(buf: &[u8], policy: &Policy) -> Option<(SocketAddr, usize)> {
     if !allowed(ip) {
         return None;
     }
-    Some((SocketAddr::new(ip, get_port(end)?), end + 2))
+    Some((SocketAddr::new(ip, get_port(end)?), end + 2, selected))
 }
 
 #[derive(Default)]
@@ -89,7 +93,7 @@ impl State {
     }
 }
 
-fn transient(e: &io::Error) -> bool {
+pub(super) fn transient(e: &io::Error) -> bool {
     matches!(
         e.kind(),
         io::ErrorKind::WouldBlock
@@ -161,12 +165,13 @@ pub(crate) fn associate(
             }
             let mut buf = vec![0; 65536];
             let mut client = None;
+            let mut pair = crate::quic::Pair::default();
             loop {
                 match tcp.peek(&mut [0]) {
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                     _ => return Ok(()),
                 }
-                let (n, from) = match local.recv_from(&mut buf) {
+                let (n, from) = match pair.receive(&local, &mut buf) {
                     Ok(pair) => pair,
                     Err(e) if transient(&e) => continue,
                     Err(e) => return Err(e),
@@ -177,7 +182,7 @@ pub(crate) fn associate(
                 {
                     continue;
                 }
-                let Some((dest, start)) = address(&buf[..n], policy) else {
+                let Some((dest, start, selected)) = address(&buf[..n], policy) else {
                     continue;
                 };
                 if dest == bind || dest == from {
@@ -190,8 +195,14 @@ pub(crate) fn associate(
                 } else {
                     continue;
                 };
+                let second = if policy.quic_pair && selected {
+                    pair.schedule(&local, from, dest, &buf[..n], start)?
+                } else {
+                    None
+                };
                 let mut s = state.lock().unwrap();
-                if up.send_to(&buf[start..n], dest).is_ok() {
+                let sent = second.is_some_and(|d| up.send_to(d, dest).is_ok());
+                if up.send_to(&buf[start..n], dest).is_ok() || sent {
                     client = Some(from);
                     s.client = client;
                     s.remember(dest);

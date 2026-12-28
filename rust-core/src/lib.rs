@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod auto;
 mod udp;
+mod quic;
 use auto::{Mode, Observe, Prefix, Selector};
 mod lists;
 pub mod packet;
@@ -46,6 +47,7 @@ enum Hook {
 pub struct Policy {
     denied: HashSet<String>,
     denied_ips: HashSet<IpAddr>,
+    quic_pair: bool,
     lists: Option<lists::Lists>,
     selector: Option<Selector>,
     packet: Option<Hook>,
@@ -53,6 +55,12 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// Enable bounded first-pair reordering for UDP ASSOCIATE.
+    pub fn with_quic_pair(mut self) -> Self {
+        self.quic_pair = true;
+        self
+    }
+
     pub fn adaptive(mut self) -> Self {
         self.selector = Some(Selector::default());
         self

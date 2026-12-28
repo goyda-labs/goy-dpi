@@ -24,6 +24,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [flag, dir, rest @ ..] if flag == "--lists" => (rest, Some(dir)),
         _ => (args.as_slice(), None),
     };
+    let (args,quic)=match args {
+        [rest @ ..,flag] if flag=="--quic-pair" && rest.first().is_some_and(|cmd|cmd=="serve")=>(rest,true),
+        _=>(args,false),
+    };
     let load = |file: &str| {
         let policy = Policy::parse(&fs::read_to_string(file)?)?;
         match dir {
@@ -67,6 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         ["serve", file, port] | ["serve", file, port, _] => {
             let policy = load(file)?;
+            let policy=if quic {policy.with_quic_pair()} else {policy};
             let (policy, split) = match args.get(3).map(String::as_str).unwrap_or("direct") {
                 "auto" => (policy.adaptive(), Split::default()),
                 "packet-sni" => (packet_mode(policy,true)?, Split::default()),
@@ -78,7 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("SOCKS5 {}", socket.local_addr()?);
             serve_with(socket, policy, split)?;
         }
-        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | compare [--install-driver] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | serve FILE PORT [direct|split:N,N|split:tls|split:sni|split:mid-sni|auto|packet|packet-sni|auto-packet]"),
+        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | compare [--install-driver] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | serve FILE PORT [direct|split:N,N|split:tls|split:sni|split:mid-sni|auto|packet|packet-sni|auto-packet] [--quic-pair]"),
         _ => return Err("invalid arguments, see --help".into()),
     }
     Ok(())

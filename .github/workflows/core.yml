@@ -6,6 +6,10 @@ on:
         description: Test bundled WinDivert on Windows loopback only
         type: boolean
         default: false
+      check_load:
+        description: Run Windows QUIC and concurrent loopback measurements
+        type: boolean
+        default: false
       include_macos:
         description: Build macOS Universal in addition to Windows and Linux
         type: boolean
@@ -84,6 +88,14 @@ jobs:
           }
           if ((Get-AuthenticodeSignature WinDivert64.sys).Status -ne 'Valid') { throw 'Invalid driver signature' }
           .\goydpi-core.exe --version
+      - name: Check Windows QUIC and parallel performance
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.check_load
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --only-binary=:all: aioquic==1.10.0 psutil==7.2.2
+          python -u tests/quic_local.py target/release/goydpi-core.exe --load
+          python -u tests/parallel.py target/release/goydpi-core.exe
       - name: Measure TCP loopback throughput
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.check_driver
         run: python tests/throughput.py target/release/goydpi-core.exe --mib 512 --runs 7
