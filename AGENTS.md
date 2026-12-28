@@ -10,8 +10,8 @@
 
 ## Динамические позиции после 2a35d9c
 
-- В rust-core/src/tls.rs разбор SNI без копирования имени. Новые планы split:tls, split:sni, split:mid-sni и Windows packet-sni. Полный первый TLS record должен поместиться в первое чтение или первый сегмент соответственно. Нет сборки ClientHello из нескольких записей и доступа к внутреннему имени ECH.
-- auto добавляет split:mid-sni при наличии имени. auto-packet может выбрать packet-sni после packet. Проверка Windows теперь делает шесть раундов, packet-check проверяет обе позиции. Локально 36 тестов Rust и 16 проверок feedback. Отдельно cargo test --offline --release bench_sni -- --ignored --nocapture измеряет разбор, не скорость сети.
+- В rust-core/src/tls.rs разбор SNI без копирования имени. Новые планы split:tls, split:sni, split:mid-sni и Windows packet-sni. Поле SNI должно целиком поместиться в первое чтение или первый сегмент соответственно. Хвост после SNI может прийти позже. Нет сборки ClientHello из нескольких записей и доступа к внутреннему имени ECH.
+- auto добавляет split:mid-sni при наличии имени. auto-packet может выбрать packet-sni после packet. Проверка Windows теперь делает шесть раундов, packet-check проверяет обе позиции. Локально 37 тестов Rust и 16 проверок feedback. Отдельно cargo test --offline --release bench_sni -- --ignored --nocapture измеряет разбор, не скорость сети.
 - Следующие проверки — действующая сеть Windows и сравнительный тест пропускной способности. Не считать успех loopback доказательством доступности сайтов.
 
 ## Диагностика Windows на 2faaeef

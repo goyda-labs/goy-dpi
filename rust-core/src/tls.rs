@@ -1,4 +1,4 @@
-//! Positions in a complete first TLS record. No allocation or hostname logging.
+//! Positions in the available prefix of the first TLS record. No allocation or hostname logging.
 use std::ops::Range;
 
 fn take<'a>(input: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
@@ -22,10 +22,15 @@ pub fn sni(data: &[u8]) -> Option<Range<usize>> {
     if !crate::auto::hello(data, 1) {
         return None;
     }
-    let mut record = vector(&mut &data[3..])?;
+    let record_len = word(&mut &data[3..])?;
+    let mut record = &data[5..data.len().min(5 + record_len)];
     let header = take(&mut record, 4)?;
     let len = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
-    let mut body = take(&mut record, len)?;
+    if len + 4 > record_len {
+        return None;
+    }
+    let mut body = &record[..record.len().min(len)];
+    let missing = len - body.len();
     let legacy = word(&mut body)?;
     if !(0x0301..=0x0303).contains(&legacy) {
         return None;
@@ -45,14 +50,30 @@ pub fn sni(data: &[u8]) -> Option<Range<usize>> {
         return None;
     }
     take(&mut body, methods)?;
-    let mut extensions = vector(&mut body)?;
-    if !body.is_empty() {
+    let ext_len = word(&mut body)?;
+    if ext_len != body.len() + missing {
         return None;
     }
+    // A large trailing key share or padding may arrive in the next TCP segment.
+    // Only return a range for a fully received name, never for a partial SNI.
+    let mut extensions = body;
     let mut found = None;
-    while !extensions.is_empty() {
+    while !extensions.is_empty() || missing != 0 {
+        if extensions.len() + missing < 4 {
+            return None;
+        }
+        if extensions.len() < 4 {
+            return found;
+        }
         let kind = word(&mut extensions)?;
-        let mut ext = vector(&mut extensions)?;
+        let size = word(&mut extensions)?;
+        if size > extensions.len() + missing {
+            return None;
+        }
+        if size > extensions.len() {
+            return if kind == 0 { None } else { found };
+        }
+        let mut ext = take(&mut extensions, size)?;
         if kind != 0 {
             continue;
         }
@@ -100,6 +121,23 @@ pub(crate) fn fixture() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_trailing_extension_can_span_tcp_segments() {
+        let mut data = fixture();
+        let name = sni(&data).unwrap();
+        data.extend([0, 21, 5, 120]);
+        data.resize(data.len() + 1400, 0);
+        let len = data.len();
+        for (i, n) in [(3, len - 5), (7, len - 9), (50, len - 52)] {
+            data[i..i + 2].copy_from_slice(&(n as u16).to_be_bytes());
+        }
+        assert_eq!(sni(&data[..name.end - 1]), None);
+        for n in name.end..=len {
+            assert_eq!(sni(&data[..n]), Some(name.clone()));
+        }
+        data[80] = 255;
+        assert_eq!(sni(&data[..1400]), None);
+    }
     #[test]
     fn bounded_and_truncated() {
         let mut data = fixture();
