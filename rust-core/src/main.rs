@@ -3,7 +3,17 @@ use std::{env, fs, net::TcpListener};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let load = |file: &str| Policy::parse(&fs::read_to_string(file)?);
+    let (args, dir) = match args.as_slice() {
+        [flag, dir, rest @ ..] if flag == "--lists" => (rest, Some(dir)),
+        _ => (args.as_slice(), None),
+    };
+    let load = |file: &str| {
+        let policy = Policy::parse(&fs::read_to_string(file)?)?;
+        match dir {
+            Some(path) => policy.with_windows_lists(path),
+            None => Ok(policy),
+        }
+    };
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["--version"] => println!("GoyDPI Core {}", env!("CARGO_PKG_VERSION")),
         ["plan", raw] => println!("{}", raw.parse::<Split>()?),
@@ -20,6 +30,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("PASS {plan} 9");
         }
         ["check", file] => { load(file)?; println!("OK"); }
+        ["route", file, host, plan] => {
+            let policy = load(file)?;
+            let plan = policy.plan_for(host, None, plan.parse()?)?;
+            if policy.blocked(host)? { println!("BLOCK"); }
+            else if plan.enabled() { println!("{plan}"); }
+            else { println!("DIRECT"); }
+        }
         ["route", file, host] => {
             println!("{}", if load(file)?.blocked(host)? { "BLOCK" } else { "DIRECT" });
         }
@@ -30,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("SOCKS5 {}", socket.local_addr()?);
             serve_with(socket, policy, split)?;
         }
-        [] | ["--help"] => println!("goydpi-core --version | plan PLAN | selftest PLAN | check FILE | route FILE HOST | serve FILE PORT [direct|split:N,N]"),
+        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | serve FILE PORT [direct|split:N,N]"),
         _ => return Err("invalid arguments, see --help".into()),
     }
     Ok(())

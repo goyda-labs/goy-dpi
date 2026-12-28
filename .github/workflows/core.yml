@@ -54,6 +54,9 @@ jobs:
             rust-core/target/release/goydpi-core.exe
             rust-core/rules.txt
             rust-core/examples.txt
+            rust-core/catalog.py
+            rust-core/feedback.py
+            rust-core/tests/*.py
             rust-core/README.md
       - name: Build and verify macOS Universal
         if: runner.os == 'macOS'

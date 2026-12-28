@@ -4,7 +4,14 @@
 
 Цель — общее ядро Rust для Linux, macOS, Windows, Android и Android TV. Сохраняй работоспособность клиентов 1.x. Не меняй main без отдельного запроса.
 
-## Состояние ядра на 8828d1f
+## Текущая разработка после 0901ad1
+
+- Эталон поведения — Windows 1.x, в первую очередь windows/src/Lists.cs и Core.cs. Не считать Rust заменой winws. Клиенты 1.x не изменены.
+- Добавлен необязательный --lists DIR перед check, route и serve. Читает три пользовательских файла Windows (см. rust-core/README.md). Приоритет у блокировок rules.txt, затем исключения доменов и IP/CIDR, затем выбор split по домену. Без флага всё как раньше. route с четвёртым аргументом PLAN показывает решение до DNS.
+- macOS arm64: 17 тестов Rust, строгий Clippy, release и Universal прошли, 15 локальных проверок включая windows_lists. В артефакты Windows и Ubuntu добавлены Python-диагностика и тесты.
+- Следующий шаг: проверить CI и сопоставить встроенные list-general.txt и list-google.txt с логикой Windows. Не включать их без явного выбора.
+
+## Предыдущая проверка 8828d1f
 
 - 0.3.0-alpha.1. SOCKS5 TCP CONNECT, фильтры, числовой split, Python-каталог и диагностика. Совместимость со сторонними движками не подтверждена.
 - GitHub Actions https://github.com/goyda-labs/goy-dpi/actions/runs/52361496956 на 8828d1f полностью прошёл на Ubuntu, Windows и macOS. В каждом feedback и отчёте Universal 14/14 локальных проверок, внешняя проверка отключена. Ранее 52357904076 не получил macOS runner за 15 минут. При нехватке машин повторить core.yml на v2-rust.

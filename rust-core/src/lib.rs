@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod lists;
 mod split;
 pub use split::Split;
 use std::{
@@ -29,6 +30,7 @@ fn normalize(host: &str) -> io::Result<String> {
 #[derive(Default)]
 pub struct Policy {
     denied: HashSet<String>,
+    lists: Option<lists::Lists>,
 }
 
 impl Policy {
@@ -150,6 +152,7 @@ fn session(mut client: TcpStream, policy: &Policy, split: Split) -> io::Result<(
             s.set_read_timeout(idle)?;
             s.set_write_timeout(idle)?;
         }
+        let split = policy.plan_for(&host, Some(ip), split)?;
         if split.enabled() { upstream.set_nodelay(true)?; }
         reply(&mut client, 0, Some(upstream.local_addr()?))?;
         // Share the same socket handles across both directions, including

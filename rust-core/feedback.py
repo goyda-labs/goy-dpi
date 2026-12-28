@@ -85,6 +85,24 @@ def main():
                 raise CheckError("catalog_mismatch")
             for key in obj["plans"]:
                 run([exe,"plan",key],key)
+    def windows_lists():
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"list-general-user.txt").write_bytes(
+                b"\xef\xbb\xbfExample.org\r\nblocked.example\r\ndomain.example.abc\r\n")
+            (root/"list-exclude-user.txt").write_bytes(b"safe.example.org\r\nblocked.example\r\n")
+            ips = root/"ipset-exclude-user.txt"
+            ips.write_bytes(b"192.0.2.0/24\r\n2001:db8::/32\r\n")
+            cmd = [exe, "--lists", tmp, "route", "rules.txt"]
+            for host, result in [("X.Example.org.", "split:3,7"), ("x.safe.example.org", "DIRECT"),
+                                 ("blocked.example", "BLOCK"), ("domain.example.abc", "DIRECT"),
+                                 ("192.0.2.9", "DIRECT"), ("other.example", "DIRECT")]:
+                run(cmd+[host, "split:3,7"], result)
+            ips.write_bytes(b"0.0.0.0/0")
+            run(cmd+["example.org", "split:3,7"], negative=True)
+            ips.unlink()
+            run(cmd+["example.org", "split:3,7"], negative=True)
+
     def online():
         with tempfile.TemporaryDirectory() as tmp:
             run(PY+["catalog.py","--dir",tmp,"sync","byedpi","zapret","zapret2","flowseal"],timeout=240)
@@ -95,6 +113,7 @@ def main():
     check("catalog_tests",lambda:run(PY+["-m","unittest","discover","-s","tests"]))
     if ok:
         check("catalog_to_rust",importer)
+        check("windows_lists",windows_lists)
         check("route_block",lambda:run([exe,"route","rules.txt","X.Blocked.Example."],"BLOCK"))
         check("route_direct",lambda:run([exe,"route","rules.txt","example.org"],"DIRECT"))
         check("invalid_offset",lambda:run([exe,"plan","split:16385"],negative=True))
