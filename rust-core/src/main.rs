@@ -1,3 +1,20 @@
+#[cfg(any(test, all(target_os="windows",target_arch="x86_64")))]
+mod packet;
+#[cfg(all(target_os="windows",target_arch="x86_64"))]
+mod divert;
+
+fn packet_policy(policy: Policy) -> std::io::Result<Policy> {
+    #[cfg(all(target_os="windows",target_arch="x86_64"))]
+    {
+        divert::check()?;
+        Ok(policy.with_packet_hook(divert::attach))
+    }
+    #[cfg(not(all(target_os="windows",target_arch="x86_64")))]
+    {
+        let _ = policy;
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"packet mode requires Windows x64 and WinDivert 2.2"))
+    }
+}
 use goydpi_core::{serve_with, Policy, Split};
 use std::{env, fs, net::TcpListener};
 
@@ -41,13 +58,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", if load(file)?.blocked(host)? { "BLOCK" } else { "DIRECT" });
         }
         ["serve", file, port] | ["serve", file, port, _] => {
-            let split = args.get(3).map(String::as_str).unwrap_or("direct").parse()?;
             let policy = load(file)?;
+            let (policy, split) = match args.get(3).map(String::as_str).unwrap_or("direct") {
+                "auto" => (policy.adaptive(), Split::default()),
+                "packet" => (packet_policy(policy)?, Split::default()),
+                "auto-packet" => (packet_policy(policy)?.adaptive(), Split::default()),
+                plan => (policy, plan.parse()?),
+            };
             let socket = TcpListener::bind(("127.0.0.1", port.parse::<u16>()?))?;
             println!("SOCKS5 {}", socket.local_addr()?);
             serve_with(socket, policy, split)?;
         }
-        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | serve FILE PORT [direct|split:N,N]"),
+        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | serve FILE PORT [direct|split:N,N|auto|packet|auto-packet]"),
         _ => return Err("invalid arguments, see --help".into()),
     }
     Ok(())

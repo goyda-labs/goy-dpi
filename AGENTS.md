@@ -4,12 +4,18 @@
 
 Цель — общее ядро Rust для Linux, macOS, Windows, Android и Android TV. Сохраняй работоспособность клиентов 1.x. Не меняй main без отдельного запроса.
 
-## Текущая разработка после 0901ad1
+## Этап 1 после a0554bf — пакетная обработка и автовыбор
+
+- Приоритет пользователя — нативный Rust и автовыбор, эталон Windows. Встроенные списки отложены. Ориентиры: github.com/bol-van/zapret и zapret2, hufrea/byedpi, ValdikSS/GoodbyeDPI, reqrypt.org/windivert-doc.html. Код свой.
+- serve ... auto выбирает на следующем соединении по заголовкам TLS/443. packet и auto-packet экспериментальны, только Windows x64 с установленным WinDivert 2.2. Условия и ограничения в rust-core/README.md. Библиотека Rust остаётся forbid(unsafe_code), FFI изолирован в src/divert.rs у CLI.
+- Проверены синтетическая сегментация, переходы селектора, loopback с имитацией обработчика, Windows cargo check с macOS. Нужны проверка WinDivert на Windows и сравнение direct/packet/auto-packet на своей сети. Не считать успех CI доказательством работы драйвера или доступности сайта.
+
+## Пользовательские списки a0554bf
 
 - Эталон поведения — Windows 1.x, в первую очередь windows/src/Lists.cs и Core.cs. Не считать Rust заменой winws. Клиенты 1.x не изменены.
 - Добавлен необязательный --lists DIR перед check, route и serve. Читает три пользовательских файла Windows (см. rust-core/README.md). Приоритет у блокировок rules.txt, затем исключения доменов и IP/CIDR, затем выбор split по домену. Без флага всё как раньше. route с четвёртым аргументом PLAN показывает решение до DNS.
 - macOS arm64: 17 тестов Rust, строгий Clippy, release и Universal прошли, 15 локальных проверок включая windows_lists. В артефакты Windows и Ubuntu добавлены Python-диагностика и тесты.
-- Следующий шаг: проверить CI и сопоставить встроенные list-general.txt и list-google.txt с логикой Windows. Не включать их без явного выбора.
+- Встроенные list-general.txt и list-google.txt не включать без явного выбора.
 
 ## Предыдущая проверка 8828d1f
 

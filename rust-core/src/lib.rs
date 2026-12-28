@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+mod auto;
+use auto::{Mode, Prefix, Selector};
 mod lists;
 mod split;
 pub use split::Split;
@@ -27,13 +29,27 @@ fn normalize(host: &str) -> io::Result<String> {
     Ok(name.to_ascii_lowercase())
 }
 
+pub type PacketHook = fn(&TcpStream) -> io::Result<Box<dyn Send>>;
+
 #[derive(Default)]
 pub struct Policy {
     denied: HashSet<String>,
     lists: Option<lists::Lists>,
+    selector: Option<Selector>,
+    packet: Option<PacketHook>,
 }
 
 impl Policy {
+    pub fn adaptive(mut self) -> Self {
+        self.selector = Some(Selector::default());
+        self
+    }
+
+    pub fn with_packet_hook(mut self, hook: PacketHook) -> Self {
+        self.packet = Some(hook);
+        self
+    }
+
     pub fn parse(text: &str) -> io::Result<Self> {
         let mut policy = Self::default();
         for (i, line) in text.lines().enumerate() {
@@ -78,13 +94,15 @@ fn reply(s: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<(
     s.write_all(&bytes)
 }
 
-fn pump(mut src: &TcpStream, mut dst: &TcpStream, split: Split) {
-    if split.forward(&mut src, &mut dst).is_err() {
+fn pump(src: &TcpStream, mut dst: &TcpStream, split: Split) -> Vec<u8> {
+    let mut reader = Prefix(src, Vec::new());
+    if split.forward(&mut reader, &mut dst).is_err() {
         let _ = src.shutdown(Shutdown::Both);
         let _ = dst.shutdown(Shutdown::Both);
     } else {
         let _ = dst.shutdown(Shutdown::Write);
     }
+    reader.1
 }
 
 fn reject(client: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<Option<(String, u16)>> {
@@ -124,7 +142,7 @@ fn handshake(mut client: impl Read + Write, policy: &Policy) -> io::Result<Optio
     Ok(Some((host, port)))
 }
 
-fn session(mut client: TcpStream, policy: &Policy, split: Split) -> io::Result<()> {
+fn session(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16) -> io::Result<()> {
     let limit = Some(Duration::from_secs(10));
     client.set_read_timeout(limit)?;
     client.set_write_timeout(limit)?;
@@ -152,7 +170,30 @@ fn session(mut client: TcpStream, policy: &Policy, split: Split) -> io::Result<(
             s.set_read_timeout(idle)?;
             s.set_write_timeout(idle)?;
         }
-        let split = policy.plan_for(&host, Some(ip), split)?;
+        let selected = policy.lists.as_ref().map_or(true, |l| l.applies(&host, Some(ip)));
+        let adaptive = policy.selector.as_ref().filter(|_| selected && port == tls_port);
+        let packet = policy.packet.filter(|_| selected && port == tls_port && ip.is_ipv4());
+        let key = format!("{}:{host}", if ip.is_ipv4() { 4 } else { 6 });
+        let mode = match adaptive {
+            Some(selector) => selector.choose(&key),
+            None if packet.is_some() => Mode::Packet,
+            None => Mode::Direct,
+        };
+        let split = match mode {
+            Mode::Split1 => "split:1".parse().unwrap(),
+            Mode::Split2 => "split:2".parse().unwrap(),
+            _ if selected => split,
+            _ => Split::default(),
+        };
+        let _guard = if mode == Mode::Packet {
+            match packet.map(|attach| attach(&upstream)).transpose() {
+                Ok(guard) => guard,
+                Err(error) => {
+                    eprintln!("packet hook: {error}");
+                    return reply(&mut client, 1, None);
+                }
+            }
+        } else { None };
         if split.enabled() { upstream.set_nodelay(true)?; }
         reply(&mut client, 0, Some(upstream.local_addr()?))?;
         // Share the same socket handles across both directions, including
@@ -160,8 +201,11 @@ fn session(mut client: TcpStream, policy: &Policy, split: Split) -> io::Result<(
         thread::scope(|scope| -> io::Result<()> {
             let worker = thread::Builder::new()
                 .spawn_scoped(scope, || pump(&client, &upstream, split))?;
-            pump(&upstream, &client, Split::default());
-            let _ = worker.join();
+            let received = pump(&upstream, &client, Split::default());
+            let sent = worker.join().map_err(|_| io::Error::other("relay worker failed"))?;
+            if let Some(selector) = adaptive {
+                selector.observe(&key, mode, packet.is_some(), &sent, &received);
+            }
             Ok(())
         })?;
         return Ok(());
@@ -182,7 +226,7 @@ pub fn serve_with(listener: TcpListener, policy: Policy, split: Split) -> io::Re
         if Arc::strong_count(&policy) > 64 { continue; }
         let rules = Arc::clone(&policy);
         let plan = split.clone();
-        thread::Builder::new().spawn(move || { let _ = session(stream, &rules, plan); })?;
+        thread::Builder::new().spawn(move || { let _ = session(stream, &rules, plan, 443); })?;
     }
     Ok(())
 }

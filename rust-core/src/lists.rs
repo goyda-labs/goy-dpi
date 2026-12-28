@@ -93,7 +93,7 @@ impl Lists {
         Ok(lists)
     }
 
-    fn applies(&self, mut host: &str, address: Option<IpAddr>) -> bool {
+    pub(crate) fn applies(&self, mut host: &str, address: Option<IpAddr>) -> bool {
         if host.parse::<IpAddr>().is_ok() {
             return false;
         }

@@ -120,7 +120,7 @@ def main():
         for plan in PLANS:
             check("memory_"+plan,lambda:run([exe,"selftest",plan],"PASS "+plan+" 9"))
         ready = check("loopback_available",loopback)
-        for plan in ["direct","split:3,7"]:
+        for plan in ["direct","split:3,7","auto"]:
             if ready:
                 check("socks_"+plan,lambda:run(PY+["tests/smoke.py",exe,plan],timeout=45))
             else:
