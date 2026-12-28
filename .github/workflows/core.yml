@@ -63,6 +63,25 @@ jobs:
             rust-core/feedback.py
             rust-core/tests/*.py
             rust-core/README.md
+      - name: Package Windows comparison tool
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python package-windows.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive dist/goydpi-windows-x64.zip target/comparison
+          Set-Location target/comparison
+          $line = Get-Content Test-Windows.cmd | Where-Object { $_ -like '* -Command *' }
+          if (!$line) { throw 'Launcher command missing' }
+          [void][scriptblock]::Create(($line -split ' -Command ',2)[1].Trim('"'))
+          if (!(Test-Path WinDivert.dll)) { throw 'Missing DLL' }
+          .\goydpi-core.exe --version
+      - uses: actions/upload-artifact@v6
+        if: success() && runner.os == 'Windows'
+        with:
+          name: goydpi-windows-comparison
+          path: rust-core/dist/goydpi-windows-x64.zip
+          if-no-files-found: error
       - name: Build and verify macOS Universal
         if: runner.os == 'macOS'
         shell: bash

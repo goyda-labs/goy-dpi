@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 mod auto;
-use auto::{Mode, Prefix, Selector};
+use auto::{Mode, Observe, Prefix, Selector};
 mod lists;
 pub mod packet;
 mod split;
@@ -109,15 +109,22 @@ fn reply(s: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<(
     s.write_all(&bytes)
 }
 
-fn pump(src: &TcpStream, mut dst: &TcpStream, split: Split) -> Vec<u8> {
-    let mut reader = Prefix(src, Vec::new());
-    if split.forward(&mut reader, &mut dst).is_err() {
+fn pump(mut src: &TcpStream, mut dst: &TcpStream, split: Split, observe: bool, probe_client: bool) -> Prefix {
+    let (result, prefix) = if observe {
+        let mut reader = Observe(src, Prefix::default());
+        (split.forward(&mut reader, &mut dst), reader.1)
+    } else {
+        (split.forward(&mut src, &mut dst), Prefix::default())
+    };
+    // curl closes the diagnostic socket after the response or its timeout.
+    // Normal SOCKS clients retain full TCP half-close support.
+    if result.is_err() || probe_client {
         let _ = src.shutdown(Shutdown::Both);
         let _ = dst.shutdown(Shutdown::Both);
     } else {
         let _ = dst.shutdown(Shutdown::Write);
     }
-    reader.1
+    prefix
 }
 
 fn reject(client: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<Option<(String, u16)>> {
@@ -157,13 +164,39 @@ fn handshake(mut client: impl Read + Write, policy: &Policy) -> io::Result<Optio
     Ok(Some((host, port)))
 }
 
-fn session(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16) -> io::Result<()> {
+/// One diagnostic tunnel, restricted to the specified HTTPS endpoint.
+pub struct Probe<'a> {
+    pub host: &'a str,
+    pub address: std::net::Ipv4Addr,
+    pub strategy: &'static str,
+    pub packet_sent: bool,
+}
+
+impl Probe<'_> {
+    pub fn run(&mut self, stream: TcpStream, policy: &Policy) -> io::Result<()> {
+        self.strategy = "none";
+        self.packet_sent = false;
+        relay(stream, policy, Split::default(), 443, Some(self))
+    }
+}
+
+fn session(client: TcpStream, policy: &Policy, split: Split, tls_port: u16) -> io::Result<()> {
+    relay(client, policy, split, tls_port, None)
+}
+
+fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mut probe: Option<&mut Probe<'_>>) -> io::Result<()> {
     let limit = Some(Duration::from_secs(10));
     client.set_read_timeout(limit)?;
     client.set_write_timeout(limit)?;
     let Some((host, port)) = handshake(&mut client, policy)? else { return Ok(()); };
-    let Ok(addrs) = (host.as_str(), port).to_socket_addrs() else {
-        return reply(&mut client, 4, None);
+    let addrs = if let Some(test) = &probe {
+        if host != test.host || port != 443 { return reply(&mut client, 2, None); }
+        vec![SocketAddr::from((test.address, port))].into_iter()
+    } else {
+        match (host.as_str(), port).to_socket_addrs() {
+            Ok(addrs) => addrs,
+            Err(_) => return reply(&mut client, 4, None),
+        }
     };
     let mut status = 4;
     for addr in addrs.take(8) {
@@ -180,7 +213,7 @@ fn session(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16) 
                 continue;
             }
         };
-        let idle = Some(Duration::from_secs(300));
+        let idle = Some(Duration::from_secs(if probe.is_some() { 12 } else { 300 }));
         for s in [&client, &upstream] {
             s.set_read_timeout(idle)?;
             s.set_write_timeout(idle)?;
@@ -188,7 +221,9 @@ fn session(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16) 
         let selected = policy.lists.as_ref().map_or(true, |l| l.applies(&host, Some(ip)));
         let adaptive = policy.selector.as_ref().filter(|_| selected && port == tls_port);
         let packet = policy.packet.filter(|_| selected && port == tls_port && ip.is_ipv4());
-        let key = format!("{}:{host}", if ip.is_ipv4() { 4 } else { 6 });
+        let key = if adaptive.is_some() {
+            format!("{}:{host}", if ip.is_ipv4() { 4 } else { 6 })
+        } else { String::new() };
         let mode = match adaptive {
             Some(selector) => selector.choose(&key),
             None if packet.is_some() => Mode::Packet,
@@ -223,22 +258,34 @@ fn session(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16) 
                 }
             }
         }
+        if let Some(test) = &mut probe {
+            test.strategy = match mode {
+                Mode::Direct => "direct",
+                Mode::Split1 => "split:1",
+                Mode::Split2 => "split:2",
+                Mode::Packet if guard.is_some() => "packet",
+                Mode::Packet => "fallback-direct",
+            };
+        }
         if split.enabled() { upstream.set_nodelay(true)?; }
         reply(&mut client, 0, Some(upstream.local_addr()?))?;
         // Share the same socket handles across both directions, including
         // half-close, without duplicating Winsock handles for each transfer.
+        let testing = probe.is_some();
         thread::scope(|scope| -> io::Result<()> {
             let worker = thread::Builder::new()
-                .spawn_scoped(scope, || pump(&client, &upstream, split))?;
-            let received = pump(&upstream, &client, Split::default());
+                .spawn_scoped(scope, || pump(&client, &upstream, split, adaptive.is_some(), testing))?;
+            let received = pump(&upstream, &client, Split::default(), adaptive.is_some(), false);
             let sent = worker.join().map_err(|_| io::Error::other("relay worker failed"))?;
+            // Join the packet worker before reading its non-blocking receipt.
+            drop(guard);
+            let confirmed = receipt.map(|rx| rx.try_recv().is_ok());
+            if let Some(test) = probe { test.packet_sent = confirmed == Some(true); }
             if let Some(selector) = adaptive {
-                // Join the packet worker before reading its non-blocking receipt.
-                drop(guard);
-                if mode == Mode::Packet && receipt.is_some_and(|rx| rx.try_recv().is_err()) {
+                if mode == Mode::Packet && confirmed == Some(false) {
                     selector.reset_packet(&key);
                 } else {
-                    selector.observe(&key, mode, packet.is_some(), &sent, &received);
+                    selector.observe(&key, mode, packet.is_some(), sent.bytes(), received.bytes());
                 }
             }
             Ok(())

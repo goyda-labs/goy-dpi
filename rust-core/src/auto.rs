@@ -110,12 +110,28 @@ pub(crate) fn hello(data: &[u8], kind: u8) -> bool {
         && data[5] == kind
 }
 
-pub(crate) struct Prefix<R>(pub R, pub Vec<u8>);
-impl<R: Read> Read for Prefix<R> {
+#[derive(Default)]
+pub(crate) struct Prefix {
+    bytes: [u8; 6],
+    len: usize,
+}
+
+impl Prefix {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+pub(crate) struct Observe<R>(pub R, pub Prefix);
+impl<R: Read> Read for Observe<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.0.read(buf)?;
-        let take = n.min(6 - self.1.len());
-        self.1.extend_from_slice(&buf[..take]);
+        let prefix = &mut self.1;
+        if prefix.len < prefix.bytes.len() {
+            let take = n.min(prefix.bytes.len() - prefix.len);
+            prefix.bytes[prefix.len..prefix.len + take].copy_from_slice(&buf[..take]);
+            prefix.len += take;
+        }
         Ok(n)
     }
 }
@@ -123,6 +139,18 @@ impl<R: Read> Read for Prefix<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fragmented_prefix_does_not_change_stream() {
+        let bytes = b"abcdefghijkl";
+        let mut reader = Observe(&bytes[..], Prefix::default());
+        let mut output = [0; 12];
+        for chunk in output.chunks_mut(2) {
+            reader.read_exact(chunk).unwrap();
+        }
+        assert_eq!(&output, bytes);
+        assert_eq!(reader.1.bytes(), b"abcdef");
+    }
+
     #[test]
     fn tolerate_one_disconnect_and_ignore_partial_alerts() {
         let s = Selector::default();
