@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const WINDOW: Duration = Duration::from_millis(3);
+const WINDOW: Duration = Duration::from_millis(1);
 const MAX_FLOWS: usize = 64;
 
 // Version, DCID and SCID (including their length fields).
@@ -89,12 +89,23 @@ impl Pair {
         }
         self.seen.push((dest, id.to_vec()));
         self.buffer.resize(65536, 0);
-        let old = local.read_timeout()?;
-        local.set_read_timeout(Some(WINDOW))?;
+        // A short SO_RCVTIMEO can cost a full scheduler tick or more on
+        // Windows. Only poll for the first pair, yield between empty reads.
+        local.set_nonblocking(true)?;
         let now = Instant::now();
-        let second = local.recv_from(&mut self.buffer);
+        let second = loop {
+            match local.recv_from(&mut self.buffer) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && now.elapsed() < WINDOW => {
+                    std::thread::yield_now();
+                    if now.elapsed() >= WINDOW {
+                        break Err(e);
+                    }
+                }
+                result => break result,
+            }
+        };
         let on_time = now.elapsed() <= WINDOW;
-        local.set_read_timeout(old)?;
+        local.set_nonblocking(false)?;
         match second {
             Ok((n, src)) => {
                 let d = &self.buffer[..n];
