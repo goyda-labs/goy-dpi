@@ -8,7 +8,10 @@
 
 Пока не запускать сборки macOS в GitHub Actions из-за очередей. Проверять macOS локально из rust-core/ командами bash test-macos.command и bash package-macos.sh. В core.yml по умолчанию только Windows и Ubuntu. Ручной параметр include_macos оставлять выключенным до отдельной просьбы пользователя. Не перезапускать старые workflow с macOS.
 
-## Динамические позиции после 2a35d9c
+## Динамические позиции c93f9f9
+
+- CI 52369514409 и 52369518057 прошли на Windows и Ubuntu. Второй запуск реально загрузил WinDivert и проверил FirstByte и MidSni с восстановлением 128 байт на loopback. Windows ZIP сверен с отчётом CI и комплектом WinDivert. На macOS локально проверены ARM64 и x86_64 через Rosetta, подпись Universal.
+- Локальная проверка на шести созданных OpenSSL сообщениях TLS 1.2/1.3 с SNI и без него прошла, включая разбор по первым 1200 байтам длинных сообщений. Три прогона микротеста c93f9f9 на этом Mac дали 33/21/21 нс за поиск на одном синтетическом примере.
 
 - В rust-core/src/tls.rs разбор SNI без копирования имени. Новые планы split:tls, split:sni, split:mid-sni и Windows packet-sni. Поле SNI должно целиком поместиться в первое чтение или первый сегмент соответственно. Хвост после SNI может прийти позже. Нет сборки ClientHello из нескольких записей и доступа к внутреннему имени ECH.
 - auto добавляет split:mid-sni при наличии имени. auto-packet может выбрать packet-sni после packet. Проверка Windows теперь делает шесть раундов, packet-check проверяет обе позиции. Локально 37 тестов Rust и 16 проверок feedback. Отдельно cargo test --offline --release bench_sni -- --ignored --nocapture измеряет разбор, не скорость сети.
