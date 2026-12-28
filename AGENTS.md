@@ -8,9 +8,14 @@
 
 Пока не запускать сборки macOS в GitHub Actions из-за очередей. Проверять macOS локально из rust-core/ командами bash test-macos.command и bash package-macos.sh. В core.yml по умолчанию только Windows и Ubuntu. Ручной параметр include_macos оставлять выключенным до отдельной просьбы пользователя. Не перезапускать старые workflow с macOS.
 
-## Диагностика Windows после 06da4f9
+## Диагностика Windows после f1f486f
 
-- Для проверки на Windows нужен артефакт goydpi-windows-comparison, внутри goydpi-windows-x64.zip. Test-Windows.cmd вызывает compare с UAC. Приложены DLL x64 2.2.2-A, лицензия и исходники. Драйвер не устанавливается. Без успешного packet-check только direct.
+- ZIP для чистой Windows x64 включает WinDivert64.sys и DLL 2.2.2-A. Test-Windows.cmd проверяет хеши, запрашивает UAC и запускает compare --install-driver. Только ошибка 1060 разрешает штатный запуск драйвера. Без флага сохраняется NO_INSTALL. Не отключать защиту Windows.
+- В core.yml есть ручной флаг check_driver только для теста loopback на Windows. Обычные push не загружают драйвер. include_macos оставлять false.
+
+## Предыдущая диагностика f1f486f
+
+- Для проверки на Windows нужен артефакт goydpi-windows-comparison, внутри goydpi-windows-x64.zip. Test-Windows.cmd вызывает compare с UAC. Приложены DLL x64 2.2.2-A, лицензия и исходники. В версии f1f486f драйвер не устанавливался. Без успешного packet-check только direct.
 - Реальные HTTPS HEAD включаются только явной командой compare или запуском CMD. Сайты и схема отчёта в rust-core/README.md. CSV/TXT не публиковать. В CI проверяются сборка, синтаксис команды PowerShell и содержимое ZIP, без сетевых тестов сайтов и запуска драйвера.
 - Сокращены выделения памяти при передаче, TLS-префикс хранится в массиве только для автоанализа. Скорость ядра отдельно не измерялась. Локально на macOS 29 тестов Rust и 16 проверок feedback. Следующий шаг — запуск Test-Windows.cmd с действующим драйвером на Windows x64.
 

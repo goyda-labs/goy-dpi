@@ -160,7 +160,7 @@ fn address(host: &str) -> Option<Ipv4Addr> {
         })
 }
 
-pub fn run() -> io::Result<()> {
+pub fn run(install: bool) -> io::Result<()> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -179,7 +179,21 @@ pub fn run() -> io::Result<()> {
         "site,round,mode,strategy,packet_sent,http,first_ms,total_ms,curl_exit,status"
     )?;
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    let driver = crate::divert::selftest();
+    let driver = crate::divert::selftest(install);
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    if let Ok(lease) = &driver {
+        writeln!(
+            summary,
+            "Driver: {}",
+            if lease.started {
+                "started on demand"
+            } else {
+                "already running"
+            }
+        )?;
+    }
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    let _ = install;
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     let driver: io::Result<()> = Err(io::Error::other("Windows x64 only"));
     let ready = driver.is_ok();
@@ -192,7 +206,8 @@ pub fn run() -> io::Result<()> {
             "unavailable; direct only"
         }
     )?;
-    if let Err(e) = driver {
+    if let Err(e) = &driver {
+        writeln!(summary, "Driver check: {e}")?;
         eprintln!("WinDivert unavailable: {e}. Direct only.");
     }
     writeln!(

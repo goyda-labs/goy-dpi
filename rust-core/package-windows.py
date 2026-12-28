@@ -1,4 +1,4 @@
-"""Assemble the Windows test ZIP. No driver, installation or execution."""
+"""Assemble the Windows test ZIP. Include the official DLL and driver without loading them."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -36,12 +36,15 @@ def main():
     args.output.parent.mkdir(exist_ok=True, parents=True)
     with ZipFile(binary) as upstream, ZipFile(args.output, "w", ZIP_DEFLATED) as out:
         out.write(args.binary, "goydpi-core.exe")
-        out.writestr("Test-Windows.cmd", (ROOT/"Test-Windows.cmd").read_text().replace("\n", "\r\n"))
+        launcher = (ROOT/"Test-Windows.cmd").read_text()
+        launcher = launcher.replace("@EXE_SHA256@", hashlib.sha256(args.binary.read_bytes()).hexdigest())
+        out.writestr("Test-Windows.cmd", launcher.replace("\n", "\r\n"))
         for name in ["README.md", "rules.txt", "examples.txt", "catalog.py", "feedback.py"]:
             out.write(ROOT/name, name)
         for test in sorted((ROOT/"tests").glob("*.py")):
             out.write(test, "tests/"+test.name)
         for src, dst in [("x64/WinDivert.dll", "WinDivert.dll"),
+                         ("x64/WinDivert64.sys", "WinDivert64.sys"),
                          ("LICENSE", "WinDivert/LICENSE.txt"), ("README", "WinDivert/README.txt")]:
             out.writestr(dst, upstream.read("WinDivert-2.2.2-A/"+src))
         out.write(source, "WinDivert/WinDivert-2.2.2-source.zip")

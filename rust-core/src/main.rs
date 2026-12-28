@@ -31,10 +31,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["compare"] => compare::run()?,
-        ["packet-check"] => {
+        ["compare"] => compare::run(false)?,
+        ["compare", "--install-driver"] => compare::run(true)?,
+        ["packet-check"] | ["packet-check", "--install-driver"] => {
             #[cfg(all(target_os="windows",target_arch="x86_64"))]
-            divert::selftest()?;
+            divert::selftest(args.len() == 2)?;
             #[cfg(not(all(target_os="windows",target_arch="x86_64")))]
             return Err("packet-check requires Windows x64 and WinDivert 2.2".into());
         }
@@ -75,7 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("SOCKS5 {}", socket.local_addr()?);
             serve_with(socket, policy, split)?;
         }
-        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | compare | packet-check | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | serve FILE PORT [direct|split:N,N|auto|packet|auto-packet]"),
+        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | compare [--install-driver] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | serve FILE PORT [direct|split:N,N|auto|packet|auto-packet]"),
         _ => return Err("invalid arguments, see --help".into()),
     }
     Ok(())

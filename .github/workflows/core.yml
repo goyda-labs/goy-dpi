@@ -2,6 +2,10 @@ name: GoyDPI Core
 on:
   workflow_dispatch:
     inputs:
+      check_driver:
+        description: Test bundled WinDivert on Windows loopback only
+        type: boolean
+        default: false
       include_macos:
         description: Build macOS Universal in addition to Windows and Linux
         type: boolean
@@ -74,8 +78,18 @@ jobs:
           $line = Get-Content Test-Windows.cmd | Where-Object { $_ -like '* -Command *' }
           if (!$line) { throw 'Launcher command missing' }
           [void][scriptblock]::Create(($line -split ' -Command ',2)[1].Trim('"'))
-          if (!(Test-Path WinDivert.dll)) { throw 'Missing DLL' }
+          foreach ($file in 'WinDivert.dll','WinDivert64.sys','goydpi-core.exe') {
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash
+            if ($line -notmatch $hash) { throw "Launcher hash mismatch for $file" }
+          }
+          if ((Get-AuthenticodeSignature WinDivert64.sys).Status -ne 'Valid') { throw 'Invalid driver signature' }
           .\goydpi-core.exe --version
+      - name: Check on-demand driver and TCP reassembly on loopback
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.check_driver
+        shell: pwsh
+        run: |
+          Set-Location target/comparison
+          .\goydpi-core.exe packet-check --install-driver
       - uses: actions/upload-artifact@v6
         if: success() && runner.os == 'Windows'
         with:

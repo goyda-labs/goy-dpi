@@ -1,4 +1,4 @@
-//! Windows x64 only. WinDivert 2.2 ABI. Never install a driver or search PATH.
+//! Windows x64 only. WinDivert 2.2 ABI. Only the opt-in diagnostic can start the driver.
 use std::{ffi::CString, io, net::TcpStream, os::windows::ffi::OsStrExt, sync::OnceLock, thread};
 
 #[link(name = "kernel32")]
@@ -60,10 +60,14 @@ fn api() -> io::Result<&'static Api> {
         .as_ref()
         .map_err(|e| io::Error::new(e.kind(), e.to_string()))
 }
+const NO_INSTALL: u64 = 0x10;
 fn open(filter: &str) -> io::Result<isize> {
+    open_flags(filter, NO_INSTALL)
+}
+fn open_flags(filter: &str, flags: u64) -> io::Result<isize> {
     let filter = CString::new(filter)?;
-    // NETWORK layer, NO_INSTALL. Filter storage lives through the call.
-    let h = unsafe { (api()?.open)(filter.as_ptr(), 0, 0, 0x10) };
+    // NETWORK layer. Filter storage lives through the call.
+    let h = unsafe { (api()?.open)(filter.as_ptr(), 0, 0, flags) };
     if h == -1 {
         Err(io::Error::last_os_error())
     } else {
@@ -167,17 +171,63 @@ pub fn attach(
     Ok(Box::new(guard))
 }
 
+// Keep a non-capturing handle open until the last diagnostic session closes.
+pub struct Driver {
+    api: &'static Api,
+    handle: isize,
+    pub started: bool,
+}
+impl Drop for Driver {
+    fn drop(&mut self) {
+        unsafe {
+            (self.api.close)(self.handle);
+        }
+    }
+}
+
+fn acquire(install: bool) -> io::Result<Driver> {
+    let api = api()?;
+    let (handle, started) = match open("false") {
+        Ok(h) => (h, false),
+        // ERROR_SERVICE_DOES_NOT_EXIST is the only reason to allow setup.
+        Err(e) if install && e.raw_os_error() == Some(1060) => {
+            let sys = std::env::current_exe()?.with_file_name("WinDivert64.sys");
+            if !sys.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "missing WinDivert64.sys beside executable",
+                ));
+            }
+            (open_flags("false", 0)?, true)
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(Driver {
+        api,
+        handle,
+        started,
+    })
+}
+
 /// Check a single loopback connection without changing adapter settings or
 /// sending application traffic outside the machine.
-pub fn selftest() -> io::Result<()> {
+pub fn selftest(install: bool) -> io::Result<Driver> {
     use std::{
         io::{Read, Write},
         net::TcpListener,
         sync::mpsc,
         time::Duration,
     };
-    check().map_err(|e| io::Error::new(e.kind(), format!("WinDivert open failed: {e}")))?;
-    println!("PASS WinDivert open (NO_INSTALL)");
+    let driver = acquire(install)
+        .map_err(|e| io::Error::new(e.kind(), format!("WinDivert open failed: {e}")))?;
+    println!(
+        "PASS WinDivert {}",
+        if driver.started {
+            "started on demand"
+        } else {
+            "already running"
+        }
+    );
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let timeout = Duration::from_secs(5);
     let mut sender = TcpStream::connect_timeout(&listener.local_addr()?, timeout)?;
@@ -203,5 +253,5 @@ pub fn selftest() -> io::Result<()> {
         return Err(io::Error::other("loopback payload mismatch"));
     }
     println!("PASS TCP reassembly (128 bytes)");
-    Ok(())
+    Ok(driver)
 }
