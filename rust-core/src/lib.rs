@@ -2,6 +2,7 @@
 mod auto;
 use auto::{Mode, Prefix, Selector};
 mod lists;
+pub mod packet;
 mod split;
 pub use split::Split;
 use std::{
@@ -31,12 +32,20 @@ fn normalize(host: &str) -> io::Result<String> {
 
 pub type PacketHook = fn(&TcpStream) -> io::Result<Box<dyn Send>>;
 
+pub type VerifiedPacketHook = fn(&TcpStream, std::sync::mpsc::Sender<()>) -> io::Result<Box<dyn Send>>;
+
+#[derive(Clone, Copy)]
+enum Hook {
+    Legacy(PacketHook),
+    Verified(VerifiedPacketHook),
+}
+
 #[derive(Default)]
 pub struct Policy {
     denied: HashSet<String>,
     lists: Option<lists::Lists>,
     selector: Option<Selector>,
-    packet: Option<PacketHook>,
+    packet: Option<Hook>,
 }
 
 impl Policy {
@@ -46,7 +55,13 @@ impl Policy {
     }
 
     pub fn with_packet_hook(mut self, hook: PacketHook) -> Self {
-        self.packet = Some(hook);
+        self.packet = Some(Hook::Legacy(hook));
+        self
+    }
+
+    /// The hook signals only after both segments have been sent in full.
+    pub fn with_verified_packet_hook(mut self, hook: VerifiedPacketHook) -> Self {
+        self.packet = Some(Hook::Verified(hook));
         self
     }
 
@@ -185,15 +200,29 @@ fn session(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16) 
             _ if selected => split,
             _ => Split::default(),
         };
-        let _guard = if mode == Mode::Packet {
-            match packet.map(|attach| attach(&upstream)).transpose() {
-                Ok(guard) => guard,
+        let mut receipt = None;
+        let mut guard = None;
+        if let (Mode::Packet, Some(hook)) = (mode, packet) {
+            let attached = match hook {
+                Hook::Legacy(attach) => attach(&upstream),
+                Hook::Verified(attach) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    receipt = Some(rx);
+                    attach(&upstream, tx)
+                }
+            };
+            match attached {
+                Ok(active) => guard = Some(active),
                 Err(error) => {
                     eprintln!("packet hook: {error}");
-                    return reply(&mut client, 1, None);
+                    if let Some(selector) = adaptive {
+                        selector.reset_packet(&key);
+                    } else {
+                        return reply(&mut client, 1, None);
+                    }
                 }
             }
-        } else { None };
+        }
         if split.enabled() { upstream.set_nodelay(true)?; }
         reply(&mut client, 0, Some(upstream.local_addr()?))?;
         // Share the same socket handles across both directions, including
@@ -204,7 +233,13 @@ fn session(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16) 
             let received = pump(&upstream, &client, Split::default());
             let sent = worker.join().map_err(|_| io::Error::other("relay worker failed"))?;
             if let Some(selector) = adaptive {
-                selector.observe(&key, mode, packet.is_some(), &sent, &received);
+                // Join the packet worker before reading its non-blocking receipt.
+                drop(guard);
+                if mode == Mode::Packet && receipt.is_some_and(|rx| rx.try_recv().is_err()) {
+                    selector.reset_packet(&key);
+                } else {
+                    selector.observe(&key, mode, packet.is_some(), &sent, &received);
+                }
             }
             Ok(())
         })?;

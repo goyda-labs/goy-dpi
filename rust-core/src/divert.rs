@@ -8,6 +8,7 @@ extern "system" {
 }
 
 #[repr(C, align(8))]
+#[derive(Clone, Copy)]
 struct Address([u8; 80]);
 type OpenFn = unsafe extern "C" fn(*const i8, i32, i16, u64) -> isize;
 type RecvFn = unsafe extern "C" fn(isize, *mut u8, u32, *mut u32, *mut Address) -> i32;
@@ -93,9 +94,9 @@ impl Drop for Guard {
     }
 }
 
-fn relay(api: &Api, h: isize, result: Option<std::sync::mpsc::Sender<()>>) {
+fn relay(api: &Api, h: isize, result: std::sync::mpsc::Sender<()>) {
     let mut buffer = vec![0u8; 65575];
-    let mut changed = false;
+    let mut draining = false;
     loop {
         let mut addr = Address([0; 80]);
         let mut len = 0;
@@ -118,64 +119,51 @@ fn relay(api: &Api, h: isize, result: Option<std::sync::mpsc::Sender<()>>) {
         }
         let raw = &buffer[..len as usize];
         let send = |data: &[u8], address: &Address| {
-            let ok = unsafe {
-                (api.send)(
-                    h,
-                    data.as_ptr(),
-                    data.len() as u32,
-                    std::ptr::null_mut(),
-                    address,
-                )
-            };
+            let mut written = 0;
+            let ok =
+                unsafe { (api.send)(h, data.as_ptr(), data.len() as u32, &mut written, address) };
             if ok == 0 {
                 eprintln!("WinDivert send: {}", io::Error::last_os_error());
             }
-            ok != 0
+            ok != 0 && written as usize == data.len()
         };
-        if !changed {
-            if let Some([mut first, mut rest]) = crate::packet::segment(raw) {
-                let mut a = Address(addr.0);
-                let mut b = Address(addr.0);
-                let valid = |data: &mut [u8], address: &mut Address| unsafe {
-                    (api.checksums)(data.as_mut_ptr(), data.len() as u32, address, 0) != 0
-                };
-                if valid(&mut first, &mut a)
-                    && valid(&mut rest, &mut b)
-                    && send(&rest, &b)
-                    && send(&first, &a)
-                {
-                    changed = true;
-                    if let Some(tx) = &result {
-                        let _ = tx.send(());
-                    }
-                    // Stop diverting application data after the first ClientHello.
-                    // Recv still drains packets already queued by the driver.
-                    unsafe {
-                        (api.shutdown)(h, 1);
-                    }
-                    eprintln!("packet: reordered ClientHello");
-                    continue;
-                }
-            }
+        if draining {
+            send(raw, &addr);
+            continue;
         }
-        send(raw, &addr);
+        let prepare = |data: &mut [u8], address: &mut Address| unsafe {
+            (api.checksums)(data.as_mut_ptr(), data.len() as u32, address, 0) != 0
+        };
+        use goydpi_core::packet::{deliver, Outcome};
+        match deliver(raw, addr, prepare, send) {
+            Outcome::Reordered => {
+                let _ = result.send(());
+                eprintln!("packet: reordered ClientHello");
+            }
+            Outcome::Recovered => {
+                eprintln!("packet: original forwarded after preparation or send error")
+            }
+            Outcome::Failed => eprintln!("packet: incomplete send"),
+            Outcome::Unchanged => {}
+        }
+        // Only inspect the first payload, then drain packets already queued.
+        draining = true;
+        unsafe {
+            (api.shutdown)(h, 1);
+        }
     }
 }
 
-pub fn attach(stream: &TcpStream) -> io::Result<Box<dyn Send>> {
-    attach_inner(stream, None)
-}
-
-fn attach_inner(
+pub fn attach(
     stream: &TcpStream,
-    result: Option<std::sync::mpsc::Sender<()>>,
+    receipt: std::sync::mpsc::Sender<()>,
 ) -> io::Result<Box<dyn Send>> {
     let src = stream.local_addr()?;
     let dst = stream.peer_addr()?;
     let api = api()?;
     let h=open(&format!("outbound and ip and tcp and ip.SrcAddr == {} and ip.DstAddr == {} and tcp.SrcPort == {} and tcp.DstPort == {} and tcp.PayloadLength > 0",src.ip(),dst.ip(),src.port(),dst.port()))?;
     let mut guard = Guard(api, h, None);
-    guard.2 = Some(thread::Builder::new().spawn(move || relay(api, h, result))?);
+    guard.2 = Some(thread::Builder::new().spawn(move || relay(api, h, receipt))?);
     Ok(Box::new(guard))
 }
 
@@ -197,7 +185,7 @@ pub fn selftest() -> io::Result<()> {
     receiver.set_read_timeout(Some(timeout))?;
     sender.set_write_timeout(Some(timeout))?;
     let (tx, rx) = mpsc::channel();
-    let _guard = attach_inner(&sender, Some(tx))?;
+    let _guard = attach(&sender, tx)?;
     println!("PASS loopback filter");
     // TLS-shaped synthetic record. No actual TLS session or credentials.
     let mut data = [0u8; 128];

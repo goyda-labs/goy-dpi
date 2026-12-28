@@ -1,5 +1,3 @@
-#[cfg(any(test, all(target_os="windows",target_arch="x86_64")))]
-mod packet;
 #[cfg(all(target_os="windows",target_arch="x86_64"))]
 mod divert;
 
@@ -7,7 +5,7 @@ fn packet_policy(policy: Policy) -> std::io::Result<Policy> {
     #[cfg(all(target_os="windows",target_arch="x86_64"))]
     {
         divert::check()?;
-        Ok(policy.with_packet_hook(divert::attach))
+        Ok(policy.with_verified_packet_hook(divert::attach))
     }
     #[cfg(not(all(target_os="windows",target_arch="x86_64")))]
     {

@@ -1,5 +1,45 @@
 //! Transform only an unfragmented IPv4 TCP segment starting a TLS ClientHello.
 //! The caller recalculates both checksums before injection.
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Unchanged,
+    Reordered,
+    Recovered,
+    Failed,
+}
+
+/// Prepare both segments before sending either. If only the tail was sent,
+/// retry the missing head once. Never send an overlapping full packet after
+/// a successful tail injection. TCP can retransmit a missing head itself.
+pub fn deliver<A: Copy>(
+    raw: &[u8],
+    address: A,
+    prepare: impl Fn(&mut [u8], &mut A) -> bool,
+    send: impl Fn(&[u8], &A) -> bool,
+) -> Outcome {
+    let Some([mut first, mut rest]) = segment(raw) else {
+        return if send(raw, &address) {
+            Outcome::Unchanged
+        } else {
+            Outcome::Failed
+        };
+    };
+    let (mut a, mut b) = (address, address);
+    if !prepare(&mut first, &mut a) || !prepare(&mut rest, &mut b) || !send(&rest, &b) {
+        return if send(raw, &address) {
+            Outcome::Recovered
+        } else {
+            Outcome::Failed
+        };
+    }
+    if send(&first, &a) || send(&first, &a) {
+        Outcome::Reordered
+    } else {
+        Outcome::Failed
+    }
+}
+
 pub fn segment(raw: &[u8]) -> Option<[Vec<u8>; 2]> {
     if raw.len() < 46
         || raw[0] != 0x45
@@ -16,12 +56,7 @@ pub fn segment(raw: &[u8]) -> Option<[Vec<u8>; 2]> {
         return None;
     }
     let data = raw.get(start..)?;
-    if data.len() < 6
-        || data[..2] != [22, 3]
-        || data[2] > 3
-        || data[5] != 1
-        || u16::from_be_bytes([data[3], data[4]]) < 4
-    {
+    if !crate::auto::hello(data, 1) {
         return None;
     }
     let mut first = raw[..start + 1].to_vec();
@@ -55,6 +90,94 @@ mod tests {
         p[3] = p.len() as u8;
         p
     }
+    #[test]
+    fn varied_tcp_headers_and_payload_lengths() {
+        for words in 5u8..=15 {
+            let start = 20 + usize::from(words) * 4;
+            for len in [6, 7, 128, 1460, 16389] {
+                let mut p = hello();
+                p.truncate(40);
+                p.resize(start, 1);
+                p[32] = words << 4;
+                p.extend([22, 3, 3, 0x40, 0, 1]);
+                p.resize(start + len, 0x5a);
+                let size = p.len() as u16;
+                p[2..4].copy_from_slice(&size.to_be_bytes());
+                let [head, tail] = segment(&p).unwrap();
+                for part in [&head, &tail] {
+                    assert_eq!(&part[40..start], &p[40..start]);
+                    assert_eq!(u16::from_be_bytes([part[2], part[3]]) as usize, part.len());
+                }
+                assert_eq!([&head[start..], &tail[start..]].concat(), p[start..]);
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_tls_record_passes_through_once() {
+        let mut p = hello();
+        p[55..57].copy_from_slice(&16385u16.to_be_bytes());
+        let count = std::cell::Cell::new(0);
+        let outcome = deliver(
+            &p,
+            (),
+            |_, _| panic!("unexpected rewrite"),
+            |bytes, _| {
+                count.set(count.get() + 1);
+                bytes == p
+            },
+        );
+        assert_eq!(outcome, Outcome::Unchanged);
+        assert_eq!(count.get(), 1);
+    }
+
+    #[test]
+    fn send_failures_do_not_duplicate_the_tail() {
+        use std::cell::RefCell;
+        let p = hello();
+        for (fail, expected, sizes) in [
+            (vec![], Outcome::Reordered, vec![65, 53]),
+            (vec![0], Outcome::Recovered, vec![65, 66]),
+            (vec![1], Outcome::Reordered, vec![65, 53, 53]),
+            (vec![1, 2], Outcome::Failed, vec![65, 53, 53]),
+            (vec![0, 1], Outcome::Failed, vec![65, 66]),
+        ] {
+            let sent = RefCell::new(Vec::new());
+            let actual = deliver(
+                &p,
+                0,
+                |_, _| true,
+                |bytes, _| {
+                    let mut log = sent.borrow_mut();
+                    let ok = !fail.contains(&log.len());
+                    log.push(bytes.len());
+                    ok
+                },
+            );
+            assert_eq!(actual, expected);
+            assert_eq!(sent.into_inner(), sizes);
+        }
+    }
+
+    #[test]
+    fn checksum_failure_preserves_original_address_and_payload() {
+        let p = hello();
+        let outcome = deliver(
+            &p,
+            0,
+            |bytes, addr| {
+                *addr = 1;
+                bytes.len() == 53
+            },
+            |bytes, addr| {
+                assert_eq!(*addr, 0);
+                assert_eq!(bytes, p);
+                true
+            },
+        );
+        assert_eq!(outcome, Outcome::Recovered);
+    }
+
     #[test]
     fn reassembly_with_options_and_sequence_wrap() {
         let p = hello();

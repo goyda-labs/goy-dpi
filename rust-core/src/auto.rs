@@ -13,32 +13,59 @@ pub(crate) enum Mode {
     Packet,
 }
 
+struct Entry {
+    mode: Mode,
+    when: Instant,
+    confirmed: bool,
+}
+
 #[derive(Default)]
-pub(crate) struct Selector(Mutex<HashMap<String, (Mode, Instant)>>);
+pub(crate) struct Selector(Mutex<HashMap<String, Entry>>);
 
 impl Selector {
     pub fn choose(&self, host: &str) -> Mode {
         let mut table = self.0.lock().unwrap();
-        if let Some((mode, when)) = table.get(host) {
-            if when.elapsed() < Duration::from_secs(900) {
-                return *mode;
+        if let Some(entry) = table.get(host) {
+            if entry.when.elapsed() < Duration::from_secs(900) {
+                return entry.mode;
             }
             table.remove(host);
         }
         Mode::Direct
     }
+    pub fn reset_packet(&self, host: &str) {
+        let mut table = self.0.lock().unwrap();
+        if table
+            .get(host)
+            .is_some_and(|entry| entry.mode == Mode::Packet)
+        {
+            table.remove(host);
+        }
+    }
+
     pub fn observe(&self, host: &str, mode: Mode, packet: bool, sent: &[u8], received: &[u8]) {
         // Learn only from TLS handshakes, never from arbitrary application data.
         if !hello(sent, 1) {
             return;
         }
         let success = hello(received, 2);
-        if !success && !received.is_empty() && !received.starts_with(&[21, 3]) {
+        let alert = matches!(received, [21, 3, 0..=3, 0, 2, 2, ..]);
+        if !success && !received.is_empty() && !alert {
             return;
         }
         let mut table = self.0.lock().unwrap();
-        if table.get(host).map_or(Mode::Direct, |v| v.0) != mode {
+        if table.get(host).map_or(Mode::Direct, |v| v.mode) != mode {
             return;
+        }
+        // One silent disconnect can be a transient network failure.
+        // A fatal TLS alert, however, advances immediately.
+        if received.is_empty() {
+            if let Some(entry) = table.get_mut(host) {
+                if entry.confirmed {
+                    entry.confirmed = false;
+                    return;
+                }
+            }
         }
         let next = if success {
             mode
@@ -57,22 +84,29 @@ impl Selector {
         if table.len() >= 1024 && !table.contains_key(host) {
             if let Some(old) = table
                 .iter()
-                .min_by_key(|(_, v)| v.1)
+                .min_by_key(|(_, v)| v.when)
                 .map(|(k, _)| k.clone())
             {
                 table.remove(&old);
             }
         }
-        table.insert(host.into(), (next, Instant::now()));
+        table.insert(
+            host.into(),
+            Entry {
+                mode: next,
+                when: Instant::now(),
+                confirmed: success,
+            },
+        );
     }
 }
 
-fn hello(data: &[u8], kind: u8) -> bool {
+pub(crate) fn hello(data: &[u8], kind: u8) -> bool {
     data.len() >= 6
         && data[0] == 22
         && data[1] == 3
         && data[2] <= 3
-        && u16::from_be_bytes([data[3], data[4]]) >= 4
+        && (4..=16384).contains(&u16::from_be_bytes([data[3], data[4]]))
         && data[5] == kind
 }
 
@@ -89,6 +123,24 @@ impl<R: Read> Read for Prefix<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tolerate_one_disconnect_and_ignore_partial_alerts() {
+        let s = Selector::default();
+        let c = [22, 3, 1, 0, 9, 1];
+        let h = "example.org";
+        s.observe(h, Mode::Direct, true, &c, &[21, 3]);
+        s.observe(h, Mode::Direct, true, &c, &[21, 3, 3, 0, 2, 1]);
+        assert_eq!(s.choose(h), Mode::Direct);
+        s.observe(h, Mode::Direct, true, &c, &[]);
+        s.observe(h, Mode::Split1, true, &c, &[22, 3, 3, 0, 9, 2]);
+        s.observe(h, Mode::Split1, true, &c, &[]);
+        assert_eq!(s.choose(h), Mode::Split1);
+        s.observe(h, Mode::Split1, true, &c, &[]);
+        assert_eq!(s.choose(h), Mode::Split2);
+        s.reset_packet(h);
+        assert_eq!(s.choose(h), Mode::Split2);
+    }
+
     #[test]
     fn fallback_success_isolation_and_stale_results() {
         let s = Selector::default();
@@ -127,15 +179,21 @@ mod loopback {
     #[test]
     fn rejected_hellos_reach_packet_hook_only_on_next_connection() {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
-        fn count(_: &TcpStream) -> io::Result<Box<dyn Send>> {
-            CALLS.fetch_add(1, Ordering::Relaxed);
+        fn count(_: &TcpStream, tx: std::sync::mpsc::Sender<()>) -> io::Result<Box<dyn Send>> {
+            match CALLS.fetch_add(1, Ordering::Relaxed) {
+                0 => tx.send(()).unwrap(),
+                1 => {}
+                _ => return Err(io::Error::other("simulated attach failure")),
+            }
             Ok(Box::new(()))
         }
-        let policy = Policy::default().with_packet_hook(count).adaptive();
+        let policy = Policy::default()
+            .with_verified_packet_hook(count)
+            .adaptive();
         let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
-        for attempt in 0..5 {
+        for attempt in 0..10 {
             thread::scope(|scope| {
                 scope.spawn(|| {
                     session(proxy.accept().unwrap().0, &policy, Split::default(), port).unwrap()
@@ -155,7 +213,7 @@ mod loopback {
                 let mut actual = Vec::new();
                 peer.read_to_end(&mut actual).unwrap();
                 assert_eq!(actual, data);
-                if attempt >= 3 {
+                if matches!(attempt, 3 | 4 | 8 | 9) {
                     peer.write_all(&[22, 3, 3, 0, 4, 2, 0, 0, 0]).unwrap();
                 }
                 peer.shutdown(Shutdown::Write).unwrap();
@@ -163,7 +221,7 @@ mod loopback {
             });
             assert_eq!(
                 CALLS.load(Ordering::Relaxed),
-                (attempt + 1usize).saturating_sub(3)
+                [0, 0, 0, 1, 2, 2, 2, 2, 3, 3][attempt]
             );
         }
     }
