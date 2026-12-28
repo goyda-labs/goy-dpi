@@ -8,7 +8,10 @@
 
 Пока не запускать сборки macOS в GitHub Actions из-за очередей. Проверять macOS локально из rust-core/ командами bash test-macos.command и bash package-macos.sh. В core.yml по умолчанию только Windows и Ubuntu. Ручной параметр include_macos оставлять выключенным до отдельной просьбы пользователя. Не перезапускать старые workflow с macOS.
 
-## Диагностика Windows после f1f486f
+## Диагностика Windows на 2faaeef
+
+- Actions 52368020602 (Windows Server 2025) реально проверил подпись SYS, запуск WinDivert по требованию, фильтр loopback, отправку двух сегментов в обратном порядке и сборку 128 байт. Проверка запускалась из распакованного архива через packet-check --install-driver. Это синтетический ClientHello. Графический UAC и сравнение трёх режимов на сайтах через Windows 10/11 пока не проверены.
+- Обычный CI 52368015484 Windows и Ubuntu прошёл. macOS только локально: 29 тестов Rust, 16 проверок feedback, сборка Universal. Следующий шаг — сравнение на реальной сети, затем проверка скорости и стабильности.
 
 - ZIP для чистой Windows x64 включает WinDivert64.sys и DLL 2.2.2-A. Test-Windows.cmd проверяет хеши, запрашивает UAC и запускает compare --install-driver. Только ошибка 1060 разрешает штатный запуск драйвера. Без флага сохраняется NO_INSTALL. Не отключать защиту Windows.
 - В core.yml есть ручной флаг check_driver только для теста loopback на Windows. Обычные push не загружают драйвер. include_macos оставлять false.
