@@ -1,0 +1,6 @@
+/target/
+/dist/
+/state/
+/feeds/
+/feedback*.json
+__pycache__/

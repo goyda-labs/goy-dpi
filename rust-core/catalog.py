@@ -1,0 +1,269 @@
+"""Offline strategy importer and optional HTTPS synchronizer. No launcher execution."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import time
+import urllib.parse
+import urllib.error
+import urllib.request
+
+SOURCES = {
+    "zapret": ("bol-van/zapret", "master", r"(?i)(?:docs/)?(?:readme|manual|quick_start)(?:\.en|\.ru)?\.md"),
+    "zapret2": ("bol-van/zapret2", "master", r"(?i)(?:docs/)?(?:readme|manual|quick_start)(?:\.en|\.ru)?\.md"),
+    "byedpi": ("hufrea/byedpi", "main", r"README.md"),
+    "flowseal": ("Flowseal/zapret-discord-youtube", "main", r"(?i)general[^/]*\.bat"),
+}
+LIMIT = 2_000_000
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def compile_rule(line):
+    tokens = line.strip().split()
+    if not tokens:
+        raise ValueError("empty")
+    if tokens[0].lower() in ("winws.exe","winws2.exe","nfqws","nfqws2","tpws","ciadpi","ciadpi.exe"):
+        tokens.pop(0)
+    if not tokens:
+        raise ValueError("empty")
+    if len(tokens) == 1 and tokens[0].startswith("--lua-desync=multisplit:pos="):
+        kind, values = "zapret2", tokens[0].split("=")[-1]
+        if tokens[0].count("=") != 2:
+            raise ValueError("extra Lua options")
+    elif len(tokens) == 1 and tokens[0].startswith("--split-pos="):
+        kind, values = "tpws", tokens[0][12:]
+    elif len(tokens) == 2 and "--dpi-desync=multisplit" in tokens:
+        pos = next(t for t in tokens if t != "--dpi-desync=multisplit") if len(set(tokens)) > 1 else ""
+        if not pos.startswith("--dpi-desync-split-pos="):
+            raise ValueError("missing numeric split positions")
+        kind, values = "zapret", pos.split("=",1)[1]
+    else:
+        kind, offsets = "byedpi", []
+        it = iter(tokens)
+        for t in it:
+            if t in ("--split","-s"):
+                v = next(it,"")
+            elif t.startswith("--split="):
+                v = t[8:]
+            elif t.startswith("-s") and not t.startswith("--"):
+                v = t[2:]
+            else:
+                raise ValueError("unsupported flags or filters")
+            if not re.fullmatch("[0-9]{1,5}", v):
+                raise ValueError("unsupported ByeDPI position")
+            offsets.append(v)
+        values = ",".join(offsets)
+    parts = values.split(",")
+    if len(parts) > 16 or not all(re.fullmatch("[0-9]{1,5}", p) and 1 <= int(p) <= 16384 for p in parts):
+        raise ValueError("expected 1..16 absolute offsets in 1..16384")
+    return kind, "split:" + ",".join(map(str,sorted(set(map(int,parts)))))
+
+def records(data, markdown=False):
+    if len(data) > LIMIT:
+        raise ValueError("source too large")
+    text = data.decode("utf-8-sig",errors="replace")
+    text = re.sub(r"[\\^][ \t]*\r?\n"," ",text)
+    for n,line in enumerate(text.splitlines(),1):
+        if not line.strip() or line.lstrip().startswith(("#","::","rem ")):
+            continue
+        chunks = re.findall(r"`([^`]+)`",line) or [line] if markdown else [line]
+        for chunk in chunks:
+            if markdown and not re.search(r"--(?:split|dpi-desync|lua-desync)|(?:^| )-s\d?",chunk):
+                continue
+            for item in re.split(r"(?<!\S)--new(?!\S)",chunk):
+                if item.strip():
+                    yield n,item.strip()
+
+def catalog(files):
+    active, rejected, hashes, inventory = {}, [], {}, {}
+    for name,data in sorted(files.items()):
+        hashes[name] = digest(data)
+        for line,raw in records(data,name.lower().endswith(".md")):
+            origin = dict(source=name,line=line)
+            if re.search(r"--(?:dpi-desync|lua-desync|split|disorder|fake|tlsrec)|(?:^| )-s", raw):
+                key = digest(raw.encode())
+                entry = inventory.setdefault(key,dict(text=raw,origins=[]))
+                entry["origins"].append(origin)
+            try:
+                kind,plan = compile_rule(raw)
+            except ValueError as exc:
+                if len(rejected) < 20000:
+                    rejected.append(dict(origin,reason=str(exc),sample=raw[:240]))
+                else:
+                    raise ValueError("too many rejected entries")
+            else:
+                active.setdefault(plan,[]).append(dict(origin,format=kind))
+                if len(active)>4096 or len(active[plan])>4096:
+                    raise ValueError("catalog limit exceeded")
+    return dict(schema=1,files=hashes,plans=active,rejected=rejected,inventory=inventory)
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+def get(url):
+    request = urllib.request.Request(url,headers={"User-Agent":"GoyDPI-catalog/0.3"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request,timeout=20) as r:
+            data = r.read(LIMIT+1)
+            if len(data)>LIMIT:
+                raise ValueError("response too large")
+            return data
+    except urllib.error.HTTPError as error:
+        with error:
+            body = error.read(2048).lower()
+            tag = "api" if request.host == "api.github.com" else "raw"
+            if error.code in (403,429):
+                if error.headers.get("X-RateLimit-Remaining")=="0":
+                    tag += "_quota"
+                elif b"secondary rate limit" in body:
+                    tag += "_secondary"
+                elif error.headers.get("Retry-After"):
+                    tag += "_retry"
+            raise ValueError(f"github_{tag}_{error.code}") from None
+
+def fetch(source, previous=None):
+    repo,ref,pattern = SOURCES[source]
+    tree = json.loads(get(f"https://api.github.com/repos/{repo}/git/trees/{ref}?recursive=1"))
+    sha = tree["sha"]
+    if tree.get("truncated") or not re.fullmatch("[0-9a-f]{40}",sha):
+        raise ValueError("invalid or truncated tree")
+    if previous and previous.get("tree")==sha:
+        return previous
+    files = {}
+    for node in tree["tree"]:
+        path = node["path"]
+        if node["type"]!="blob" or not re.fullmatch(pattern,path):
+            continue
+        if len(files)>=48 or node["size"]>LIMIT:
+            raise ValueError("source exceeds limits")
+        # Only the tree uses REST. Reject a branch change during the download.
+        encoded = urllib.parse.quote(path,safe="/")
+        data = get(f"https://raw.githubusercontent.com/{repo}/{ref}/{encoded}")
+        header = f"blob {len(data)}".encode()+bytes([0])
+        if len(data)!=node["size"] or hashlib.sha1(header+data,usedforsecurity=False).hexdigest()!=node["sha"]:
+            raise ValueError("github_blob_mismatch")
+        files[source+"/"+path] = data
+    if not files:
+        raise ValueError("no matching files")
+    return dict(catalog(files),tree=sha)
+
+def atomic(path,data):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+        temp = Path(f.name)
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.replace(temp,path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+def encode(obj):
+    return (json.dumps(obj,ensure_ascii=False,sort_keys=True,indent=2)+"\n").encode()
+
+def save(path,obj):
+    data = encode(obj)
+    if not obj["plans"]:
+        raise ValueError("no supported plans, keeping last catalog")
+    if path.exists():
+        old = path.read_bytes()
+        if old == data:
+            return
+        atomic(path.with_suffix(".bak"),old)
+    atomic(path,data)
+
+def sync(root,sources):
+    plans, versions, errors, inventory = {}, {}, [], {}
+    for source in sorted(set(sources)):
+        path = root/(source+".cache")
+        old = json.loads(path.read_bytes()) if path.exists() else None
+        try:
+            new = fetch(source,old)
+            if old and old["plans"] and not new["plans"]:
+                raise ValueError("all supported plans disappeared")
+            if new is not old:
+                atomic(path,encode(new))
+        except (OSError,ValueError,KeyError,TypeError) as exc:
+            errors.append(f"{source}: {exc}")
+            new = old
+        if new:
+            versions[source] = new["tree"]
+            for key,entry in new["inventory"].items():
+                record = inventory.setdefault(key,dict(text=entry["text"],origins=[]))
+                record["origins"].extend(entry["origins"])
+            for key,refs in new["plans"].items():
+                plans.setdefault(key,[]).extend(refs)
+            print(source,len(new["plans"]),"plans,",len(new["rejected"]),"rejected")
+    if len(versions)==len(set(sources)) and inventory:
+        atomic(root/"inventory.json",encode(dict(versions=versions,entries=inventory)))
+        print(len(inventory),"unique source fragments")
+    if len(versions)==len(set(sources)) and plans:
+        save(root/"catalog.json",dict(schema=1,plans=plans,versions=versions))
+    elif inventory and len(versions)==len(set(sources)):
+        print("inventory only: no supported plans, previous catalog retained")
+    else:
+        errors.append("incomplete or empty catalog, previous file retained")
+    if errors:
+        raise ValueError("; ".join(errors))
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dir",type=Path,default=Path("state"))
+    sub = parser.add_subparsers(dest="action",required=True)
+    sub.add_parser("import").add_argument("files",type=Path,nargs="+")
+    for mode in ("sync","watch"):
+        cmd = sub.add_parser(mode)
+        cmd.add_argument("sources",nargs="+",choices=list(SOURCES))
+        if mode=="watch":
+            cmd.add_argument("--hours",type=int,default=12,choices=range(1,169),metavar="1..168")
+    run = sub.add_parser("serve")
+    run.add_argument("plan")
+    run.add_argument("--port",type=int,default=10808)
+    run.add_argument("--rules",default="rules.txt")
+    sub.add_parser("rollback")
+    sub.add_parser("list")
+    args = parser.parse_args()
+    path = args.dir/"catalog.json"
+    if args.action=="import":
+        obj = catalog({str(p):p.read_bytes() for p in args.files})
+        print(len(obj["plans"]),"unique,",len(obj["rejected"]),"rejected")
+        if not obj["plans"]:
+            atomic(args.dir/"rejected.json",encode(obj))
+        save(path,obj)
+    elif args.action=="serve":
+        if args.plan not in json.loads(path.read_bytes())["plans"]:
+            raise ValueError("unknown plan")
+        if not re.fullmatch(r"split:[0-9]{1,5}(?:,[0-9]{1,5}){0,15}",args.plan):
+            raise ValueError("invalid plan")
+        base = Path(__file__).resolve().parent
+        name = "goydpi-core.exe" if os.name=="nt" else "goydpi-core"
+        binary = next((p for p in (base/name,base/"target"/"release"/name,base/"dist"/"v03"/name) if p.is_file()),None)
+        if binary is None:
+            raise ValueError("build goydpi-core first")
+        os.execv(str(binary),[name,"serve",args.rules,str(args.port),args.plan])
+    elif args.action=="rollback":
+        save(path,json.loads(path.with_suffix(".bak").read_bytes()))
+    elif args.action=="sync":
+        sync(args.dir,args.sources)
+    elif args.action=="watch":
+        while True:
+            try:
+                sync(args.dir,args.sources)
+            except (OSError,ValueError) as exc:
+                print(exc,flush=True)
+            time.sleep(args.hours*3600)
+    else:
+        for plan,refs in json.loads(path.read_bytes())["plans"].items():
+            print(plan,len(refs),"references")
+
+if __name__=="__main__":
+    try:
+        main()
+    except (OSError,ValueError) as exc:
+        raise SystemExit(str(exc))

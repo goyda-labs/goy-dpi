@@ -1,0 +1,117 @@
+"""One-command local diagnostics. Reports contain only allowlisted fields."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent
+VERSION = "0.3.0-alpha.1"
+NAME = "goydpi-core.exe" if os.name == "nt" else "goydpi-core"
+PY = [sys.executable, "-B", "-E"]
+PLANS = ["direct","split:1","split:2","split:3,7","split:5"]
+class CheckError(Exception):
+    pass
+
+def run(args, expected=None, negative=False, timeout=30):
+    proc = subprocess.run(args,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout)
+    if negative:
+        if proc.returncode != 1:
+            raise CheckError("invalid_input_accepted_or_crash")
+        return
+    if proc.returncode:
+        # Keep paths, local hostnames and arbitrary subprocess text out of the report.
+        codes = re.findall(rb"(byedpi|zapret2?|flowseal): (github_(?:(?:api|raw)(?:_quota|_secondary|_retry)?_[0-9]{3}|blob_mismatch))",proc.stderr)
+        if codes:
+            raise CheckError(",".join((source+b":"+code).decode() for source,code in codes))
+        for needle, tag in [(b"name resolution","dns"),(b"getaddrinfo","dns"),
+                            (b"HTTP Error 403","http_403"),(b"HTTP Error 429","http_429"),
+                            (b"HTTP Error 404","http_404"),(b"CERTIFICATE_VERIFY_FAILED","certificate"),
+                            (b"timed out","timeout"),(b"ConnectionRefused","refused")]:
+            if needle in proc.stderr:
+                raise CheckError(tag)
+        lines = re.findall(rb'File "[^"]*smoke.py", line ([0-9]+)',proc.stderr)
+        where = "_line_"+lines[-1].decode() if lines else ""
+        raise CheckError("exit_"+str(proc.returncode)+where)
+    if expected is not None and proc.stdout.decode().strip()!=expected:
+        raise CheckError("unexpected_output")
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--online",action="store_true",help="also test GitHub in a temporary directory")
+    parser.add_argument("--binary",type=Path)
+    parser.add_argument("--output",type=Path,default=Path("feedback.json"))
+    args = parser.parse_args()
+    exe = args.binary.resolve() if args.binary else next((p for p in (
+        ROOT/NAME, ROOT/"target"/"release"/NAME, ROOT/"dist"/"v03"/NAME) if p.is_file()),ROOT/NAME)
+    rows = []
+    report = dict(schema=1,release=VERSION,os=platform.system(),arch=platform.machine(),
+                  python=platform.python_version(),checks=rows)
+    def check(name,fn):
+        now = time.monotonic()
+        row = dict(name=name,status="pass")
+        try:
+            fn()
+        except Exception as exc:
+            row.update(status="fail",reason=str(exc) if isinstance(exc,CheckError) else type(exc).__name__)
+            if isinstance(exc,OSError):
+                row["errno"] = exc.errno
+        row["ms"] = round((time.monotonic()-now)*1000)
+        rows.append(row)
+        print(row["status"].upper(),name,row.get("reason",""),flush=True)
+        return row["status"]=="pass"
+
+    def version():
+        report["sha256"] = hashlib.sha256(exe.read_bytes()).hexdigest()
+        run([exe,"--version"],"GoyDPI Core "+VERSION)
+    def loopback():
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0))
+            sock.listen()
+    def importer():
+        with tempfile.TemporaryDirectory() as tmp:
+            run(PY+["catalog.py","--dir",tmp,"import","examples.txt"])
+            obj = json.loads((Path(tmp)/"catalog.json").read_bytes())
+            if set(obj["plans"])!=set(PLANS[1:]) or len(obj["rejected"])!=2:
+                raise CheckError("catalog_mismatch")
+            for key in obj["plans"]:
+                run([exe,"plan",key],key)
+    def online():
+        with tempfile.TemporaryDirectory() as tmp:
+            run(PY+["catalog.py","--dir",tmp,"sync","byedpi","zapret","zapret2","flowseal"],timeout=240)
+            if not (Path(tmp)/"catalog.json").exists():
+                raise CheckError("no_supported_plan")
+
+    ok = check("binary",version)
+    check("catalog_tests",lambda:run(PY+["-m","unittest","discover","-s","tests"]))
+    if ok:
+        check("catalog_to_rust",importer)
+        check("route_block",lambda:run([exe,"route","rules.txt","X.Blocked.Example."],"BLOCK"))
+        check("route_direct",lambda:run([exe,"route","rules.txt","example.org"],"DIRECT"))
+        check("invalid_offset",lambda:run([exe,"plan","split:16385"],negative=True))
+        for plan in PLANS:
+            check("memory_"+plan,lambda:run([exe,"selftest",plan],"PASS "+plan+" 9"))
+        ready = check("loopback_available",loopback)
+        for plan in ["direct","split:3,7"]:
+            if ready:
+                check("socks_"+plan,lambda:run(PY+["tests/smoke.py",exe,plan],timeout=45))
+            else:
+                rows.append(dict(name="socks_"+plan,status="skip",reason="loopback_unavailable"))
+    if args.online:
+        check("github",online)
+    else:
+        rows.append(dict(name="github",status="skip",reason="opt_in"))
+    report["summary"] = {s:sum(r["status"]==s for r in rows) for s in ["pass","fail","skip"]}
+    args.output.write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
+    print(report["summary"],args.output)
+    return int(bool(report["summary"]["fail"]))
+
+if __name__=="__main__":
+    sys.exit(main())

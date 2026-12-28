@@ -1,0 +1,249 @@
+#![forbid(unsafe_code)]
+mod split;
+pub use split::Split;
+use std::{
+    collections::HashSet,
+    io::{self, Read, Write},
+    net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
+    sync::Arc, thread, time::Duration,
+};
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "invalid address or rule")
+}
+
+fn normalize(host: &str) -> io::Result<String> {
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if let Ok(ip) = name.parse::<IpAddr>() {
+        return Ok(ip.to_canonical().to_string());
+    }
+    if name.len() > 253 || name.split('.').any(|s| {
+        s.is_empty() || s.len() > 63 || s.starts_with('-') || s.ends_with('-')
+            || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return Err(invalid());
+    }
+    Ok(name.to_ascii_lowercase())
+}
+
+#[derive(Default)]
+pub struct Policy {
+    denied: HashSet<String>,
+}
+
+impl Policy {
+    pub fn parse(text: &str) -> io::Result<Self> {
+        let mut policy = Self::default();
+        for (i, line) in text.lines().enumerate() {
+            let rule = line.split('#').next().unwrap().trim();
+            if !rule.is_empty() {
+                policy.denied.insert(normalize(rule).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, format!("invalid rule at line {}", i+1))
+                })?);
+            }
+        }
+        Ok(policy)
+    }
+
+    pub fn blocked(&self, host: &str) -> io::Result<bool> {
+        let name = normalize(host)?;
+        let mut part = name.as_str();
+        loop {
+            if self.denied.contains(part) { return Ok(true); }
+            if name.parse::<IpAddr>().is_ok() { return Ok(false); }
+            match part.split_once('.') {
+                Some((_, rest)) => part = rest,
+                None => return Ok(false),
+            }
+        }
+    }
+}
+
+fn read<const N: usize>(s: &mut impl Read) -> io::Result<[u8; N]> {
+    let mut buf = [0; N];
+    s.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+fn reply(s: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<()> {
+    let mut bytes = vec![5, code, 0];
+    let addr = addr.unwrap_or_else(|| SocketAddr::from(([0;4], 0)));
+    match addr.ip() {
+        IpAddr::V4(ip) => { bytes.push(1); bytes.extend(ip.octets()); }
+        IpAddr::V6(ip) => { bytes.push(4); bytes.extend(ip.octets()); }
+    }
+    bytes.extend(addr.port().to_be_bytes());
+    s.write_all(&bytes)
+}
+
+fn pump(mut src: TcpStream, mut dst: TcpStream, split: Split) {
+    if split.forward(&mut src, &mut dst).is_err() {
+        let _ = src.shutdown(Shutdown::Both);
+        let _ = dst.shutdown(Shutdown::Both);
+    } else {
+        let _ = dst.shutdown(Shutdown::Write);
+    }
+}
+
+fn reject(client: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<Option<(String, u16)>> {
+    reply(client, code, addr)?;
+    Ok(None)
+}
+
+fn handshake(mut client: impl Read + Write, policy: &Policy) -> io::Result<Option<(String, u16)>> {
+    let [version, n] = read(&mut client)?;
+    if version != 5 { return Err(invalid()); }
+    let mut methods = vec![0; n as usize];
+    client.read_exact(&mut methods)?;
+    if !methods.contains(&0) { client.write_all(&[5, 255])?; return Ok(None); }
+    client.write_all(&[5, 0])?;
+    let [version, cmd, reserved, kind] = read(&mut client)?;
+    if version != 5 || reserved != 0 { return reject(&mut client, 1, None); }
+    if cmd != 1 { return reject(&mut client, 7, None); }
+    let host = match kind {
+        1 => IpAddr::from(read::<4>(&mut client)?).to_string(),
+        4 => IpAddr::from(read::<16>(&mut client)?).to_string(),
+        3 => {
+            let [len] = read(&mut client)?;
+            let mut raw = vec![0; len as usize];
+            client.read_exact(&mut raw)?;
+            match normalize(&String::from_utf8_lossy(&raw)) {
+                Ok(name) => name,
+                Err(_) => return reject(&mut client, 8, None),
+            }
+        }
+        _ => return reject(&mut client, 8, None),
+    };
+    let port = u16::from_be_bytes(read(&mut client)?);
+    if port == 0 || policy.blocked(&host)? { return reject(&mut client, 2, None); }
+    Ok(Some((host, port)))
+}
+
+fn session(mut client: TcpStream, policy: &Policy, split: Split) -> io::Result<()> {
+    let limit = Some(Duration::from_secs(10));
+    client.set_read_timeout(limit)?;
+    client.set_write_timeout(limit)?;
+    let Some((host, port)) = handshake(&mut client, policy)? else { return Ok(()); };
+    let Ok(addrs) = (host.as_str(), port).to_socket_addrs() else {
+        return reply(&mut client, 4, None);
+    };
+    let mut status = 4;
+    for addr in addrs.take(8) {
+        let ip = addr.ip().to_canonical();
+        if policy.blocked(&ip.to_string())? || ip.is_unspecified()
+            || (ip.is_loopback() && port == client.local_addr()?.port()) {
+            status = 2;
+            continue;
+        }
+        let upstream = match TcpStream::connect_timeout(&addr, Duration::from_secs(4)) {
+            Ok(s) => s,
+            Err(e) => {
+                status = if e.kind() == io::ErrorKind::ConnectionRefused { 5 } else { 4 };
+                continue;
+            }
+        };
+        let idle = Some(Duration::from_secs(300));
+        for s in [&client, &upstream] {
+            s.set_read_timeout(idle)?;
+            s.set_write_timeout(idle)?;
+        }
+        if split.enabled() { upstream.set_nodelay(true)?; }
+        reply(&mut client, 0, Some(upstream.local_addr()?))?;
+        let tx = client.try_clone()?;
+        let rx = upstream.try_clone()?;
+        let worker = thread::Builder::new().spawn(move || pump(tx, rx, split))?;
+        pump(upstream, client, Split::default());
+        let _ = worker.join();
+        return Ok(());
+    }
+    reply(&mut client, status, None)
+}
+
+/// Serve only local clients. One shared policy per listener.
+pub fn serve(listener: TcpListener, policy: Policy) -> io::Result<()> {
+    serve_with(listener, policy, Split::default())
+}
+
+pub fn serve_with(listener: TcpListener, policy: Policy, split: Split) -> io::Result<()> {
+    if !listener.local_addr()?.ip().is_loopback() { return Err(invalid()); }
+    let policy = Arc::new(policy);
+    for incoming in listener.incoming() {
+        let stream = incoming?;
+        if Arc::strong_count(&policy) > 64 { continue; }
+        let rules = Arc::clone(&policy);
+        let plan = split.clone();
+        thread::Builder::new().spawn(move || { let _ = session(stream, &rules, plan); })?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn suffixes() {
+        let p = Policy::parse("Example.org # test").unwrap();
+        assert!(p.blocked("a.example.ORG.").unwrap());
+        assert!(!p.blocked("myexample.org").unwrap());
+    }
+    #[test]
+    fn mapped() {
+        assert!(Policy::parse("127.0.0.1").unwrap().blocked("::ffff:127.0.0.1").unwrap());
+    }
+    #[test]
+    fn malformed() {
+        for s in ["a..b", "host:80", "*.org", "a/b", "-x"] {
+            assert!(Policy::parse(s).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod wire {
+    use super::*;
+    #[derive(Default)]
+    struct Stream {
+        input: io::Cursor<Vec<u8>>,
+        output: Vec<u8>,
+    }
+    impl Read for Stream {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.input.read(buf) }
+    }
+    impl Write for Stream {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.output.write(buf) }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    fn run(data: &[u8]) -> (Option<(String,u16)>, Vec<u8>) {
+        let mut s = Stream::default();
+        s.input = io::Cursor::new(data.to_vec());
+        let target = handshake(&mut s, &Policy::parse("deny.test").unwrap()).unwrap();
+        (target, s.output)
+    }
+    #[test]
+    fn auth() { assert_eq!(run(&[5,1,2]), (None,vec![5,255])); }
+    #[test]
+    fn ipv4() {
+        assert_eq!(run(&[5,1,0,5,1,0,1,127,0,0,1,1,187]), (Some(("127.0.0.1".into(),443)),vec![5,0]));
+    }
+    #[test]
+    fn ipv6() {
+        let mut data = vec![5,1,0,5,1,0,4];
+        data.extend([0;15]);
+        data.extend([1,0,80]);
+        assert_eq!(run(&data).0, Some(("::1".into(),80)));
+    }
+    #[test]
+    fn domain_denied() {
+        let mut data = vec![5,1,0,5,1,0,3,11];
+        data.extend(b"x.Deny.test");
+        data.extend([0,80]);
+        let (target, bytes) = run(&data);
+        assert!(target.is_none());
+        assert_eq!(bytes, [5,0,5,2,0,1,0,0,0,0,0,0]);
+    }
+    #[test]
+    fn unsupported() {
+        assert_eq!(run(&[5,1,0,5,3,0,1]).1[3],7);
+        assert_eq!(run(&[5,1,0,5,1,0,2]).1[3],8);
+    }
+}

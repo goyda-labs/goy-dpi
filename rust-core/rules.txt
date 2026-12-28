@@ -1,0 +1,3 @@
+# Domains include all subdomains. IP addresses match exactly.
+blocked.example
+192.0.2.1

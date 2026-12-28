@@ -1,0 +1,10 @@
+# Synthetic compatibility fixtures, not a measured ranking
+--split-pos=1
+--split-pos=2
+--dpi-desync=multisplit --dpi-desync-split-pos=3,7
+--lua-desync=multisplit:pos=3,7
+--split 3 --split 7
+-s1
+--split 5
+--dpi-desync=fake,multisplit --dpi-desync-split-pos=1
+--filter-udp=443 --lua-desync=multisplit:pos=1
