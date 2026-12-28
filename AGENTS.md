@@ -4,6 +4,10 @@
 
 Цель — общее ядро Rust для Linux, macOS, Windows, Android и Android TV. Сохраняй работоспособность клиентов 1.x. Не меняй main без отдельного запроса.
 
+## Настройка CI по просьбе пользователя
+
+Пока не запускать сборки macOS в GitHub Actions из-за очередей. Проверять macOS локально из rust-core/ командами bash test-macos.command и bash package-macos.sh. В core.yml по умолчанию только Windows и Ubuntu. Ручной параметр include_macos оставлять выключенным до отдельной просьбы пользователя. Не перезапускать старые workflow с macOS.
+
 ## Этап 1 после a0554bf — пакетная обработка и автовыбор
 
 - Приоритет пользователя — нативный Rust и автовыбор, эталон Windows. Встроенные списки отложены. Ориентиры: github.com/bol-van/zapret и zapret2, hufrea/byedpi, ValdikSS/GoodbyeDPI, reqrypt.org/windivert-doc.html. Код свой.
@@ -21,7 +25,7 @@
 ## Предыдущая проверка 8828d1f
 
 - 0.3.0-alpha.1. SOCKS5 TCP CONNECT, фильтры, числовой split, Python-каталог и диагностика. Совместимость со сторонними движками не подтверждена.
-- GitHub Actions https://github.com/goyda-labs/goy-dpi/actions/runs/52361496956 на 8828d1f полностью прошёл на Ubuntu, Windows и macOS. В каждом feedback и отчёте Universal 14/14 локальных проверок, внешняя проверка отключена. Ранее 52357904076 не получил macOS runner за 15 минут. При нехватке машин повторить core.yml на v2-rust.
+- GitHub Actions https://github.com/goyda-labs/goy-dpi/actions/runs/52361496956 на 8828d1f полностью прошёл на Ubuntu, Windows и macOS. В каждом feedback и отчёте Universal 14/14 локальных проверок, внешняя проверка отключена. Ранее 52357904076 не получил macOS runner за 15 минут.
 - Упаковка через package-macos.sh общая с CI, lipo проверяет архитектуры отдельно. Проверены подпись ad hoc обеих архитектур архива из CI и 14 тестов извлечённого x86_64 через Rosetta. Нотарификации нет.
 - Windows: перед отказом дочитываем известный формат SOCKS5 до порта. При параллельных передачах иногда зависало чтение эхо-ответа, увеличение таймаута не помогло. С 8828d1f потоки используют общие TcpStream через thread::scope без try_clone. Windows прошла по три прогона direct и split в каждом из двух запусков. Причина таймаута окончательно не доказана. При повторении см. timeout_smoke_lines в core-windows-latest/feedback.json.
 - Локально macOS 27.0.1 arm64, Rust/Cargo 1.99.1, Python 3.14.8, Command Line Tools. Прошли release offline, 15 тестов Rust, 10 Python, строгий Clippy и по пять дополнительных запусков direct и split. Из rust-core/ запускать bash test-macos.command и bash package-macos.sh.

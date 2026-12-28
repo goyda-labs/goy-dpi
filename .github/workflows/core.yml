@@ -1,6 +1,11 @@
 name: GoyDPI Core
 on:
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: Build macOS Universal in addition to Windows and Linux
+        type: boolean
+        default: false
   push:
     paths: ['rust-core/**', '.github/workflows/core.yml']
   pull_request:
@@ -12,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.include_macos && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     defaults:
