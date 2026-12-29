@@ -140,7 +140,7 @@ fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
             'send: loop {
                 // Give other socket pairs CPU time on small Windows runners.
                 #[cfg(windows)]
-                if n > 1 && seq % 32 == 31 {
+                if n >= 32 || (n > 1 && seq % 32 == 31) {
                     thread::sleep(Duration::from_millis(1));
                 }
                 seq += 1;
