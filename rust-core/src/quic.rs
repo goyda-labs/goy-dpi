@@ -1,9 +1,11 @@
 //! Optional first-pair scheduling for QUIC v1/v2. Packet contents stay opaque.
 use std::{
     io,
-    net::{SocketAddr, UdpSocket},
+    net::SocketAddr,
     time::{Duration, Instant},
 };
+
+use tokio::net::UdpSocket;
 
 const WINDOW: Duration = Duration::from_millis(1);
 const MAX_FLOWS: usize = 64;
@@ -55,6 +57,10 @@ pub(super) struct Pair {
 }
 
 impl Pair {
+    pub fn has_queued(&self) -> bool {
+        self.queued.is_some()
+    }
+
     pub fn receive(
         &mut self,
         local: &UdpSocket,
@@ -64,11 +70,11 @@ impl Pair {
             buf[..n].copy_from_slice(&self.buffer[..n]);
             Ok((n, from))
         } else {
-            local.recv_from(buf)
+            local.try_recv_from(buf)
         }
     }
 
-    pub fn schedule(
+    pub async fn schedule(
         &mut self,
         local: &UdpSocket,
         from: SocketAddr,
@@ -89,14 +95,11 @@ impl Pair {
         }
         self.seen.push((dest, id.to_vec()));
         self.buffer.resize(65536, 0);
-        // A short SO_RCVTIMEO can cost a full scheduler tick or more on
-        // Windows. Only poll for the first pair, yield between empty reads.
-        local.set_nonblocking(true)?;
         let now = Instant::now();
         let second = loop {
-            match local.recv_from(&mut self.buffer) {
+            match local.try_recv_from(&mut self.buffer) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock && now.elapsed() < WINDOW => {
-                    std::thread::yield_now();
+                    tokio::task::yield_now().await;
                     if now.elapsed() >= WINDOW {
                         break Err(e);
                     }
@@ -105,7 +108,7 @@ impl Pair {
             }
         };
         let on_time = now.elapsed() <= WINDOW;
-        local.set_nonblocking(false)?;
+
         match second {
             Ok((n, src)) => {
                 let d = &self.buffer[..n];
@@ -129,14 +132,10 @@ impl Pair {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn unrelated_datagrams_are_queued_and_timeout_restored() {
-        let local = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let other = UdpSocket::bind("127.0.0.1:0").unwrap();
-        local
-            .set_read_timeout(Some(Duration::from_millis(100)))
-            .unwrap();
-        let old = local.read_timeout().unwrap();
+    #[tokio::test]
+    async fn unrelated_datagrams_are_queued() {
+        let local = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = other.local_addr().unwrap();
         let mut d = vec![0u8; 1200];
         d[0] = 0xc0;
@@ -147,14 +146,24 @@ mod tests {
         let mut pair = Pair::default();
         other
             .send_to(b"ordinary", local.local_addr().unwrap())
+            .await
             .unwrap();
-        assert!(pair.schedule(&local, addr, addr, &d, 0).unwrap().is_none());
+        local.readable().await.unwrap();
+        assert!(pair
+            .schedule(&local, addr, addr, &d, 0)
+            .await
+            .unwrap()
+            .is_none());
         let mut out = [0; 65536];
         assert_eq!(pair.receive(&local, &mut out).unwrap(), (8, addr));
         assert_eq!(&out[..8], b"ordinary");
         d[7] = 1;
-        assert!(pair.schedule(&local, addr, addr, &d, 0).unwrap().is_none());
-        assert_eq!(local.read_timeout().unwrap(), old);
+        assert!(pair
+            .schedule(&local, addr, addr, &d, 0)
+            .await
+            .unwrap()
+            .is_none());
+
         assert!(pair.queued.is_none());
         assert_eq!(pair.seen.len(), 2);
     }

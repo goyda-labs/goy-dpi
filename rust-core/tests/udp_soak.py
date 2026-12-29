@@ -41,11 +41,14 @@ def associate(stack, server):
     return LOCAL, int.from_bytes(reply[8:], "big")
 
 
-def run(args, proc):
+def run(args, proc, server):
     with contextlib.ExitStack() as stack:
         sel = stack.enter_context(selectors.DefaultSelector())
-        server = LOCAL, int(proc.stdout.readline().rsplit(b":", 1)[1])
         monitor = psutil.Process(proc.pid)
+        # The listener announces its port before the runtime starts both workers.
+        deadline = time.monotonic() + 2
+        while monitor.num_threads() < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
         initial_threads = monitor.num_threads()
         clients = []
         for i in range(args.clients):
@@ -62,7 +65,7 @@ def run(args, proc):
             arrived = set()
             for pos, i in enumerate(indices):
                 sock, header = clients[i]
-                if pos and pos % args.batch == 0:
+                if seq and pos and pos % args.batch == 0:
                     time.sleep(0.001)
                 sock.send(header + struct.pack("!QQ", i, seq) + bytes(1184))
             deadline = time.monotonic() + 2
@@ -84,9 +87,14 @@ def run(args, proc):
                     else:
                         pending.remove(i)
 
-        for i in range(len(clients)):
-            exchange(0, [i])
-        print("preflight complete", flush=True)
+        if args.cold:
+            # One burst, independent of pacing used in the subsequent rounds.
+            exchange(0, range(len(clients)))
+            print(f"cold_start={len(clients)}", flush=True)
+        else:
+            for i in range(len(clients)):
+                exchange(0, [i])
+            print("preflight complete", flush=True)
         start = time.monotonic()
         seq = 0
         peak = 0
@@ -124,15 +132,22 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary")
     parser.add_argument("--clients", type=int, default=128, choices=range(1, 129))
+    parser.add_argument("--cycles", type=int, default=1)
+    parser.add_argument("--cold", action="store_true")
     parser.add_argument("--batch", type=int, default=128, choices=range(1, 129))
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--period-ms", type=int, default=50)
     args = parser.parse_args()
-    if args.seconds < 1 or not 1 <= args.period_ms <= 1000:
+    if args.cycles < 1 or args.seconds < 1 or not 1 <= args.period_ms <= 1000:
         parser.error("invalid duration or period")
     with subprocess.Popen([args.binary, "serve", "rules.txt", "0", "direct", "--max-sessions", "128"],
                           stdout=subprocess.PIPE) as proc:
         try:
-            run(args, proc)
+            server = LOCAL, int(proc.stdout.readline().rsplit(b":", 1)[1])
+            for cycle in range(args.cycles):
+                print(f"cycle={cycle+1}", flush=True)
+                run(args, proc, server)
+                if cycle + 1 < args.cycles:
+                    time.sleep(0.25)
         finally:
             proc.kill()

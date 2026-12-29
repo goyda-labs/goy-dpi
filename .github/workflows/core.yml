@@ -38,7 +38,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: cargo build --release --offline
+      - run: cargo fetch --locked
+      - run: cargo build --release --offline --locked
       - run: cargo test --offline
       - run: python feedback.py
         if: always()
@@ -94,7 +95,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --only-binary=:all: aioquic==1.10.0 psutil==7.2.2
-          GOYDPI_UDP_DIAGNOSTICS=1 python -u tests/udp_soak.py target/release/goydpi-core.exe --seconds 60 --batch 8
+          GOYDPI_UDP_DIAGNOSTICS=1 python -u tests/udp_soak.py target/release/goydpi-core.exe --cold --cycles 5 --seconds 3
           python -u tests/quic_local.py target/release/goydpi-core.exe --load
           python -u tests/parallel.py target/release/goydpi-core.exe
           cargo run --release --offline --example udp_load -- target/release/goydpi-core.exe

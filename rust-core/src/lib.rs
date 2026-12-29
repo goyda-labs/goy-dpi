@@ -206,15 +206,16 @@ impl Probe<'_> {
     pub fn run(&mut self, stream: TcpStream, policy: &Policy) -> io::Result<()> {
         self.strategy = "none";
         self.packet_sent = false;
-        relay(stream, policy, Split::default(), 443, Some(self))
+        relay(stream, policy, Split::default(), 443, Some(self), None)
     }
 }
 
+#[cfg(test)]
 fn session(client: TcpStream, policy: &Policy, split: Split, tls_port: u16) -> io::Result<()> {
-    relay(client, policy, split, tls_port, None)
+    relay(client, policy, split, tls_port, None, None)
 }
 
-fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mut probe: Option<&mut Probe<'_>>) -> io::Result<()> {
+fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mut probe: Option<&mut Probe<'_>>, udp: Option<udp::Session>) -> io::Result<()> {
     let limit = Some(Duration::from_secs(10));
     client.set_read_timeout(limit)?;
     client.set_write_timeout(limit)?;
@@ -222,8 +223,8 @@ fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mu
         None=>return Ok(()),
         Some(Request::Tcp(host,port))=>(host,port),
         Some(Request::Udp(host,port))=>{
-            if probe.is_some() {return reply(&mut client,7,None);}
-            return udp::associate(client,policy,&host,port);
+            let Some(session) = udp else { return reply(&mut client,7,None); };
+            return udp::associate(client, &host, port, session);
         }
     };
     let addrs = if let Some(test) = &probe {
@@ -356,13 +357,23 @@ pub fn serve_with(listener: TcpListener, policy: Policy, split: Split) -> io::Re
 /// Limit concurrent TCP sessions and UDP associations together.
 pub fn serve_limited(listener: TcpListener, policy: Policy, split: Split, limit: usize) -> io::Result<()> {
     if !(1..=128).contains(&limit) || !listener.local_addr()?.ip().is_loopback() { return Err(invalid()); }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2).max_blocking_threads(4).enable_all().build()?;
     let policy = Arc::new(policy);
+    let slots = Arc::new(());
     for incoming in listener.incoming() {
         let stream = incoming?;
-        if Arc::strong_count(&policy) > limit { continue; }
+        if Arc::strong_count(&slots) > limit { continue; }
         let rules = Arc::clone(&policy);
         let plan = split.clone();
-        thread::Builder::new().spawn(move || { let _ = session(stream, &rules, plan, 443); })?;
+        let session = udp::Session {
+            policy: Arc::clone(&rules),
+            handle: runtime.handle().clone(),
+            slot: Arc::clone(&slots),
+        };
+        thread::Builder::new().spawn(move || {
+            let _ = relay(stream, &rules, plan, 443, None, Some(session));
+        })?;
     }
     Ok(())
 }

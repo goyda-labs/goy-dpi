@@ -2,16 +2,12 @@
 use crate::{normalize, reply, Policy};
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex, OnceLock,
-    },
-    thread,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-const POLL: Duration = Duration::from_millis(100);
+use tokio::net::UdpSocket;
 const TTL: Duration = Duration::from_secs(120);
 const MAX_PEERS: usize = 64;
 
@@ -104,39 +100,30 @@ pub(super) fn transient(e: &io::Error) -> bool {
     )
 }
 
-fn responses(up: &UdpSocket, local: &UdpSocket, state: &Mutex<State>, done: &AtomicBool) {
-    let mut buf = vec![0; 65536 + 22];
-    while !done.load(Ordering::Relaxed) {
-        let (size, from) = match up.recv_from(&mut buf[22..]) {
-            Ok(pair) => pair,
-            Err(e) if transient(&e) => continue,
-            Err(_) => return,
-        };
-        let Some(client) = state.lock().unwrap().recipient(from) else {
-            continue;
-        };
-        let start = match from.ip() {
-            IpAddr::V4(ip) => {
-                buf[16..20].copy_from_slice(&ip.octets());
-                12
-            }
-            IpAddr::V6(ip) => {
-                buf[4..20].copy_from_slice(&ip.octets());
-                0
-            }
-        };
-        buf[start..start + 4].copy_from_slice(&[0, 0, 0, if from.is_ipv4() { 1 } else { 4 }]);
-        buf[20..22].copy_from_slice(&from.port().to_be_bytes());
-        let _ = local.send_to(&buf[start..22 + size], client);
+fn diagnostic(op: &str, err: &io::Error) {
+    if std::env::var_os("GOYDPI_UDP_DIAGNOSTICS").is_some() {
+        eprintln!("UDP {op} failed: {err}");
     }
+}
+
+pub(crate) struct Session {
+    pub policy: Arc<Policy>,
+    pub handle: tokio::runtime::Handle,
+    // Keep one admission slot across the handshake-to-reactor handoff.
+    pub slot: Arc<()>,
 }
 
 pub(crate) fn associate(
     mut tcp: TcpStream,
-    policy: &Policy,
     host: &str,
     port: u16,
+    session: Session,
 ) -> io::Result<()> {
+    let Session {
+        policy,
+        handle,
+        slot,
+    } = session;
     let peer = tcp.peer_addr()?.ip();
     if !host
         .parse::<IpAddr>()
@@ -144,93 +131,142 @@ pub(crate) fn associate(
     {
         return reply(&mut tcp, 2, None);
     }
-    let local = UdpSocket::bind((tcp.local_addr()?.ip(), 0))?;
+    // Register the data path before advertising the relay port.
+    let (local, v4) = match handle.block_on(async {
+        let local = UdpSocket::bind((tcp.local_addr()?.ip(), 0)).await?;
+        let v4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+        Ok::<_, io::Error>((local, v4))
+    }) {
+        Ok(pair) => pair,
+        Err(e) => {
+            diagnostic("bind", &e);
+            return reply(&mut tcp, 1, None);
+        }
+    };
     let bind = local.local_addr()?;
-    let v4 = OnceLock::new();
-    let v6 = OnceLock::new();
-    local.set_read_timeout(Some(POLL))?;
-    local.set_write_timeout(Some(POLL))?;
     reply(&mut tcp, 0, Some(bind))?;
     tcp.set_nonblocking(true)?;
-    let done = AtomicBool::new(false);
-    let state = Mutex::new(State::default());
-    thread::scope(|scope| {
-        let run = || -> io::Result<()> {
-            let mut buf = vec![0; 65536];
-            let mut client = None;
-            let mut pair = crate::quic::Pair::default();
-            loop {
-                match tcp.peek(&mut [0]) {
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                    _ => return Ok(()),
-                }
-                let (n, from) = match pair.receive(&local, &mut buf) {
-                    Ok(pair) => pair,
-                    Err(e) if transient(&e) => continue,
-                    Err(e) => return Err(e),
-                };
-                if from.ip() != peer
-                    || (port != 0 && from.port() != port)
-                    || client.is_some_and(|c| c != from)
-                {
-                    continue;
-                }
-                let Some((dest, start, selected)) = address(&buf[..n], policy) else {
-                    continue;
-                };
-                if dest == bind || dest == from {
-                    continue;
-                }
-                // Only this request loop initializes the sockets. Each response
-                // worker borrows its socket until the control connection closes.
-                let (slot, ip) = if dest.is_ipv4() {
-                    (&v4, IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-                } else {
-                    (&v6, IpAddr::V6(Ipv6Addr::UNSPECIFIED))
-                };
-                if slot.get().is_none() {
-                    let socket = match UdpSocket::bind((ip, 0)) {
-                        Ok(socket) => socket,
-                        Err(err) => {
-                            if std::env::var_os("GOYDPI_UDP_DIAGNOSTICS").is_some() {
-                                eprintln!("UDP bind failed: {err}");
-                            }
-                            continue;
-                        }
-                    };
-                    socket.set_read_timeout(Some(POLL))?;
-                    socket.set_write_timeout(Some(POLL))?;
-                    slot.set(socket).unwrap();
-                    let socket = slot.get().unwrap();
-                    let (local, state, done) = (&local, &state, &done);
-                    thread::Builder::new()
-                        .spawn_scoped(scope, move || responses(socket, local, state, done))?;
-                }
-                let up = slot.get().unwrap();
-                let second = if policy.quic_pair && selected {
-                    pair.schedule(&local, from, dest, &buf[..n], start)?
-                } else {
-                    None
-                };
-                let mut s = state.lock().unwrap();
-                let sent = second.is_some_and(|d| up.send_to(d, dest).is_ok());
-                let result = up.send_to(&buf[start..n], dest);
-                if let Err(err) = &result {
-                    if std::env::var_os("GOYDPI_UDP_DIAGNOSTICS").is_some() {
-                        eprintln!("UDP send failed: {err}");
+    handle.spawn(async move {
+        let _slot = slot;
+        if let Err(e) = run(tcp, policy, port, local, v4).await {
+            diagnostic("association", &e);
+        }
+    });
+    Ok(())
+}
+
+async fn run(
+    tcp: TcpStream,
+    policy: Arc<Policy>,
+    port: u16,
+    local: UdpSocket,
+    v4: UdpSocket,
+) -> io::Result<()> {
+    let peer = tcp.peer_addr()?.ip();
+    let tcp = tokio::net::TcpStream::from_std(tcp)?;
+    let bind = local.local_addr()?;
+    let mut v6: Option<UdpSocket> = None;
+    let mut state = State::default();
+    let mut buf = vec![0; 65536 + 22];
+    let mut pair = crate::quic::Pair::default();
+    loop {
+        let source = if pair.has_queued() {
+            None
+        } else {
+            tokio::select! {
+                ready = tcp.readable() => {
+                    ready?;
+                    match tcp.try_read(&mut [0]) {
+                        Err(e) if e.kind()==io::ErrorKind::WouldBlock => continue,
+                        _ => return Ok(()),
                     }
                 }
-                if result.is_ok() || sent {
-                    client = Some(from);
-                    s.client = client;
-                    s.remember(dest);
+                ready = local.readable() => { ready?; None }
+                ready = v4.readable() => {ready?; Some(&v4)}
+                ready = async {v6.as_ref().unwrap().readable().await}, if v6.is_some() => {
+                    ready?; v6.as_ref()
                 }
             }
         };
-        let result = run();
-        done.store(true, Ordering::Relaxed);
-        result
-    })
+        let packet = match source {
+            Some(up) => up.try_recv_from(&mut buf[22..]),
+            None => pair.receive(&local, &mut buf[..65536]),
+        };
+        let (n, from) = match packet {
+            Ok(p) => p,
+            Err(e) if transient(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        if source.is_some() {
+            let Some(client) = state.recipient(from) else {
+                continue;
+            };
+            let start = match from.ip() {
+                IpAddr::V4(ip) => {
+                    buf[16..20].copy_from_slice(&ip.octets());
+                    12
+                }
+                IpAddr::V6(ip) => {
+                    buf[4..20].copy_from_slice(&ip.octets());
+                    0
+                }
+            };
+            buf[start..start + 4].copy_from_slice(&[0, 0, 0, if from.is_ipv4() { 1 } else { 4 }]);
+            buf[20..22].copy_from_slice(&from.port().to_be_bytes());
+            if let Err(e) = local.send_to(&buf[start..22 + n], client).await {
+                diagnostic("response", &e);
+            }
+            continue;
+        }
+        if from.ip() != peer
+            || (port != 0 && from.port() != port)
+            || state.client.is_some_and(|c| c != from)
+        {
+            continue;
+        }
+        let parsed = if n >= 4 && buf[3] == 3 {
+            // Isolate synchronous system DNS from the two I/O workers.
+            let prefix = buf[..n.min(262)].to_vec();
+            let rules = Arc::clone(&policy);
+            tokio::task::spawn_blocking(move || address(&prefix, &rules)).await?
+        } else {
+            address(&buf[..n], &policy)
+        };
+        let Some((dest, start, selected)) = parsed else {
+            continue;
+        };
+        if dest == bind || dest == from {
+            continue;
+        }
+        let up = if dest.is_ipv4() {
+            &v4
+        } else {
+            if v6.is_none() {
+                match UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await {
+                    Ok(socket) => v6 = Some(socket),
+                    Err(e) => {
+                        diagnostic("bind", &e);
+                        continue;
+                    }
+                }
+            }
+            v6.as_ref().unwrap()
+        };
+        let mut sent = false;
+        if policy.quic_pair && selected {
+            if let Some(second) = pair.schedule(&local, from, dest, &buf[..n], start).await? {
+                sent = up.send_to(second, dest).await.is_ok();
+            }
+        }
+        match up.send_to(&buf[start..n], dest).await {
+            Ok(_) => sent = true,
+            Err(e) => diagnostic("send", &e),
+        }
+        if sent {
+            state.client = Some(from);
+            state.remember(dest);
+        }
+    }
 }
 
 #[cfg(test)]
