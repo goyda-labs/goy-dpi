@@ -108,3 +108,13 @@ class CatalogTests(unittest.TestCase):
         with patch.object(c,"get",side_effect=[tree,b"abc"]):
             with self.assertRaisesRegex(ValueError,"github_blob_mismatch"):
                 c.fetch("byedpi")
+
+    def test_raw_quota(self):
+        import io
+        import urllib.error
+        error = urllib.error.HTTPError("url", 403, "Forbidden",
+                                       {"X-RateLimit-Remaining": "0"}, io.BytesIO())
+        with patch("urllib.request.build_opener") as opener:
+            opener.return_value.open.side_effect = error
+            with self.assertRaisesRegex(c.ApiQuotaExceeded, "github_raw_quota_403"):
+                c.get("https://raw.githubusercontent.com/test")

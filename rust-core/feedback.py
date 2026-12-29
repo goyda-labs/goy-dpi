@@ -85,6 +85,36 @@ def main():
                 raise CheckError("catalog_mismatch")
             for key in obj["plans"]:
                 run([exe,"plan",key],key)
+    def native_storage():
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "input.txt"
+            data.write_text("--split 1", encoding="utf-8")
+            run([exe, "catalog-build", tmp, data])
+            run([exe, "catalog-build", tmp, "examples.txt"])
+            run([exe, "catalog-list", tmp], "split:1 refs=2\nsplit:2 refs=1\nsplit:3,7 refs=3\nsplit:5 refs=1")
+            active = root / "catalog.v1"
+            active.write_bytes(active.read_bytes()[:-1])
+            run([exe, "catalog-status", tmp], negative=True)
+            run([exe, "catalog-rollback", tmp])
+            run([exe, "catalog-list", tmp], "split:1 refs=1")
+
+    def profile_recovery():
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = root / "input.profile"
+            for port in (10001, 10002):
+                profile.write_text(f"version=1\nport={port}\nplan=direct\n", encoding="utf-8")
+                run([exe, "apply-profile", profile, tmp])
+            profile.write_text("version=999", encoding="utf-8")
+            run([exe, "apply-profile", profile, tmp], negative=True)
+            run([exe, "rollback-profile", tmp])
+            for name, port in [("active",10001), ("previous",10002)]:
+                saved = root / (name + ".profile")
+                run([exe, "check-profile", saved], "OK")
+                if f"port={port}" not in saved.read_text(encoding="utf-8").splitlines():
+                    raise CheckError("profile_rollback_mismatch")
+
     def windows_lists():
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -113,6 +143,8 @@ def main():
     check("catalog_tests",lambda:run(PY+["-m","unittest","discover","-s","tests"]))
     if ok:
         check("catalog_to_rust",importer)
+        check("native_storage",native_storage)
+        check("profile_recovery",profile_recovery)
         check("windows_lists",windows_lists)
         check("route_block",lambda:run([exe,"route","rules.txt","X.Blocked.Example."],"BLOCK"))
         check("route_direct",lambda:run([exe,"route","rules.txt","example.org"],"DIRECT"))

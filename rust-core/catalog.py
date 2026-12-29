@@ -152,9 +152,7 @@ def get(url):
             tag = "api" if request.host == "api.github.com" else "raw"
             if error.code in (403,429):
                 if error.headers.get("X-RateLimit-Remaining")=="0":
-                    if tag == "api":
-                        raise ApiQuotaExceeded(f"github_api_quota_{error.code}") from None
-                    tag += "_quota"
+                    raise ApiQuotaExceeded(f"github_{tag}_quota_{error.code}") from None
                 elif b"secondary rate limit" in body:
                     tag += "_secondary"
                 elif error.headers.get("Retry-After"):
@@ -265,7 +263,7 @@ def sync(root,sources,native=None):
                 atomic(path,encode(new))
         except (OSError,ValueError,KeyError,TypeError) as exc:
             errors.append(f"{source}: {exc}")
-            # Every source needs the same API quota. Keep the published snapshot.
+            # Stop the batch when either GitHub host reports an exhausted quota. Keep the published snapshot.
             if isinstance(exc, ApiQuotaExceeded):
                 break
             continue
