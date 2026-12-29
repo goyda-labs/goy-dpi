@@ -7,6 +7,17 @@ from unittest.mock import patch
 import catalog as c
 
 class CatalogTests(unittest.TestCase):
+    def test_audit_matches_import_without_source_text(self):
+        files = {"examples.txt": Path("examples.txt").read_bytes(),
+                 "other.txt": b"# comment\n--split 7 --new --unknown sensitive-value"}
+        report = c.audit(files)
+        imported = c.catalog(files)
+        self.assertEqual(report["accepted"], sum(map(len, imported["plans"].values())))
+        self.assertEqual(report["unique_plans"], len(imported["plans"]))
+        self.assertEqual(report["rejected"], len(imported["rejected"]))
+        self.assertEqual(report["files"][1]["issues"][0]["line"], 2)
+        self.assertNotIn("sensitive-value", json.dumps(report))
+
     def test_examples(self):
         obj = c.catalog({"a":Path("examples.txt").read_bytes()})
         self.assertEqual(len(obj["plans"]),4)

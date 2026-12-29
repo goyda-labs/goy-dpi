@@ -1,8 +1,8 @@
 """Short, fixed-rate TCP loopback test. Run from rust-core with psutil."""
 from contextlib import ExitStack
+import argparse
 import socket
 import subprocess
-import sys
 import time
 
 import psutil
@@ -13,7 +13,7 @@ ROUNDS = 200
 PERIOD = 0.05
 
 
-def trial(binary, mode):
+def trial(binary, mode, size=1024):
     with ExitStack() as stack:
         proxy = stack.enter_context(subprocess.Popen(
             [binary, "serve", "rules.txt", "0", mode, "--max-sessions", str(COUNT)],
@@ -36,7 +36,7 @@ def trial(binary, mode):
                 peer.settimeout(5)
                 for sock in (client, peer):
                     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                pairs.append((client, peer, bytes([i])*1020))
+                pairs.append((client, peer, bytes([i])*(size-4)))
         start = time.monotonic()
         before = process.cpu_times()
         rss = threads = 0
@@ -45,12 +45,12 @@ def trial(binary, mode):
             for client, _, payload in pairs:
                 client.sendall(marker + payload)
             for _, peer, payload in pairs:
-                data = receive(peer, 1024)
+                data = receive(peer, size)
                 if data != marker + payload:
                     raise ValueError("upload mismatch")
                 peer.sendall(data)
             for client, _, payload in pairs:
-                if receive(client, 1024) != marker + payload:
+                if receive(client, size) != marker + payload:
                     raise ValueError("download mismatch")
             rss = max(rss, process.memory_info().rss)
             threads = max(threads, process.num_threads())
@@ -58,10 +58,14 @@ def trial(binary, mode):
         elapsed = time.monotonic() - start
         after = process.cpu_times()
         cpu = after.user + after.system - before.user - before.system
-        print(f"TCP fixed {mode} n={COUNT} echoes={COUNT*ROUNDS} seconds={elapsed:.2f} "
+        print(f"TCP fixed {mode} n={COUNT} bytes={size} echoes={COUNT*ROUNDS} seconds={elapsed:.2f} "
               f"cpu_pct={100*cpu/elapsed:.2f} rss_MiB={rss/2**20:.2f} threads={threads}", flush=True)
 
 
 if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("binary")
+    cli.add_argument("--size", type=int, choices=(64, 1024), default=1024)
+    args = cli.parse_args()
     for plan in ("direct", "split:mid-sni"):
-        trial(sys.argv[1], plan)
+        trial(args.binary, plan, args.size)

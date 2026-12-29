@@ -15,7 +15,7 @@ from throughput import LOCAL, receive
 MIB = 1024**2
 
 
-def kernel(pid):
+def kernel(pid, count):
     if sys.platform == "win32":
         class Info(ct.Structure):
             _fields_ = ([("cb", ct.c_ulong)] +
@@ -32,29 +32,28 @@ def kernel(pid):
         return int(amount) * 1024 * float(pct) / 100
     if not pid:
         return 0
-    data = subprocess.check_output(["ss", "-tnmpH", "state", "established"], text=True)
-    total = 0
+    data = subprocess.check_output(["ss", "-tnmpHO", "state", "established"], text=True)
+    total = matched = 0
     for line in re.sub(r"\n\s*skmem:", " skmem:", data).splitlines():
         if f"pid={pid}," not in line:
             continue
+        matched += 1
         fields = re.search(r"skmem:\(([^)]+)\)", line)[1]
         # Receive, forward allocation, queued sends, option memory. The
         # transmit clone accounting (t) can overlap the queued payload.
         total += sum(int(v) for v in re.findall(r"(?:^|,)[rfwo](\d+)", fields))
-    if not total:
-        # Empty queues may have no allocations. Require PID visibility.
-        if f"pid={pid}," not in data:
-            raise RuntimeError("ss does not expose proxy sockets")
+    if matched != 2 * count:
+        raise RuntimeError(f"expected {2*count} TCP sockets, observed {matched}")
     return total
 
 
-def snapshot(pid):
+def snapshot(pid, count):
     time.sleep(.15)
-    return median(kernel(pid) for _ in range(5))
+    return median(kernel(pid, count) for _ in range(5))
 
 
 def measure(binary, count, size):
-    base = snapshot(None)
+    base = snapshot(None, count)
     with ExitStack() as stack:
         pid = port = None
         if binary:
@@ -83,7 +82,7 @@ def measure(binary, count, size):
         # and the relay. The same payload must be delivered in both runs.
         with concurrent.futures.ThreadPoolExecutor(min(count, 8)) as pool:
             sends = [pool.submit(c.sendall, data) for c, _, data in pairs]
-            delta = snapshot(pid) - base
+            delta = snapshot(pid, count) - base
             rss = psutil.Process(pid).memory_info().rss if pid else 0
             for _, p, data in pairs:
                 if receive(p, size) != data:

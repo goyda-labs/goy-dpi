@@ -101,6 +101,36 @@ def catalog(files):
                     raise ValueError("catalog limit exceeded")
     return dict(schema=1,files=hashes,plans=active,rejected=rejected,inventory=inventory)
 
+def audit(files):
+    """Report fragment compatibility without installing plans or echoing source text."""
+    from collections import Counter
+    formats = Counter()
+    reasons = Counter()
+    plans = set()
+    reports = []
+    for name, data in sorted(files.items()):
+        accepted = 0
+        issues = []
+        for line, raw in records(data, name.lower().endswith(".md")):
+            try:
+                kind, plan = compile_rule(raw)
+            except ValueError as exc:
+                reason = str(exc)
+                reasons[reason] += 1
+                issues.append({"line": line, "reason": reason})
+                if len(issues) > 20000:
+                    raise ValueError("too many rejected entries")
+            else:
+                formats[kind] += 1
+                plans.add(plan)
+                accepted += 1
+        reports.append({"source": name, "accepted": accepted,
+                        "rejected": len(issues), "issues": issues})
+    return {"scope": "fragments", "accepted": sum(formats.values()),
+            "unique_plans": len(plans), "formats": dict(formats),
+            "rejected": sum(reasons.values()), "reasons": dict(reasons), "files": reports}
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
         return None
@@ -224,6 +254,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dir",type=Path,default=Path("state"))
     sub = parser.add_subparsers(dest="action",required=True)
+    sub.add_parser("audit").add_argument("files",type=Path,nargs="+")
     sub.add_parser("import").add_argument("files",type=Path,nargs="+")
     for mode in ("sync","watch"):
         cmd = sub.add_parser(mode)
@@ -238,7 +269,9 @@ def main():
     sub.add_parser("list")
     args = parser.parse_args()
     path = args.dir/"catalog.json"
-    if args.action=="import":
+    if args.action=="audit":
+        print(json.dumps(audit({str(p):p.read_bytes() for p in args.files}), indent=2, ensure_ascii=False))
+    elif args.action=="import":
         obj = catalog({str(p):p.read_bytes() for p in args.files})
         print(len(obj["plans"]),"unique,",len(obj["rejected"]),"rejected")
         if not obj["plans"]:

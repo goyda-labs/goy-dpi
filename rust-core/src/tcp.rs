@@ -219,6 +219,32 @@ mod tests {
         task::{Context, Poll},
     };
 
+    #[tokio::test]
+    async fn stale_alarm_does_not_expire_a_new_read() {
+        let idle = Duration::from_millis(20);
+        let alarm = tokio::time::sleep(Duration::ZERO);
+        tokio::pin!(alarm);
+        alarm.as_mut().await;
+        let start = Instant::now();
+        let err = timeout(
+            Duration::from_secs(2),
+            with_idle(
+                alarm.as_mut(),
+                idle,
+                std::future::pending::<io::Result<()>>(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() >= idle);
+        let result = with_idle(alarm.as_mut(), idle, async { Ok(42) })
+            .await
+            .unwrap();
+        assert_eq!(result, 42);
+    }
+
     #[derive(Default)]
     struct Capture(Vec<Vec<u8>>);
     impl AsyncWrite for Capture {
