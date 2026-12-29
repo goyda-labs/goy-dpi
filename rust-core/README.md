@@ -1,4 +1,10 @@
 # GoyDPI Core 0.3.0-alpha.1
+## Возможности сборки
+
+    target/release/goydpi-core capabilities
+
+JSON schema=1 содержит версию, целевую ОС и архитектуру бинарника, максимальное число сессий, словарь plans и статус quic_pair. compiled означает наличие режима в сборке, platform_limited — ограничение платформы, driver_unverified — требуется отдельная проверка драйвера Windows x64. split:numeric обозначает семейство числовых планов. Команда не открывает сетевые соединения и не проверяет работоспособность драйвера или доступность сервисов. feedback.py сверяет все девять режимов с check-profile.
+
 ## Выбор плана по ключу
 
     target/release/goydpi-core catalog-build state/native examples.txt

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod auto;
+pub mod capabilities;
 pub mod catalog;
 pub mod catalog_store;
 mod config;
@@ -451,7 +452,7 @@ pub fn serve_limited(
     split: Split,
     limit: usize,
 ) -> io::Result<()> {
-    if !(1..=128).contains(&limit) || !listener.local_addr()?.ip().is_loopback() {
+    if !(1..=ServeConfig::MAX_SESSIONS).contains(&limit) || !listener.local_addr()?.ip().is_loopback() {
         return Err(invalid());
     }
     // On Windows and macOS give each worker its own I/O driver. Keep fixed

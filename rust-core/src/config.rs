@@ -11,6 +11,12 @@ pub enum Plan {
     AutoPacket,
 }
 
+impl Plan {
+    pub fn requires_driver(&self) -> bool {
+        matches!(self, Self::Packet | Self::PacketSni | Self::AutoPacket)
+    }
+}
+
 impl FromStr for Plan {
     type Err = &'static str;
 
@@ -34,6 +40,8 @@ pub struct ServeConfig {
 }
 
 impl ServeConfig {
+    pub const MAX_SESSIONS: usize = 128;
+
     /// Port zero requests an ephemeral port. Options may follow the plan in either order.
     pub fn parse(port: &str, args: &[&str]) -> Result<Self, &'static str> {
         let mut rest = args.iter().copied().peekable();
@@ -48,7 +56,7 @@ impl ServeConfig {
                 "--quic-pair" if !quic_pair => quic_pair = true,
                 "--max-sessions" if limit.is_none() => {
                     let n = rest.next().and_then(|v| v.parse::<usize>().ok())
-                        .filter(|n| (1..=128).contains(n))
+                        .filter(|n| (1..=Self::MAX_SESSIONS).contains(n))
                         .ok_or("expected 1..=128 sessions")?;
                     limit = Some(n);
                 }
@@ -101,7 +109,7 @@ impl ServeConfig {
 
     /// Check OS support without opening sockets or loading the Windows driver.
     pub fn check_platform(&self) -> Result<(), &'static str> {
-        if matches!(self.plan, Plan::Packet | Plan::PacketSni | Plan::AutoPacket)
+        if self.plan.requires_driver()
             && !cfg!(all(target_os = "windows", target_arch = "x86_64"))
         {
             return Err("packet modes require Windows x64");

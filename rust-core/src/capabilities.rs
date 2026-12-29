@@ -1,0 +1,35 @@
+//! Static build capabilities. This query never probes a network or driver.
+use crate::ServeConfig;
+
+const MODES: &[(&str, &str)] = &[
+    ("direct", "direct"),
+    ("split:numeric", "split:1,2"),
+    ("split:tls", "split:tls"),
+    ("split:sni", "split:sni"),
+    ("split:mid-sni", "split:mid-sni"),
+    ("auto", "auto"),
+    ("packet", "packet"),
+    ("packet-sni", "packet-sni"),
+    ("auto-packet", "auto-packet"),
+];
+
+/// All JSON strings come from fixed ASCII identifiers or Cargo's SemVer.
+pub fn report() -> Result<String, &'static str> {
+    let mut entries = Vec::new();
+    for &(id, example) in MODES {
+        let config = ServeConfig::parse("0", &[example])?;
+        let status = if config.check_platform().is_err() {
+            "platform_limited"
+        } else if config.plan.requires_driver() {
+            "driver_unverified"
+        } else {
+            "compiled"
+        };
+        entries.push(format!(r#""{id}":"{status}""#));
+    }
+    Ok(format!(
+        r#"{{"schema":1,"version":"{}","os":"{}","arch":"{}","plans":{{{}}},"quic_pair":"experimental","max_sessions":{}}}"#,
+        env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH,
+        entries.join(","), ServeConfig::MAX_SESSIONS
+    ))
+}

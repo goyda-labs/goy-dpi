@@ -73,6 +73,31 @@ def main():
     def version():
         report["sha256"] = hashlib.sha256(exe.read_bytes()).hexdigest()
         run([exe,"--version"],"GoyDPI Core "+VERSION)
+    def capabilities():
+        raw = subprocess.check_output([exe,"capabilities"],cwd=ROOT,timeout=10)
+        info = json.loads(raw)
+        system = {"Windows":"windows","Linux":"linux","Darwin":"macos"}.get(platform.system())
+        if not isinstance(info,dict) or info.get("os") != system or not system:
+            raise CheckError("capability_os")
+        arch = info.get("arch")
+        if not isinstance(arch,str) or not re.fullmatch("[a-z0-9_]{1,24}",arch):
+            raise CheckError("capability_arch")
+        modes = dict.fromkeys(("direct","split:numeric","split:tls","split:sni","split:mid-sni","auto"),"compiled")
+        driver = "driver_unverified" if (system, arch)==("windows","x86_64") else "platform_limited"
+        modes.update(dict.fromkeys(("packet","packet-sni","auto-packet"),driver))
+        expected = dict(schema=1,version=VERSION,os=system,arch=arch,plans=modes,
+                        max_sessions=128,quic_pair="experimental")
+        if info != expected:
+            raise CheckError("capability_schema_or_modes")
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp)/"candidate.profile"
+            for mode,status in modes.items():
+                plan = "split:1,2" if mode=="split:numeric" else mode
+                profile.write_text(f"version=1\nport=0\nplan={plan}\nmax_sessions=128\n",encoding="utf-8")
+                run([exe,"check-profile",profile],None if status=="platform_limited" else "OK",
+                    negative=status=="platform_limited")
+        report["capabilities"] = expected
+
     def loopback():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1",0))
@@ -142,6 +167,7 @@ def main():
     ok = check("binary",version)
     check("catalog_tests",lambda:run(PY+["-m","unittest","discover","-s","tests"]))
     if ok:
+        check("capabilities",capabilities)
         check("catalog_to_rust",importer)
         check("native_storage",native_storage)
         check("profile_recovery",profile_recovery)

@@ -40,6 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(not(all(target_os="windows",target_arch="x86_64")))]
             return Err("packet-check requires Windows x64 and WinDivert 2.2".into());
         }
+        ["capabilities"] => println!("{}", goydpi_core::capabilities::report()?),
         ["--version"] => println!("GoyDPI Core {}", env!("CARGO_PKG_VERSION")),
         ["plan", raw] => println!("{}", raw.parse::<Split>()?),
         ["selftest", raw] => {
@@ -111,7 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("SOCKS5 {}", socket.local_addr()?);
             serve_limited(socket, policy, split, config.max_sessions)?;
         }
-        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | compare [--install-driver] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | catalog-build DIR FILE... | catalog-import DIR | catalog-status DIR | catalog-list DIR | catalog-rollback DIR | audit FILE... | check-profile PROFILE | apply-profile PROFILE DIR | rollback-profile DIR | serve FILE --profile PROFILE | serve FILE PORT --catalog DIR KEY [--max-sessions N] | serve FILE PORT [direct|split:N,N|split:tls|split:sni|split:mid-sni|auto|packet|packet-sni|auto-packet] [--quic-pair] [--max-sessions N]"),
+        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | capabilities | compare [--install-driver] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | catalog-build DIR FILE... | catalog-import DIR | catalog-status DIR | catalog-list DIR | catalog-rollback DIR | audit FILE... | check-profile PROFILE | apply-profile PROFILE DIR | rollback-profile DIR | serve FILE --profile PROFILE | serve FILE PORT --catalog DIR KEY [--max-sessions N] | serve FILE PORT [direct|split:N,N|split:tls|split:sni|split:mid-sni|auto|packet|packet-sni|auto-packet] [--quic-pair] [--max-sessions N]"),
         _ => return Err("invalid arguments, see --help".into()),
     }
     Ok(())
