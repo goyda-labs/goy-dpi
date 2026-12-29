@@ -10,6 +10,8 @@
 
 ## Нагрузка UDP после bdbabee
 
+- В 8855369 Windows CI 52461292994 прошёл QUIC, но у двух прямых UDP-клиентов из восьми не было завершённых обменов. Добавлены общий старт после проверки всех пар и паузы на Windows (см. README).
+
 - В rust-core после release-сборки запускать cargo run --release --offline --example udp_load -- target/release/goydpi-core 3. Сравнение IPv4 loopback напрямую и через SOCKS5, без Python и QUIC. На Windows входит в check_load.
 - Стенд включает --max-sessions 128. По умолчанию у serve осталось 64 сессии. Один ожидаемый ответ на клиента, RTT под нагрузкой, таймауты отдельно, RSS один раз около середины каждого прогона.
 

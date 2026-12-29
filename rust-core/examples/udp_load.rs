@@ -79,6 +79,7 @@ fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
     });
     let mut workers = Vec::new();
     let mut starts = Vec::new();
+    let (ready, wait) = mpsc::channel();
     for id in 0..n {
         let echo = UdpSocket::bind((LOCAL, 0)).unwrap();
         let port = echo.local_addr().unwrap().port();
@@ -88,13 +89,12 @@ fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
             .connect((LOCAL, control.as_ref().map_or(port, |c| c.1)))
             .unwrap();
         socket
-            .set_read_timeout(Some(Duration::from_millis(100)))
+            .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let (tx, rx) = mpsc::channel::<Instant>();
         starts.push(tx);
+        let ready = ready.clone();
         workers.push(thread::spawn(move || {
-            let start = rx.recv().unwrap();
-            let end = start + Duration::from_secs(seconds);
             echo.set_read_timeout(Some(Duration::from_millis(100)))
                 .unwrap();
             let (done, stop) = mpsc::channel::<()>();
@@ -126,9 +126,23 @@ fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
             let data = &mut packet[if relay { 0 } else { 10 }..];
             let mut buf = [0; 1211];
             let mut hist = vec![0u64; 100001];
+            socket.send(data).unwrap();
+            let len = socket.recv(&mut buf).expect("preflight UDP echo");
+            assert_eq!(&buf[..len], data);
+            socket
+                .set_read_timeout(Some(Duration::from_millis(100)))
+                .unwrap();
+            ready.send(()).unwrap();
+            let start = rx.recv().unwrap();
+            let end = start + Duration::from_secs(seconds);
             let mut missed = 0u64;
             let mut seq = 0u64;
             'send: loop {
+                // Give other socket pairs CPU time on small Windows runners.
+                #[cfg(windows)]
+                if n > 1 && seq % 32 == 31 {
+                    thread::sleep(Duration::from_millis(1));
+                }
                 seq += 1;
                 data[20..28].copy_from_slice(&seq.to_be_bytes());
                 let before = Instant::now();
@@ -172,6 +186,10 @@ fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
             assert!(hist.iter().any(|&v| v > 0));
             (hist, missed)
         }));
+    }
+    drop(ready);
+    for _ in 0..n {
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
     }
     let start = Instant::now() + Duration::from_millis(500);
     for tx in starts {
