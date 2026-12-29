@@ -60,27 +60,40 @@ async fn pump(
             timeout(idle, dst.write_all(&buf[..n])).await??;
         }
     }
+    #[cfg(feature = "tcp-profile")]
+    let mut stats = crate::profile::Profile::default();
+    let capacity = 65536;
+    #[cfg(feature = "tcp-profile")]
+    let capacity = crate::profile::kib("PROFILE_COPY", capacity / 1024);
     let mut points = split.points().iter().copied();
     let mut next = points.next();
     let mut offset = 0;
     loop {
         let size = next.map_or(buf.len(), |at| (at - offset).min(buf.len()));
+        #[cfg(feature = "tcp-profile")]
+        let started = std::time::Instant::now();
         let n = timeout(idle, src.read(&mut buf[..size])).await??;
+        #[cfg(feature = "tcp-profile")]
+        stats.read(started, n);
         if n == 0 {
             return dst.shutdown().await;
         }
         if let Some(prefix) = observe.as_deref_mut() {
             prefix.record(&buf[..n], &mut scan);
         }
+        #[cfg(feature = "tcp-profile")]
+        let started = std::time::Instant::now();
         timeout(idle, dst.write_all(&buf[..n])).await??;
+        #[cfg(feature = "tcp-profile")]
+        stats.write(started);
         if let Some(at) = next {
             offset += n;
             if offset == at {
                 next = points.next();
             }
         }
-        if n == buf.len() && n < 65536 {
-            buf.resize(65536, 0);
+        if n == buf.len() && n < capacity {
+            buf.resize(capacity, 0);
         }
     }
 }
@@ -93,6 +106,20 @@ pub(super) async fn transfer(
     probe: bool,
 ) -> (Prefix, Prefix) {
     let idle = Duration::from_secs(if probe { 12 } else { 300 });
+    #[cfg(feature = "tcp-profile")]
+    for sock in [&*client, &*upstream] {
+        let socket = socket2::SockRef::from(sock);
+        if std::env::var_os("PROFILE_SEND").is_some() {
+            socket
+                .set_send_buffer_size(crate::profile::kib("PROFILE_SEND", 64))
+                .unwrap();
+        }
+        if std::env::var_os("PROFILE_RECV").is_some() {
+            socket
+                .set_recv_buffer_size(crate::profile::kib("PROFILE_RECV", 64))
+                .unwrap();
+        }
+    }
     let (cr, cw) = client.split();
     let (ur, uw) = upstream.split();
     let (mut sent, mut received) = (Prefix::default(), Prefix::default());

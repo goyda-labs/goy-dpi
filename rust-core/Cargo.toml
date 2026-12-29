@@ -9,3 +9,7 @@ strip = true
 
 [dependencies]
 tokio = { version = "1.48", features = ["rt-multi-thread", "net", "macros", "time", "io-util"] }
+socket2 = "0.6"
+
+[features]
+tcp-profile = []

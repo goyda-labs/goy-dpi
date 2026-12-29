@@ -10,6 +10,10 @@ on:
         description: Run Windows QUIC and concurrent loopback measurements
         type: boolean
         default: false
+      profile_tcp:
+        description: Profile TCP buffer sizes on Windows loopback
+        type: boolean
+        default: false
       compare_tcp:
         description: Compare Windows TCP against 0fad316 on the same runner
         type: boolean
@@ -93,6 +97,14 @@ jobs:
           }
           if ((Get-AuthenticodeSignature WinDivert64.sys).Status -ne 'Valid') { throw 'Invalid driver signature' }
           .\goydpi-core.exe --version
+      - name: Profile Windows TCP
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.profile_tcp
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --only-binary=:all: psutil==7.2.2
+          cargo build --locked --release --features tcp-profile --target-dir target/profile
+          python -u tests/tcp_profile.py target/profile/release/goydpi-core.exe
       - name: Check out TCP reference
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.compare_tcp
         uses: actions/checkout@v5
