@@ -213,11 +213,50 @@ def save(path,obj):
         atomic(path.with_suffix(".bak"),old)
     atomic(path,data)
 
-def sync(root,sources):
+def publish_native(obj, binary, destination):
+    import subprocess
+    if not isinstance(obj,dict) or obj.get("schema") != 1 or not isinstance(obj.get("plans"),dict):
+        raise ValueError("expected schema 1 catalog")
+    rows = bytearray()
+    for plan,refs in sorted(obj["plans"].items()):
+        if not isinstance(refs,list) or not refs:
+            raise ValueError("missing references")
+        for part,ref in enumerate(refs,1):
+            if not isinstance(ref,dict) or type(ref.get("line")) is not int:
+                raise ValueError("invalid reference")
+            fields = [plan,ref.get("format"),str(ref["line"]),str(part),ref.get("source")]
+            if any(not isinstance(x,str) or not x.isprintable() for x in fields):
+                raise ValueError("invalid field")
+            source,sep,name = fields[-1].partition("/")
+            tree = obj.get("versions",{}).get(source)
+            if tree and sep:
+                if not re.fullmatch("[a-f0-9]{40}",tree):
+                    raise ValueError("invalid tree revision")
+                fields[-1] = f"{source}@{tree}/{name}"
+            rows.extend(("\t".join(fields)+"\n").encode())
+            if len(rows)>8*1024*1024:
+                raise ValueError("snapshot too large")
+    try:
+        proc = subprocess.run([binary.resolve(),"catalog-import",destination],input=rows,timeout=30)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("native import timed out") from exc
+    if proc.returncode:
+        raise ValueError("native import failed")
+
+def sync(root,sources,native=None):
     plans, versions, errors, inventory = {}, {}, [], {}
     for source in sorted(set(sources)):
         path = root/(source+".cache")
-        old = json.loads(path.read_bytes()) if path.exists() else None
+        old = None
+        if path.exists():
+            try:
+                cached = json.loads(path.read_bytes())
+                if (isinstance(cached,dict) and isinstance(cached.get("plans"),dict)
+                        and isinstance(cached.get("inventory"),dict)
+                        and isinstance(cached.get("rejected"),list)):
+                    old = cached
+            except ValueError:
+                pass  # Rebuild a corrupt cache from the source.
         try:
             new = fetch(source,old)
             if old and old["plans"] and not new["plans"]:
@@ -229,7 +268,7 @@ def sync(root,sources):
             # Every source needs the same API quota. Keep the published snapshot.
             if isinstance(exc, ApiQuotaExceeded):
                 break
-            new = old
+            continue
         if new:
             versions[source] = new["tree"]
             for key,entry in new["inventory"].items():
@@ -238,11 +277,18 @@ def sync(root,sources):
             for key,refs in new["plans"].items():
                 plans.setdefault(key,[]).extend(refs)
             print(source,len(new["plans"]),"plans,",len(new["rejected"]),"rejected")
+    # Caches may advance independently. Never publish a partial snapshot.
+    if errors:
+        raise ValueError("; ".join(errors))
     if len(versions)==len(set(sources)) and inventory:
         atomic(root/"inventory.json",encode(dict(versions=versions,entries=inventory)))
         print(len(inventory),"unique source fragments")
     if len(versions)==len(set(sources)) and plans:
-        save(root/"catalog.json",dict(schema=1,plans=plans,versions=versions))
+        snapshot = dict(schema=1,plans=plans,versions=versions)
+        if native is None:
+            save(root/"catalog.json",snapshot)
+        else:
+            publish_native(snapshot, native, root/"native")
     elif inventory and len(versions)==len(set(sources)):
         print("inventory only: no supported plans, previous catalog retained")
     else:
@@ -258,6 +304,8 @@ def main():
     sub.add_parser("import").add_argument("files",type=Path,nargs="+")
     for mode in ("sync","watch"):
         cmd = sub.add_parser(mode)
+        cmd.add_argument("--native",type=Path,metavar="BINARY",
+                         help="publish to native/catalog.v1 instead of catalog.json")
         cmd.add_argument("sources",nargs="+",choices=list(SOURCES))
         if mode=="watch":
             cmd.add_argument("--hours",type=int,default=12,choices=range(1,169),metavar="1..168")
@@ -273,28 +321,10 @@ def main():
     args = parser.parse_args()
     path = args.dir/"catalog.json"
     if args.action=="migrate":
-        import subprocess
         if path.stat().st_size > 64*1024*1024:
             raise ValueError("JSON too large")
         obj = json.loads(path.read_bytes())
-        if not isinstance(obj,dict) or obj.get("schema") != 1 or not isinstance(obj.get("plans"),dict):
-            raise ValueError("expected schema 1 catalog")
-        rows = bytearray()
-        for plan,refs in sorted(obj["plans"].items()):
-            if not isinstance(refs,list) or not refs:
-                raise ValueError("missing references")
-            for part,ref in enumerate(refs,1):
-                if not isinstance(ref,dict) or type(ref.get("line")) is not int:
-                    raise ValueError("invalid reference")
-                fields = [plan,ref.get("format"),str(ref["line"]),str(part),ref.get("source")]
-                if any(not isinstance(x,str) or not x.isprintable() for x in fields):
-                    raise ValueError("invalid field")
-                rows.extend(("\t".join(fields)+"\n").encode())
-                if len(rows)>8*1024*1024:
-                    raise ValueError("snapshot too large")
-        proc = subprocess.run([args.binary.resolve(),"catalog-import",args.destination],input=rows)
-        if proc.returncode:
-            raise ValueError("native import failed")
+        publish_native(obj,args.binary,args.destination)
     elif args.action=="audit":
         print(json.dumps(audit({str(p):p.read_bytes() for p in args.files}), indent=2, ensure_ascii=False))
     elif args.action=="import":
@@ -317,11 +347,11 @@ def main():
     elif args.action=="rollback":
         save(path,json.loads(path.with_suffix(".bak").read_bytes()))
     elif args.action=="sync":
-        sync(args.dir,args.sources)
+        sync(args.dir,args.sources,args.native)
     elif args.action=="watch":
         while True:
             try:
-                sync(args.dir,args.sources)
+                sync(args.dir,args.sources,args.native)
             except (OSError,ValueError) as exc:
                 print(exc,flush=True)
             time.sleep(args.hours*3600)
