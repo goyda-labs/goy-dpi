@@ -447,11 +447,19 @@ pub fn serve_limited(
     if !(1..=128).contains(&limit) || !listener.local_addr()?.ip().is_loopback() {
         return Err(invalid());
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(if cfg!(windows) { 4 } else { 2 })
-        .max_blocking_threads(4)
-        .enable_all()
-        .build()?;
+    // On Windows give each worker its own I/O driver. Keep the same
+    // overall bounds for workers, blocking jobs and admitted connections.
+    let drivers = if cfg!(windows) { 2 } else { 1 };
+    let runtimes = (0..drivers)
+        .map(|_| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2 / drivers)
+                .max_blocking_threads(4 / drivers)
+                .enable_all()
+                .build()
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut next = 0;
     let policy = Arc::new(policy);
     let slots = Arc::new(());
     for incoming in listener.incoming() {
@@ -463,6 +471,8 @@ pub fn serve_limited(
         let plan = split.clone();
         stream.set_nonblocking(true)?;
         let slot = Arc::clone(&slots);
+        let runtime = &runtimes[next];
+        next = (next + 1) % drivers;
         runtime.spawn(async move {
             let _slot = slot;
             if let Ok(client) = AsyncTcp::from_std(stream) {
