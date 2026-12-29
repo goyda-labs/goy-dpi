@@ -64,3 +64,48 @@ impl ServeConfig {
         })
     }
 }
+
+impl ServeConfig {
+    pub fn from_profile(text: &str) -> Result<Self, String> {
+        if text.len() > 16384 {
+            return Err("profile exceeds 16 KiB".into());
+        }
+        let mut fields = std::collections::BTreeMap::new();
+        for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') { continue; }
+            let err = |why: &str| format!("profile line {}: {why}", i+1);
+            let (key, value) = line.split_once('=').ok_or_else(|| err("expected key=value"))?;
+            let (key, value) = (key.trim(), value.trim());
+            if !matches!(key, "version" | "plan" | "port" | "max_sessions" | "quic_pair") {
+                return Err(err("unknown key"));
+            }
+            if value.is_empty() { return Err(err("missing value")); }
+            if fields.insert(key, value).is_some() { return Err(err("duplicate key")); }
+        }
+        let field = |key: &str| fields.get(key).copied().ok_or_else(|| format!("missing {key}"));
+        if field("version")? != "1" { return Err("unsupported profile version".into()); }
+        let plan = field("plan")?;
+        if plan.starts_with("--") { return Err("invalid plan".into()); }
+        let mut args = vec![plan];
+        if let Some(&limit) = fields.get("max_sessions") {
+            args.extend(["--max-sessions", limit]);
+        }
+        match fields.get("quic_pair").copied() {
+            Some("true") => args.push("--quic-pair"),
+            Some("false") | None => (),
+            _ => return Err("quic_pair must be true or false".into()),
+        }
+        Self::parse(field("port")?, &args).map_err(String::from)
+    }
+
+    /// Check OS support without opening sockets or loading the Windows driver.
+    pub fn check_platform(&self) -> Result<(), &'static str> {
+        if matches!(self.plan, Plan::Packet | Plan::PacketSni | Plan::AutoPacket)
+            && !cfg!(all(target_os = "windows", target_arch = "x86_64"))
+        {
+            return Err("packet modes require Windows x64");
+        }
+        Ok(())
+    }
+}

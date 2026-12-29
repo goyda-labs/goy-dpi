@@ -65,8 +65,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ["route", file, host] => {
             println!("{}", if load(file)?.blocked(host)? { "BLOCK" } else { "DIRECT" });
         }
+        ["check-profile", path] => {
+            ServeConfig::from_profile(&fs::read_to_string(path)?)?.check_platform()?;
+            println!("OK");
+        }
         ["serve", file, port, options @ ..] => {
-            let config = ServeConfig::parse(port, options)?;
+            let config = match (*port, options) {
+                ("--profile", [path]) => ServeConfig::from_profile(&fs::read_to_string(path)?)?,
+                ("--profile", _) => return Err("expected --profile FILE without overrides".into()),
+                _ => ServeConfig::parse(port, options)?,
+            };
+            config.check_platform()?;
             let policy = load(file)?;
             let policy = if config.quic_pair { policy.with_quic_pair() } else { policy };
             let (policy, split) = match config.plan {
@@ -80,7 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("SOCKS5 {}", socket.local_addr()?);
             serve_limited(socket, policy, split, config.max_sessions)?;
         }
-        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | compare [--install-driver] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | serve FILE PORT [direct|split:N,N|split:tls|split:sni|split:mid-sni|auto|packet|packet-sni|auto-packet] [--quic-pair] [--max-sessions N]"),
+        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | compare [--install-driver] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | check-profile PROFILE | serve FILE --profile PROFILE | serve FILE PORT [direct|split:N,N|split:tls|split:sni|split:mid-sni|auto|packet|packet-sni|auto-packet] [--quic-pair] [--max-sessions N]"),
         _ => return Err("invalid arguments, see --help".into()),
     }
     Ok(())
