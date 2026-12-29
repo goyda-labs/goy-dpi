@@ -57,6 +57,22 @@ jobs:
           name: core-${{ matrix.os }}
           path: rust-core/feedback.json
           if-no-files-found: error
+      - name: Check session cleanup
+        if: runner.os != 'macOS'
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --only-binary=:all: psutil==7.2.2
+          exe=target/release/goydpi-core
+          if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
+          python tests/session_churn.py "$exe"
+      - uses: actions/upload-artifact@v6
+        if: always() && runner.os != 'macOS'
+        with:
+          name: lifecycle-${{ matrix.os }}
+          path: rust-core/target/session-churn.json
+          if-no-files-found: warn
       - name: Repeat Windows SOCKS5 transfers
         if: runner.os == 'Windows'
         shell: bash
