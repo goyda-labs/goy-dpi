@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod auto;
+pub mod catalog;
 mod config;
 pub mod profile_store;
 pub use config::{Plan, ServeConfig};

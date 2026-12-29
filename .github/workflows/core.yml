@@ -49,6 +49,13 @@ jobs:
       - run: cargo fetch --locked
       - run: cargo build --release --offline --locked
       - run: cargo test --offline
+      - name: Compare native catalog with Python
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe=target/release/goydpi-core
+          if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
+          python tests/catalog_parity.py "$exe"
       - run: python feedback.py
         if: always()
       - uses: actions/upload-artifact@v6
