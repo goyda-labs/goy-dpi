@@ -449,9 +449,9 @@ pub fn serve_limited(
     if !(1..=128).contains(&limit) || !listener.local_addr()?.ip().is_loopback() {
         return Err(invalid());
     }
-    // On Windows give each worker its own I/O driver. Keep the same
-    // overall bounds for workers, blocking jobs and admitted connections.
-    let drivers = if cfg!(windows) { 2 } else { 1 };
+    // On Windows give each worker its own I/O driver. Keep fixed
+    // bounds for workers, blocking jobs and admitted connections.
+    let drivers = if cfg!(windows) { 4 } else { 1 };
     #[cfg(feature="tcp-profile")]
     let drivers = std::env::var("PROFILE_DRIVERS").ok().and_then(|s|s.parse::<usize>().ok()).filter(|n|(1..=8).contains(n)).unwrap_or(drivers);
     let runtimes = (0..drivers)

@@ -7,12 +7,44 @@ use tokio::{
     time::{timeout, timeout_at, Instant},
 };
 
-async fn pump(
-    mut src: impl AsyncRead + Unpin,
-    mut dst: impl AsyncWrite + Unpin,
+// Grow only directions that filled the small initial buffer. Hold the
+// budget until both halves close, including a long-lived half-close.
+fn capacity(
+    _src: &tokio::net::tcp::ReadHalf<'_>,
+    _dst: &tokio::net::tcp::WriteHalf<'_>,
+    _lease: &mut Option<tokio::sync::SemaphorePermit<'static>>,
+) -> usize {
+    #[cfg(feature = "tcp-profile")]
+    return crate::profile::kib("PROFILE_COPY", 64);
+
+    #[cfg(all(windows, not(feature = "tcp-profile")))]
+    {
+        static BULK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+        if let Ok(permit) = BULK.try_acquire() {
+            *_lease = Some(permit);
+            let input = socket2::SockRef::from(_src.as_ref());
+            let output = socket2::SockRef::from(_dst.as_ref());
+            const WINDOW: usize = 512 * 1024;
+            if input.recv_buffer_size().is_ok_and(|n| n < WINDOW) {
+                let _ = input.set_recv_buffer_size(WINDOW);
+            }
+            if output.send_buffer_size().is_ok_and(|n| n < WINDOW) {
+                let _ = output.set_send_buffer_size(WINDOW);
+            }
+            return 256 * 1024;
+        }
+    }
+    #[cfg(not(feature = "tcp-profile"))]
+    65536
+}
+
+async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    mut src: R,
+    mut dst: W,
     split: &Split,
     mut observe: Option<&mut Prefix>,
     idle: Duration,
+    grow: impl FnOnce(&R, &W) -> usize,
 ) -> io::Result<()> {
     let mut scan = !split.enabled();
     let mut buf = vec![
@@ -62,9 +94,7 @@ async fn pump(
     }
     #[cfg(feature = "tcp-profile")]
     let mut stats = crate::profile::Profile::default();
-    let capacity = 65536;
-    #[cfg(feature = "tcp-profile")]
-    let capacity = crate::profile::kib("PROFILE_COPY", capacity / 1024);
+    let mut grow = Some(grow);
     let mut points = split.points().iter().copied();
     let mut next = points.next();
     let mut offset = 0;
@@ -92,8 +122,10 @@ async fn pump(
                 next = points.next();
             }
         }
-        if n == buf.len() && n < capacity {
-            buf.resize(capacity, 0);
+        if n == buf.len() {
+            if let Some(resize) = grow.take() {
+                buf.resize(resize(&src, &dst).max(n), 0);
+            }
         }
     }
 }
@@ -120,13 +152,23 @@ pub(super) async fn transfer(
                 .unwrap();
         }
     }
+    let (mut up, mut down) = (None, None);
     let (cr, cw) = client.split();
     let (ur, uw) = upstream.split();
     let (mut sent, mut received) = (Prefix::default(), Prefix::default());
     {
         let direct = Split::default();
-        let upload = pump(cr, uw, split, observe.then_some(&mut sent), idle);
-        let download = pump(ur, cw, &direct, observe.then_some(&mut received), idle);
+        let upload = pump(cr, uw, split, observe.then_some(&mut sent), idle, |r, w| {
+            capacity(r, w, &mut up)
+        });
+        let download = pump(
+            ur,
+            cw,
+            &direct,
+            observe.then_some(&mut received),
+            idle,
+            |r, w| capacity(r, w, &mut down),
+        );
         tokio::pin!(upload, download);
         // Keep the other direction alive after a clean half-close. Diagnostic
         // clients instead close the tunnel as soon as curl exits.
@@ -197,6 +239,7 @@ mod tests {
                 &split,
                 Some(&mut prefix),
                 Duration::from_secs(2),
+                |_, _| 65536,
             )
             .await
             .unwrap();
@@ -219,7 +262,14 @@ mod tests {
                 writer.write_all(&data).await.unwrap();
                 writer.shutdown().await.unwrap();
             },
-            pump(reader, &mut actual, &split, Some(&mut prefix), idle)
+            pump(
+                reader,
+                &mut actual,
+                &split,
+                Some(&mut prefix),
+                idle,
+                |_, _| 65536
+            )
         );
         result.unwrap();
         assert_eq!(actual.0.concat(), data);
@@ -238,7 +288,7 @@ mod tests {
                 assert_eq!(bytes, data[..3]);
                 writer.shutdown().await.unwrap();
             },
-            pump(reader, dst, &split, None, idle)
+            pump(reader, dst, &split, None, idle, |_, _| 65536)
         );
         result.unwrap();
     }

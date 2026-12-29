@@ -1,6 +1,7 @@
 """Bounded IPv4 loopback soak. Run from rust-core with psutil installed."""
 import argparse
 import contextlib
+import os
 import selectors
 import socket
 import struct
@@ -45,9 +46,10 @@ def run(args, proc, server):
     with contextlib.ExitStack() as stack:
         sel = stack.enter_context(selectors.DefaultSelector())
         monitor = psutil.Process(proc.pid)
-        # The listener announces its port before the runtime starts both workers.
+        # The listener announces its port before the runtime starts the workers.
         deadline = time.monotonic() + 2
-        while monitor.num_threads() < 3 and time.monotonic() < deadline:
+        workers = 4 if os.name == "nt" else 2
+        while monitor.num_threads() < workers + 1 and time.monotonic() < deadline:
             time.sleep(0.01)
         initial_threads = monitor.num_threads()
         clients = []
