@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 mod auto;
+mod config;
+pub use config::{Plan, ServeConfig};
 #[cfg(feature = "tcp-profile")]
 mod profile;
 mod tcp;

@@ -15,7 +15,7 @@ fn packet_mode(policy: Policy, sni:bool) -> std::io::Result<Policy> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"packet mode requires Windows x64 and WinDivert 2.2"))
     }
 }
-use goydpi_core::{serve_limited, Policy, Split};
+use goydpi_core::{serve_limited, Plan, Policy, ServeConfig, Split};
 use std::{env, fs, net::TcpListener};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,18 +23,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (args, dir) = match args.as_slice() {
         [flag, dir, rest @ ..] if flag == "--lists" => (rest, Some(dir)),
         _ => (args.as_slice(), None),
-    };
-    let (args, limit) = match args {
-        [rest @ .., flag, value] if flag == "--max-sessions" && rest.first().is_some_and(|s| s == "serve") => {
-            let limit = value.parse::<usize>()?;
-            if !(1..=128).contains(&limit) { return Err("expected 1..=128 sessions".into()); }
-            (rest, limit)
-        }
-        _ => (args, 64),
-    };
-    let (args,quic)=match args {
-        [rest @ ..,flag] if flag=="--quic-pair" && rest.first().is_some_and(|cmd|cmd=="serve")=>(rest,true),
-        _=>(args,false),
     };
     let load = |file: &str| {
         let policy = Policy::parse(&fs::read_to_string(file)?)?;
@@ -77,19 +65,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ["route", file, host] => {
             println!("{}", if load(file)?.blocked(host)? { "BLOCK" } else { "DIRECT" });
         }
-        ["serve", file, port] | ["serve", file, port, _] => {
+        ["serve", file, port, options @ ..] => {
+            let config = ServeConfig::parse(port, options)?;
             let policy = load(file)?;
-            let policy=if quic {policy.with_quic_pair()} else {policy};
-            let (policy, split) = match args.get(3).map(String::as_str).unwrap_or("direct") {
-                "auto" => (policy.adaptive(), Split::default()),
-                "packet-sni" => (packet_mode(policy,true)?, Split::default()),
-                "packet" => (packet_policy(policy)?, Split::default()),
-                "auto-packet" => (packet_policy(policy)?.adaptive(), Split::default()),
-                plan => (policy, plan.parse()?),
+            let policy = if config.quic_pair { policy.with_quic_pair() } else { policy };
+            let (policy, split) = match config.plan {
+                Plan::Auto => (policy.adaptive(), Split::default()),
+                Plan::PacketSni => (packet_mode(policy, true)?, Split::default()),
+                Plan::Packet => (packet_policy(policy)?, Split::default()),
+                Plan::AutoPacket => (packet_policy(policy)?.adaptive(), Split::default()),
+                Plan::Stream(plan) => (policy, plan),
             };
-            let socket = TcpListener::bind(("127.0.0.1", port.parse::<u16>()?))?;
+            let socket = TcpListener::bind(("127.0.0.1", config.port))?;
             println!("SOCKS5 {}", socket.local_addr()?);
-            serve_limited(socket, policy, split, limit)?;
+            serve_limited(socket, policy, split, config.max_sessions)?;
         }
         [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | compare [--install-driver] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | serve FILE PORT [direct|split:N,N|split:tls|split:sni|split:mid-sni|auto|packet|packet-sni|auto-packet] [--quic-pair] [--max-sessions N]"),
         _ => return Err("invalid arguments, see --help".into()),

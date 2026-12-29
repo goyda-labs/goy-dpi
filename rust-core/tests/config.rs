@@ -1,0 +1,57 @@
+use goydpi_core::{Plan, ServeConfig, Split};
+
+#[test]
+fn defaults() {
+    let c = ServeConfig::parse("0", &[]).unwrap();
+    assert_eq!(c.port, 0);
+    assert_eq!(c.max_sessions, 64);
+    assert!(!c.quic_pair);
+    assert_eq!(c.plan, Plan::Stream(Split::default()));
+}
+
+#[test]
+fn order() {
+    let a = ServeConfig::parse("10808", &["auto", "--quic-pair", "--max-sessions", "128"]).unwrap();
+    let b = ServeConfig::parse("10808", &["auto", "--max-sessions", "128", "--quic-pair"]).unwrap();
+    assert_eq!(a,b);
+    assert!(a.quic_pair);
+    assert_eq!(a.plan,Plan::Auto);
+    assert_eq!(a.max_sessions,128);
+}
+
+#[test]
+fn invalid_options() {
+    for args in ["--max-sessions", "--max-sessions 129", "--max-sessions 0",
+                 "--quic-pair --quic-pair", "--max-sessions 1 --max-sessions 2",
+                 "--unknown", "direct auto", "split:0"] {
+        assert!(ServeConfig::parse("80", &args.split_whitespace().collect::<Vec<_>>()).is_err());
+    }
+    assert!(ServeConfig::parse("65536", &[]).is_err());
+}
+
+#[test]
+fn parse_without_driver() {
+    for (name,mode) in [("packet", Plan::Packet),("packet-sni",Plan::PacketSni),
+                        ("auto-packet",Plan::AutoPacket)] {
+        assert_eq!(ServeConfig::parse("65535",&[name]).unwrap().plan,mode);
+    }
+    for raw in ["direct","split:1,2","split:tls","split:sni","split:mid-sni"] {
+        assert_eq!(ServeConfig::parse("0",&[raw]).unwrap().plan,Plan::Stream(raw.parse().unwrap()));
+    }
+}
+
+#[test]
+fn cli_options_before_bind() {
+    use std::{io::{BufRead, BufReader}, process::{Command, Stdio}};
+    for flags in [["--max-sessions", "1", "--quic-pair"], ["--quic-pair", "--max-sessions", "1"]] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_goydpi-core"))
+            .args(["serve", "rules.txt", "0", "direct"]).args(flags)
+            .stdout(Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        let read = BufReader::new(child.stdout.take().unwrap()).read_line(&mut line);
+        let _ = child.kill();
+        child.wait().unwrap();
+        read.unwrap();
+        assert!(line.starts_with("SOCKS5 127.0.0.1:"));
+    }
+}
