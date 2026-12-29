@@ -448,7 +448,7 @@ pub fn serve_limited(
         return Err(invalid());
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(if cfg!(windows) { 4 } else { 2 })
         .max_blocking_threads(4)
         .enable_all()
         .build()?;
