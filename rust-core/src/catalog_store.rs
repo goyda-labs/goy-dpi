@@ -47,15 +47,28 @@ fn validate(rows: &str) -> Result<BTreeMap<&str, usize>> {
     Ok(counts)
 }
 
-fn read(path: &Path) -> Result<String> {
+fn snapshot(path: &Path) -> Result<(String, BTreeMap<String, usize>)> {
     if !fs::symlink_metadata(path)?.is_file() { return Err("expected regular file".into()); }
     let text = bounded(File::open(path)?)?;
     let (header, rows) = text.split_once('\n').ok_or("missing header")?;
     if header != format!("GOYDPI-1 {:08x}", crc(rows.as_bytes())) {
         return Err("unsupported snapshot version or checksum mismatch".into());
     }
-    validate(rows)?;
-    Ok(text)
+    let index = validate(rows)?.into_iter().map(|(k,v)| (k.to_owned(), v)).collect();
+    Ok((text, index))
+}
+
+fn read(path: &Path) -> Result<String> {
+    Ok(snapshot(path)?.0)
+}
+
+/// Resolve the exact canonical key once, before the listener is opened.
+pub fn select(dir: &Path, key: &str) -> Result<Split> {
+    let (_, plans) = snapshot(&dir.join(ACTIVE))?;
+    if !plans.contains_key(key) {
+        return Err("plan not in active catalog".into());
+    }
+    Ok(key.parse()?)
 }
 
 fn save(dir: &Path, rows: Option<String>) -> Result<()> {
@@ -105,9 +118,14 @@ pub fn run(action: &str, dir: &Path, args: &[&str]) -> Result<()> {
         }
         ("catalog-import", []) => save(dir, Some(bounded(io::stdin().lock())?)),
         ("catalog-rollback", []) => save(dir, None),
+        ("catalog-status", []) => {
+            let (text, plans) = snapshot(&dir.join(ACTIVE))?;
+            let refs: usize = plans.values().sum();
+            println!(r#"{{"schema":1,"plans":{},"references":{},"bytes":{}}}"#, plans.len(), refs, text.len());
+            Ok(())
+        }
         ("catalog-list", []) => {
-            let text = read(&dir.join(ACTIVE))?;
-            for (plan, count) in validate(text.split_once('\n').unwrap().1)? {
+            for (plan, count) in snapshot(&dir.join(ACTIVE))?.1 {
                 println!("{plan} refs={count}");
             }
             Ok(())

@@ -1,4 +1,14 @@
 # GoyDPI Core 0.3.0-alpha.1
+## Выбор плана по ключу
+
+    target/release/goydpi-core catalog-build state/native examples.txt
+    target/release/goydpi-core catalog-status state/native
+    target/release/goydpi-core catalog-list state/native
+    target/release/goydpi-core serve rules.txt 10808 --catalog state/native split:3,7 --max-sessions 64
+
+Используйте точный ключ из catalog-list. Поддерживается только дополнительный параметр --max-sessions. Проверка снимка и поиск ключа выполняются до открытия порта. При ошибке процесс завершится без перехода на прямую передачу. Работающий сервер сохраняет выбранный план до перезапуска.
+Команда catalog-status возвращает JSON с полями schema, plans, references и bytes. При недоступном или повреждённом снимке возвращается ненулевой код завершения.
+
 ## Локальный каталог версии 1
 
     target/release/goydpi-core catalog-build state/native examples.txt

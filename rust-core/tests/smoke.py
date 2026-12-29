@@ -93,7 +93,7 @@ exe = sys.argv[1]
 with EchoServer(('127.0.0.1',0), Echo) as server:
     threading.Thread(target=server.serve_forever,daemon=True).start()
     target = server.server_address[1]
-    proc = subprocess.Popen([exe,'serve','rules.txt','0',sys.argv[2] if len(sys.argv)>2 else 'split:3,7'],stdout=subprocess.PIPE,text=True)
+    proc = subprocess.Popen([exe,'serve','rules.txt','0',*(sys.argv[2:] or ['split:3,7'])],stdout=subprocess.PIPE,text=True)
     try:
         port = int(proc.stdout.readline().strip().split(':')[-1])
         with connect() as s:
