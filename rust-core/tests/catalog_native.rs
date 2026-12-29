@@ -33,3 +33,25 @@ fn bounds() {
     assert!(audit(&vec![0;2_000_001]).is_err());
     assert!(audit(&b"-s1\n".repeat(20001)).is_err());
 }
+
+#[test]
+fn markdown_and_text_share_plans() {
+    use goydpi_core::catalog::{inventory, Origin};
+    let report = inventory(&["examples.txt","tests/catalog_fixture.md"]).unwrap();
+    assert_eq!(report.sizes.len(),2);
+    assert_eq!(report.plans.len(),4);
+    let refs = &report.plans["split:1"];
+    assert_eq!(refs.len(),4);
+    assert_eq!(refs[2], (Origin {source:2, line:3, fragment:1},"byedpi"));
+    assert_eq!(refs[3], (Origin {source:2, line:3, fragment:2},"tpws"));
+    assert_eq!(report.plans["split:3,7"].last().unwrap().0.line,7);
+    assert_eq!(report.rejected.len(),3);
+    assert_eq!(report.rejected[2].0.line,9);
+}
+
+#[test]
+fn source_limit() {
+    use goydpi_core::catalog::inventory;
+    assert!(inventory(&[]).is_err());
+    assert!(inventory(&["examples.txt";65]).is_err());
+}

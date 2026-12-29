@@ -73,7 +73,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             goydpi_core::profile_store::rollback(dir.as_ref())?;
             println!("OK");
         }
-        ["audit", path] => goydpi_core::catalog::print_audit(path.as_ref())?,
+        ["audit", path] if !path.to_ascii_lowercase().ends_with(".md") =>
+            goydpi_core::catalog::print_audit(path.as_ref())?,
+        ["audit", paths @ ..] => goydpi_core::catalog::print_sources(paths)?,
         ["check-profile", path] => {
             ServeConfig::from_profile(&fs::read_to_string(path)?)?.check_platform()?;
             println!("OK");
@@ -98,7 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("SOCKS5 {}", socket.local_addr()?);
             serve_limited(socket, policy, split, config.max_sessions)?;
         }
-        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | compare [--install-driver] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | audit FILE | check-profile PROFILE | apply-profile PROFILE DIR | rollback-profile DIR | serve FILE --profile PROFILE | serve FILE PORT [direct|split:N,N|split:tls|split:sni|split:mid-sni|auto|packet|packet-sni|auto-packet] [--quic-pair] [--max-sessions N]"),
+        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | compare [--install-driver] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | audit FILE... | check-profile PROFILE | apply-profile PROFILE DIR | rollback-profile DIR | serve FILE --profile PROFILE | serve FILE PORT [direct|split:N,N|split:tls|split:sni|split:mid-sni|auto|packet|packet-sni|auto-packet] [--quic-pair] [--max-sessions N]"),
         _ => return Err("invalid arguments, see --help".into()),
     }
     Ok(())

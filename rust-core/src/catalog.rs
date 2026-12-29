@@ -54,38 +54,132 @@ fn compile(words: &[&str]) -> Result<(&'static str, String), &'static str> {
     Ok((kind, plan.to_string()))
 }
 
-pub fn audit(data: &[u8]) -> Result<Audit, &'static str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Origin {
+    pub source: usize,
+    pub line: usize,
+    pub fragment: usize,
+}
+
+#[derive(Default, Debug)]
+pub struct Inventory {
+    pub plans: BTreeMap<String, Vec<(Origin, &'static str)>>,
+    pub rejected: Vec<(Origin, &'static str)>,
+    pub sizes: Vec<usize>,
+    count: usize,
+}
+
+fn candidate(s: &str) -> bool {
+    s.split_whitespace().any(|word| {
+        word.starts_with("--split") || word.starts_with("--dpi-desync")
+            || word.starts_with("--lua-desync") || word.starts_with("-s")
+    })
+}
+
+fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory)
+    -> Result<(), &'static str>
+{
     if data.len() > LIMIT { return Err("source too large"); }
     let text = std::str::from_utf8(data).map_err(|_| "invalid UTF-8")?;
-    let mut result = Audit::default();
     let mut line = String::new();
     let mut start = 1;
-    let mut count = 0;
+    let mut fence = None;
     for (i, part) in text.trim_start_matches('\u{feff}').lines().enumerate() {
-        let trimmed = part.trim_end_matches([' ', '\t']);
-        if let Some(prefix) = trimmed.strip_suffix(['\\','^']) {
-            line.push_str(prefix);
-            line.push(' ');
+        let raw = part.trim();
+        if markdown && (raw.starts_with("```") || raw.starts_with("~~~")) {
+            if !line.is_empty() { return Err("unfinished continuation"); }
+            let marker = &raw[..3];
+            if fence == Some(marker) { fence = None; }
+            else if fence.is_none() { fence = Some(marker); }
+            start = i + 2;
             continue;
+        }
+        let prose = markdown && fence.is_none();
+        let trimmed = part.trim_end_matches([' ', '\t']);
+        if !prose {
+            if let Some(prefix) = trimmed.strip_suffix(['\\','^']) {
+                line.push_str(prefix);
+                line.push(' ');
+                continue;
+            }
         }
         line.push_str(part);
         let raw = line.trim();
-        if !raw.starts_with('#') && !raw.starts_with("::") && !raw.starts_with("rem ") {
-            let tokens: Vec<_> = raw.split_whitespace().collect();
+        let mut fragment = 0;
+        let mut record = |chunk: &str| -> Result<(), &'static str> {
+            if chunk.starts_with('#') || chunk.starts_with("::") || chunk.starts_with("rem ") {
+                return Ok(());
+            }
+            if markdown && !candidate(chunk) { return Ok(()); }
+            let tokens: Vec<_> = chunk.split_whitespace().collect();
             for block in tokens.split(|t| *t == "--new").filter(|b| !b.is_empty()) {
-                count += 1;
-                if count > 20000 { return Err("too many fragments"); }
+                result.count += 1;
+                if result.count > 20000 { return Err("too many fragments"); }
+                fragment += 1;
+                let origin = Origin { source, line: start, fragment };
                 match compile(block) {
-                    Ok((kind, plan)) => result.plans.entry(plan).or_default().push((start, kind)),
-                    Err(reason) => result.rejected.push((start, reason)),
+                    Ok((kind, plan)) => result.plans.entry(plan).or_default().push((origin, kind)),
+                    Err(reason) => result.rejected.push((origin, reason)),
                 }
             }
+            Ok(())
+        };
+        if prose && raw.contains('`') {
+            let mut pieces = raw.split('`').skip(1);
+            while let (Some(chunk), Some(_)) = (pieces.next(), pieces.next()) {
+                record(chunk.trim())?;
+            }
+        } else {
+            record(raw)?;
         }
         line.clear();
         start = i + 2;
     }
     if !line.is_empty() { return Err("unfinished continuation"); }
-    Ok(result)
+    result.sizes.push(data.len());
+    Ok(())
+}
+
+pub fn audit(data: &[u8]) -> Result<Audit, &'static str> {
+    let mut inv = Inventory::default();
+    scan(data, false, 1, &mut inv)?;
+    let mut report = Audit::default();
+    for (plan, refs) in inv.plans {
+        report.plans.insert(plan, refs.into_iter().map(|(o,k)| (o.line,k)).collect());
+    }
+    report.rejected = inv.rejected.into_iter().map(|(o,r)| (o.line,r)).collect();
+    Ok(report)
+}
+
+pub fn inventory(paths: &[&str]) -> Result<Inventory, Box<dyn std::error::Error>> {
+    if !(1..=64).contains(&paths.len()) { return Err("expected 1..64 files".into()); }
+    let mut inv = Inventory::default();
+    for (index, name) in paths.iter().enumerate() {
+        let path = Path::new(name);
+        let mut data = Vec::new();
+        File::open(path)?.take(LIMIT as u64 + 1).read_to_end(&mut data)?;
+        let md = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+        scan(&data, md, index+1, &mut inv).map_err(|e| format!("source {}: {e}", index+1))?;
+    }
+    Ok(inv)
+}
+
+pub fn print_sources(paths: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
+    let report = inventory(paths)?;
+    for (i, size) in report.sizes.iter().enumerate() {
+        println!("source={} bytes={size}", i+1);
+    }
+    for (plan, refs) in &report.plans {
+        println!("{plan} refs={}", refs.len());
+        for (o, kind) in refs {
+            println!("  source={} line={} fragment={} format={kind}",o.source,o.line,o.fragment);
+        }
+    }
+    for (o, reason) in &report.rejected {
+        println!("rejected source={} line={} fragment={} reason={reason}", o.source,o.line,o.fragment);
+    }
+    println!("accepted={} unique={} rejected={}", report.count-report.rejected.len(), report.plans.len(), report.rejected.len());
+    Ok(())
 }
 
 pub fn print_audit(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
