@@ -350,11 +350,16 @@ pub fn serve(listener: TcpListener, policy: Policy) -> io::Result<()> {
 }
 
 pub fn serve_with(listener: TcpListener, policy: Policy, split: Split) -> io::Result<()> {
-    if !listener.local_addr()?.ip().is_loopback() { return Err(invalid()); }
+    serve_limited(listener, policy, split, 64)
+}
+
+/// Limit concurrent TCP sessions and UDP associations together.
+pub fn serve_limited(listener: TcpListener, policy: Policy, split: Split, limit: usize) -> io::Result<()> {
+    if !(1..=128).contains(&limit) || !listener.local_addr()?.ip().is_loopback() { return Err(invalid()); }
     let policy = Arc::new(policy);
     for incoming in listener.incoming() {
         let stream = incoming?;
-        if Arc::strong_count(&policy) > 64 { continue; }
+        if Arc::strong_count(&policy) > limit { continue; }
         let rules = Arc::clone(&policy);
         let plan = split.clone();
         thread::Builder::new().spawn(move || { let _ = session(stream, &rules, plan, 443); })?;
@@ -365,6 +370,16 @@ pub fn serve_with(listener: TcpListener, policy: Policy, split: Split) -> io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_invalid_session_limits() {
+        for limit in [0, 129] {
+            let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let error = serve_limited(socket, Policy::parse("").unwrap(), Split::default(), limit).unwrap_err();
+            assert_eq!(error.kind(), invalid().kind());
+        }
+    }
     #[test]
     fn suffixes() {
         let p = Policy::parse("Example.org # test").unwrap();

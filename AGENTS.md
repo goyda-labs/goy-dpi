@@ -8,6 +8,11 @@
 
 Пока не запускать сборки macOS в GitHub Actions из-за очередей. Проверять macOS локально из rust-core/ командами bash test-macos.command и bash package-macos.sh. В core.yml по умолчанию только Windows и Ubuntu. Ручной параметр include_macos оставлять выключенным до отдельной просьбы пользователя. Не перезапускать старые workflow с macOS.
 
+## Нагрузка UDP после bdbabee
+
+- В rust-core после release-сборки запускать cargo run --release --offline --example udp_load -- target/release/goydpi-core 3. Сравнение IPv4 loopback напрямую и через SOCKS5, без Python и QUIC. На Windows входит в check_load.
+- Стенд включает --max-sessions 128. По умолчанию у serve осталось 64 сессии. Один ожидаемый ответ на клиента, RTT под нагрузкой, таймауты отдельно, RSS один раз около середины каждого прогона.
+
 ## Проверенное ядро 672f399 — перестановка QUIC и нагрузка
 
 - CI Windows и Ubuntu 52376701620 и 52376701942 прошёл. В ручном прогоне Windows Server 2025 прошли 8 сценариев QUIC v1/v2. Медиана одиночного Initial с ожиданием пары снизилась до 1,036 мс. macOS Universal локально проверена на arm64 и через Rosetta.
