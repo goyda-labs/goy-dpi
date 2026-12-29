@@ -71,6 +71,22 @@ def udp_check():
                     stranger.sendto(header+b"wrong client",endpoint)
             peer.sendto(data,remote)
             assert client.recvfrom(4096)==(header+data,endpoint)
+        # Activate a second address family on the same association, then reuse IPv4.
+        if socket.has_ipv6:
+            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as peer6:
+                try:
+                    peer6.bind(("::1", 0))
+                except OSError:
+                    return
+                peer6.settimeout(3)
+                header6 = bytes([0, 0, 0, 4]) + socket.inet_pton(socket.AF_INET6, "::1")
+                header6 += peer6.getsockname()[1].to_bytes(2, "big")
+                for dest, prefix in ((peer6, header6), (peer, header)):
+                    client.sendto(prefix + b"echo", endpoint)
+                    payload, remote = dest.recvfrom(4096)
+                    assert payload == b"echo"
+                    dest.sendto(payload, remote)
+                    assert client.recvfrom(4096) == (prefix + payload, endpoint)
 
 local = bytes([1,127,0,0,1])
 exe = sys.argv[1]

@@ -5,7 +5,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant},
@@ -146,23 +146,16 @@ pub(crate) fn associate(
     }
     let local = UdpSocket::bind((tcp.local_addr()?.ip(), 0))?;
     let bind = local.local_addr()?;
-    let v4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    let v6 = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok();
-    for socket in [&local, &v4].into_iter().chain(v6.iter()) {
-        socket.set_read_timeout(Some(POLL))?;
-        socket.set_write_timeout(Some(POLL))?;
-    }
+    let v4 = OnceLock::new();
+    let v6 = OnceLock::new();
+    local.set_read_timeout(Some(POLL))?;
+    local.set_write_timeout(Some(POLL))?;
     reply(&mut tcp, 0, Some(bind))?;
     tcp.set_nonblocking(true)?;
     let done = AtomicBool::new(false);
     let state = Mutex::new(State::default());
     thread::scope(|scope| {
         let run = || -> io::Result<()> {
-            for socket in [&v4].into_iter().chain(v6.iter()) {
-                let (local, state, done) = (&local, &state, &done);
-                thread::Builder::new()
-                    .spawn_scoped(scope, move || responses(socket, local, state, done))?;
-            }
             let mut buf = vec![0; 65536];
             let mut client = None;
             let mut pair = crate::quic::Pair::default();
@@ -188,13 +181,26 @@ pub(crate) fn associate(
                 if dest == bind || dest == from {
                     continue;
                 }
-                let up = if dest.is_ipv4() {
-                    &v4
-                } else if let Some(v) = &v6 {
-                    v
+                // Only this request loop initializes the sockets. Each response
+                // worker borrows its socket until the control connection closes.
+                let (slot, ip) = if dest.is_ipv4() {
+                    (&v4, IpAddr::V4(Ipv4Addr::UNSPECIFIED))
                 } else {
-                    continue;
+                    (&v6, IpAddr::V6(Ipv6Addr::UNSPECIFIED))
                 };
+                if slot.get().is_none() {
+                    let Ok(socket) = UdpSocket::bind((ip, 0)) else {
+                        continue;
+                    };
+                    socket.set_read_timeout(Some(POLL))?;
+                    socket.set_write_timeout(Some(POLL))?;
+                    slot.set(socket).unwrap();
+                    let socket = slot.get().unwrap();
+                    let (local, state, done) = (&local, &state, &done);
+                    thread::Builder::new()
+                        .spawn_scoped(scope, move || responses(socket, local, state, done))?;
+                }
+                let up = slot.get().unwrap();
                 let second = if policy.quic_pair && selected {
                     pair.schedule(&local, from, dest, &buf[..n], start)?
                 } else {

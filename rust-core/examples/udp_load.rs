@@ -57,7 +57,7 @@ fn associate(addr: SocketAddr) -> (TcpStream, u16) {
 }
 
 const LOCAL: &str = "127.0.0.1";
-fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
+fn run(exe: &str, n: usize, seconds: u64, relay: bool, paced: bool) {
     let mut proxy = relay.then(|| {
         Proxy(
             Command::new(exe)
@@ -136,11 +136,13 @@ fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
             let start = rx.recv().unwrap();
             let end = start + Duration::from_secs(seconds);
             let mut missed = 0u64;
+            let mut late = 0u64;
+            let mut early = 0u64;
             let mut seq = 0u64;
+            let mut first_measured = u64::MAX;
             'send: loop {
                 // Give other socket pairs CPU time on small Windows runners.
-                #[cfg(windows)]
-                if n >= 32 || (n > 1 && seq % 32 == 31) {
+                if paced && (n >= 32 || (n > 1 && seq % 32 == 31)) {
                     thread::sleep(Duration::from_millis(1));
                 }
                 seq += 1;
@@ -149,6 +151,9 @@ fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
                 if before >= end {
                     break;
                 }
+                if before >= start {
+                    first_measured = first_measured.min(seq);
+                }
                 socket.send(data).unwrap();
                 let len = loop {
                     match socket.recv(&mut buf) {
@@ -156,6 +161,9 @@ fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
                             assert_eq!(len, data.len());
                             let received = u64::from_be_bytes(buf[20..28].try_into().unwrap());
                             if received < seq {
+                                if received >= first_measured {
+                                    late += 1;
+                                }
                                 continue;
                             }
                             break len;
@@ -168,6 +176,9 @@ fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
                         {
                             if before >= start {
                                 missed += 1;
+                                if before.elapsed() < Duration::from_millis(95) {
+                                    early += 1;
+                                }
                             }
                             continue 'send;
                         }
@@ -180,11 +191,40 @@ fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
                     hist[(after - before).as_micros().min(100000) as usize] += 1;
                 }
             }
+            // Drain stragglers after the window without adding them to goodput.
+            if late < missed {
+                let drain = Instant::now();
+                socket
+                    .set_read_timeout(Some(Duration::from_millis(500)))
+                    .unwrap();
+                while late < missed && drain.elapsed() < Duration::from_millis(500) {
+                    match socket.recv(&mut buf) {
+                        Ok(len) => {
+                            assert_eq!(len, data.len());
+                            let received = u64::from_be_bytes(buf[20..28].try_into().unwrap());
+                            if received >= first_measured && received < seq {
+                                data[20..28].copy_from_slice(&received.to_be_bytes());
+                                assert_eq!(&buf[..len], data);
+                                late += 1;
+                            }
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                            ) =>
+                        {
+                            break
+                        }
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+            }
             drop(done);
             drop(control);
             server.join().unwrap();
             assert!(hist.iter().any(|&v| v > 0));
-            (hist, missed)
+            (hist, missed, late, early)
         }));
     }
     drop(ready);
@@ -204,8 +244,11 @@ fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
         .map_or_else(|| "NA".into(), |p| rss(p.0.id()));
     let mut hist = vec![0u64; 100001];
     let mut timeouts = 0;
+    let (mut delayed, mut short) = (0, 0);
     for worker in workers {
-        let (bins, missed) = worker.join().unwrap();
+        let (bins, missed, late, early) = worker.join().unwrap();
+        delayed += late;
+        short += early;
         timeouts += missed;
         for (sum, v) in hist.iter_mut().zip(bins) {
             *sum += v;
@@ -221,15 +264,22 @@ fn run(exe: &str, n: usize, seconds: u64, relay: bool) {
             })
             .unwrap()
     };
-    println!("relay={relay} n={n} echoes={total} timeouts={timeouts} Mbps={:.2} p50_us={} p95_us={} p99_us={} rss_MiB={memory}",total as f64*0.0096/seconds as f64,percentile(50),percentile(95),percentile(99));
+    println!("relay={relay} n={n} echoes={total} timeouts={timeouts} late={delayed} early={short} Mbps={:.2} p50_us={} p95_us={} p99_us={} rss_MiB={memory}",total as f64*0.0096/seconds as f64,percentile(50),percentile(95),percentile(99));
 }
 fn main() {
     let exe = std::env::args().nth(1).expect("path to goydpi-core");
     let seconds = std::env::args().nth(2).map_or(3, |s| s.parse().unwrap());
     assert!((2..=43200).contains(&seconds));
+    let paced = match std::env::args().nth(3).as_deref() {
+        None => cfg!(windows),
+        Some("--paced") => true,
+        Some("--unpaced") => false,
+        _ => panic!("expected --paced or --unpaced"),
+    };
+    println!("paced={paced} seconds={seconds}");
     for n in [1, 8, 32, 64, 128] {
         for relay in [false, true] {
-            run(&exe, n, seconds, relay);
+            run(&exe, n, seconds, relay, paced);
         }
     }
 }
