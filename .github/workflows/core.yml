@@ -113,6 +113,7 @@ jobs:
           python -m pip install --only-binary=:all: psutil==7.2.2
           exe=target/release/goydpi-core
           if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
+          python tests/check_socket_bytes.py
           python -u tests/tcp_memory.py "$exe"
       - name: Check out TCP reference
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.compare_tcp

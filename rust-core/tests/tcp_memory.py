@@ -33,15 +33,30 @@ def kernel(pid, count):
     if not pid:
         return 0
     data = subprocess.check_output(["ss", "-tnmpHO", "state", "established"], text=True)
+    return socket_bytes(data, pid, count)
+
+
+def socket_bytes(data, pid, count):
+    """Refuse incomplete samples rather than counting missing fields as zero."""
     total = matched = 0
-    for line in re.sub(r"\n\s*skmem:", " skmem:", data).splitlines():
-        if f"pid={pid}," not in line:
+    for line in re.sub(r"\n[ \t]*skmem:", " skmem:", data).splitlines():
+        if not re.search(rf"\bpid={pid},", line):
             continue
         matched += 1
-        fields = re.search(r"skmem:\(([^)]+)\)", line)[1]
-        # Receive, forward allocation, queued sends, option memory. The
-        # transmit clone accounting (t) can overlap the queued payload.
-        total += sum(int(v) for v in re.findall(r"(?:^|,)[rfwo](\d+)", fields))
+        block = re.search(r"skmem:\(([^)]*)\)", line)
+        values = {}
+        if block:
+            for field in block[1].split(","):
+                entry = re.fullmatch(r"([rfwo])([0-9]+)", field.strip())
+                if entry:
+                    if entry[1] in values:
+                        raise RuntimeError(f"duplicate ss counter {entry[1]} on socket {matched}")
+                    values[entry[1]] = int(entry[2])
+        missing = sorted(set("rfwo") - values.keys())
+        if missing:
+            raise RuntimeError(f"incomplete ss skmem on socket {matched}: missing {','.join(missing)}")
+        # Exclude capacity (rb, tb) and overlapping transmit accounting (t).
+        total += sum(values.values())
     if matched != 2 * count:
         raise RuntimeError(f"expected {2*count} TCP sockets, observed {matched}")
     return total
@@ -93,7 +108,7 @@ def measure(binary, count, size):
 
 
 if __name__ == "__main__":
-    for n, size in ((128, 1024), (8, 2*MIB)):
+    for n, size in ((128, 64), (128, 1024), (8, 2*MIB)):
         results = []
         for i in range(3):
             order = (None, sys.argv[1]) if i != 1 else (sys.argv[1], None)
