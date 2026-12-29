@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    io::{self, Read},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -149,12 +148,11 @@ impl Prefix {
     }
 }
 
-pub(crate) struct Observe<R>(pub R, pub Prefix, pub bool);
-impl<R: Read> Read for Observe<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.0.read(buf)?;
-        let prefix = &mut self.1;
-        if self.2 && n != 0 {
+impl Prefix {
+    pub(super) fn record(&mut self, buf: &[u8], scan_name: &mut bool) {
+        let prefix = self;
+        let n = buf.len();
+        if *scan_name && n != 0 {
             use crate::tls::{scan, Scan, MAX_WIRE};
             let limit = n.min(MAX_WIRE - prefix.pending.len());
             let state = if prefix.pending.is_empty() {
@@ -175,7 +173,7 @@ impl<R: Read> Read for Observe<R> {
             } else {
                 prefix.sni = matches!(state, Scan::Name { .. });
                 prefix.pending = Vec::new();
-                self.2 = false;
+                *scan_name = false;
             }
         }
         if prefix.len < prefix.bytes.len() {
@@ -183,6 +181,18 @@ impl<R: Read> Read for Observe<R> {
             prefix.bytes[prefix.len..prefix.len + take].copy_from_slice(&buf[..take]);
             prefix.len += take;
         }
+    }
+}
+
+#[cfg(test)]
+use std::io::{self, Read};
+#[cfg(test)]
+pub(crate) struct Observe<R>(pub R, pub Prefix, pub bool);
+#[cfg(test)]
+impl<R: Read> Read for Observe<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.record(&buf[..n], &mut self.2);
         Ok(n)
     }
 }

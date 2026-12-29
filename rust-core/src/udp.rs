@@ -2,12 +2,12 @@
 use crate::{normalize, reply, Policy};
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use tokio::net::UdpSocket;
+use tokio::net::{TcpStream, UdpSocket};
 const TTL: Duration = Duration::from_secs(120);
 const MAX_PEERS: usize = 64;
 
@@ -106,53 +106,38 @@ fn diagnostic(op: &str, err: &io::Error) {
     }
 }
 
-pub(crate) struct Session {
-    pub policy: Arc<Policy>,
-    pub handle: tokio::runtime::Handle,
-    // Keep one admission slot across the handshake-to-reactor handoff.
-    pub slot: Arc<()>,
-}
-
-pub(crate) fn associate(
+pub(crate) async fn associate(
     mut tcp: TcpStream,
     host: &str,
     port: u16,
-    session: Session,
+    policy: Arc<Policy>,
 ) -> io::Result<()> {
-    let Session {
-        policy,
-        handle,
-        slot,
-    } = session;
     let peer = tcp.peer_addr()?.ip();
     if !host
         .parse::<IpAddr>()
         .is_ok_and(|ip| ip.is_unspecified() || ip == peer)
     {
-        return reply(&mut tcp, 2, None);
+        return reply(&mut tcp, 2, None).await;
     }
     // Register the data path before advertising the relay port.
-    let (local, v4) = match handle.block_on(async {
+    let (local, v4) = match async {
         let local = UdpSocket::bind((tcp.local_addr()?.ip(), 0)).await?;
         let v4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
         Ok::<_, io::Error>((local, v4))
-    }) {
+    }
+    .await
+    {
         Ok(pair) => pair,
         Err(e) => {
             diagnostic("bind", &e);
-            return reply(&mut tcp, 1, None);
+            return reply(&mut tcp, 1, None).await;
         }
     };
     let bind = local.local_addr()?;
-    reply(&mut tcp, 0, Some(bind))?;
-    tcp.set_nonblocking(true)?;
-    handle.spawn(async move {
-        let _slot = slot;
-        if let Err(e) = run(tcp, policy, port, local, v4).await {
-            diagnostic("association", &e);
-        }
-    });
-    Ok(())
+    reply(&mut tcp, 0, Some(bind)).await?;
+    run(tcp, policy, port, local, v4)
+        .await
+        .inspect_err(|e| diagnostic("association", e))
 }
 
 async fn run(
@@ -163,7 +148,6 @@ async fn run(
     v4: UdpSocket,
 ) -> io::Result<()> {
     let peer = tcp.peer_addr()?.ip();
-    let tcp = tokio::net::TcpStream::from_std(tcp)?;
     let bind = local.local_addr()?;
     let mut v6: Option<UdpSocket> = None;
     let mut state = State::default();

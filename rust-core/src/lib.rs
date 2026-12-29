@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 mod auto;
+mod tcp;
 mod udp;
 mod quic;
-use auto::{Mode, Observe, Prefix, Selector};
+use auto::{Mode, Selector};
 mod lists;
 pub mod packet;
 pub mod tls;
@@ -10,9 +11,15 @@ mod split;
 pub use split::Split;
 use std::{
     collections::HashSet,
-    io::{self, Read, Write},
-    net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
-    sync::Arc, thread, time::Duration,
+    io,
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
+    sync::Arc, time::Duration,
+};
+
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::TcpStream as AsyncTcp,
+    time::timeout,
 };
 
 fn invalid() -> io::Error {
@@ -111,86 +118,94 @@ impl Policy {
     }
 }
 
-fn read<const N: usize>(s: &mut impl Read) -> io::Result<[u8; N]> {
+async fn read<const N: usize>(s: &mut (impl AsyncRead + Unpin)) -> io::Result<[u8; N]> {
     let mut buf = [0; N];
-    s.read_exact(&mut buf)?;
+    s.read_exact(&mut buf).await?;
     Ok(buf)
 }
 
-fn reply(s: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<()> {
+async fn reply(
+    s: &mut (impl AsyncWrite + Unpin),
+    code: u8,
+    addr: Option<SocketAddr>,
+) -> io::Result<()> {
     let mut bytes = vec![5, code, 0];
-    let addr = addr.unwrap_or_else(|| SocketAddr::from(([0;4], 0)));
+    let addr = addr.unwrap_or_else(|| SocketAddr::from(([0; 4], 0)));
     match addr.ip() {
-        IpAddr::V4(ip) => { bytes.push(1); bytes.extend(ip.octets()); }
-        IpAddr::V6(ip) => { bytes.push(4); bytes.extend(ip.octets()); }
+        IpAddr::V4(ip) => {
+            bytes.push(1);
+            bytes.extend(ip.octets());
+        }
+        IpAddr::V6(ip) => {
+            bytes.push(4);
+            bytes.extend(ip.octets());
+        }
     }
     bytes.extend(addr.port().to_be_bytes());
-    s.write_all(&bytes)
+    s.write_all(&bytes).await
 }
 
-fn pump(mut src: &TcpStream, mut dst: &TcpStream, split: Split, observe: bool, probe_client: bool) -> Prefix {
-    let socket = src;
-    let (result, prefix) = if observe {
-        let mut reader = Observe(src, Prefix::default(), !split.enabled());
-        let mut applied=false;
-        let result=split.forward_tracked(&mut reader, &mut dst, &mut applied,Some(src));
-        if split.enabled(){reader.1.sni=applied;}
-        (result,reader.1)
-    } else {
-        (split.forward_tracked(&mut src, &mut dst,&mut false,Some(socket)), Prefix::default())
-    };
-    // curl closes the diagnostic socket after the response or its timeout.
-    // Normal SOCKS clients retain full TCP half-close support.
-    if result.is_err() || probe_client {
-        let _ = src.shutdown(Shutdown::Both);
-        let _ = dst.shutdown(Shutdown::Both);
-    } else {
-        let _ = dst.shutdown(Shutdown::Write);
-    }
-    prefix
-}
-
-#[derive(Debug,PartialEq)]
+#[derive(Debug, PartialEq)]
 enum Request {
-    Tcp(String,u16),
-    Udp(String,u16),
+    Tcp(String, u16),
+    Udp(String, u16),
 }
 
-fn reject(client: &mut impl Write, code: u8, addr: Option<SocketAddr>) -> io::Result<Option<Request>> {
-    reply(client, code, addr)?;
+async fn reject(
+    client: &mut (impl AsyncWrite + Unpin),
+    code: u8,
+    addr: Option<SocketAddr>,
+) -> io::Result<Option<Request>> {
+    reply(client, code, addr).await?;
     Ok(None)
 }
 
-fn handshake(mut client: impl Read + Write, policy: &Policy) -> io::Result<Option<Request>> {
-    let [version, n] = read(&mut client)?;
-    if version != 5 { return Err(invalid()); }
+async fn handshake(
+    mut client: impl AsyncRead + AsyncWrite + Unpin,
+    policy: &Policy,
+) -> io::Result<Option<Request>> {
+    let [version, n] = read(&mut client).await?;
+    if version != 5 {
+        return Err(invalid());
+    }
     let mut methods = vec![0; n as usize];
-    client.read_exact(&mut methods)?;
-    if !methods.contains(&0) { client.write_all(&[5, 255])?; return Ok(None); }
-    client.write_all(&[5, 0])?;
-    let [version, cmd, reserved, kind] = read(&mut client)?;
-    if version != 5 || reserved != 0 { return reject(&mut client, 1, None); }
+    client.read_exact(&mut methods).await?;
+    if !methods.contains(&0) {
+        client.write_all(&[5, 255]).await?;
+        return Ok(None);
+    }
+    client.write_all(&[5, 0]).await?;
+    let [version, cmd, reserved, kind] = read(&mut client).await?;
+    if version != 5 || reserved != 0 {
+        return reject(&mut client, 1, None).await;
+    }
     // Consume the entire known request before rejecting it. Unread bytes
     // can cause Windows to reset the connection before the reply arrives.
     let host = match kind {
-        1 => IpAddr::from(read::<4>(&mut client)?).to_string(),
-        4 => IpAddr::from(read::<16>(&mut client)?).to_string(),
+        1 => IpAddr::from(read::<4>(&mut client).await?).to_string(),
+        4 => IpAddr::from(read::<16>(&mut client).await?).to_string(),
         3 => {
-            let [len] = read(&mut client)?;
+            let [len] = read(&mut client).await?;
             let mut raw = vec![0; len as usize];
-            client.read_exact(&mut raw)?;
+            client.read_exact(&mut raw).await?;
             String::from_utf8_lossy(&raw).into_owned()
         }
-        _ => return reject(&mut client, 8, None),
+        _ => return reject(&mut client, 8, None).await,
     };
-    let port = u16::from_be_bytes(read(&mut client)?);
-    if cmd != 1 && cmd != 3 { return reject(&mut client, 7, None); }
+    let port = u16::from_be_bytes(read(&mut client).await?);
+    if cmd != 1 && cmd != 3 {
+        return reject(&mut client, 7, None).await;
+    }
     let host = match normalize(&host) {
         Ok(name) => name,
-        Err(_) => return reject(&mut client, 8, None),
+        Err(_) => return reject(&mut client, 8, None).await,
     };
-    if cmd == 3 { return Ok(Some(Request::Udp(host,port))); }
-    if port == 0 || policy.blocked(&host)? { return reject(&mut client, 2, None); }
+    if cmd == 3 {
+        return Ok(Some(Request::Udp(host, port)));
+    }
+    if port == 0 || policy.blocked(&host)? {
+        return reject(&mut client, 2, None).await;
+    }
     Ok(Some(Request::Tcp(host, port)))
 }
 
@@ -206,62 +221,106 @@ impl Probe<'_> {
     pub fn run(&mut self, stream: TcpStream, policy: &Policy) -> io::Result<()> {
         self.strategy = "none";
         self.packet_sent = false;
-        relay(stream, policy, Split::default(), 443, Some(self), None)
+        blocking_relay(stream, policy, Split::default(), 443, Some(self))
     }
+}
+
+fn blocking_relay(
+    client: TcpStream,
+    policy: &Policy,
+    split: Split,
+    tls_port: u16,
+    probe: Option<&mut Probe<'_>>,
+) -> io::Result<()> {
+    client.set_nonblocking(true)?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            relay(
+                AsyncTcp::from_std(client)?,
+                policy,
+                split,
+                tls_port,
+                probe,
+                None,
+            )
+            .await
+        })
 }
 
 #[cfg(test)]
 fn session(client: TcpStream, policy: &Policy, split: Split, tls_port: u16) -> io::Result<()> {
-    relay(client, policy, split, tls_port, None, None)
+    blocking_relay(client, policy, split, tls_port, None)
 }
 
-fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mut probe: Option<&mut Probe<'_>>, udp: Option<udp::Session>) -> io::Result<()> {
-    let limit = Some(Duration::from_secs(10));
-    client.set_read_timeout(limit)?;
-    client.set_write_timeout(limit)?;
-    let (host,port)=match handshake(&mut client,policy)? {
-        None=>return Ok(()),
-        Some(Request::Tcp(host,port))=>(host,port),
-        Some(Request::Udp(host,port))=>{
-            let Some(session) = udp else { return reply(&mut client,7,None); };
-            return udp::associate(client, &host, port, session);
-        }
-    };
+async fn relay(
+    mut client: AsyncTcp,
+    policy: &Policy,
+    split: Split,
+    tls_port: u16,
+    mut probe: Option<&mut Probe<'_>>,
+    udp: Option<&Arc<Policy>>,
+) -> io::Result<()> {
+    let (host, port) =
+        match timeout(Duration::from_secs(10), handshake(&mut client, policy)).await?? {
+            None => return Ok(()),
+            Some(Request::Tcp(host, port)) => (host, port),
+            Some(Request::Udp(host, port)) => {
+                let Some(session) = udp else {
+                    return reply(&mut client, 7, None).await;
+                };
+                return udp::associate(client, &host, port, Arc::clone(session)).await;
+            }
+        };
     let addrs = if let Some(test) = &probe {
-        if host != test.host || port != 443 { return reply(&mut client, 2, None); }
+        if host != test.host || port != 443 {
+            return reply(&mut client, 2, None).await;
+        }
         vec![SocketAddr::from((test.address, port))].into_iter()
     } else {
-        match (host.as_str(), port).to_socket_addrs() {
-            Ok(addrs) => addrs,
-            Err(_) => return reply(&mut client, 4, None),
+        match tokio::net::lookup_host((host.as_str(), port)).await {
+            Ok(addrs) => addrs.take(8).collect::<Vec<_>>().into_iter(),
+            Err(_) => return reply(&mut client, 4, None).await,
         }
     };
     let mut status = 4;
-    for addr in addrs.take(8) {
+    for addr in addrs {
         let ip = addr.ip().to_canonical();
-        if policy.blocked(&ip.to_string())? || ip.is_unspecified()
-            || (ip.is_loopback() && port == client.local_addr()?.port()) {
+        if policy.blocked(&ip.to_string())?
+            || ip.is_unspecified()
+            || (ip.is_loopback() && port == client.local_addr()?.port())
+        {
             status = 2;
             continue;
         }
-        let upstream = match TcpStream::connect_timeout(&addr, Duration::from_secs(4)) {
-            Ok(s) => s,
-            Err(e) => {
-                status = if e.kind() == io::ErrorKind::ConnectionRefused { 5 } else { 4 };
+        let mut upstream = match timeout(Duration::from_secs(4), AsyncTcp::connect(addr)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                status = 5;
+                continue;
+            }
+            _ => {
+                status = 4;
                 continue;
             }
         };
-        let idle = Some(Duration::from_secs(if probe.is_some() { 12 } else { 300 }));
-        for s in [&client, &upstream] {
-            s.set_read_timeout(idle)?;
-            s.set_write_timeout(idle)?;
-        }
-        let selected = policy.lists.as_ref().map_or(true, |l| l.applies(&host, Some(ip)));
-        let adaptive = policy.selector.as_ref().filter(|_| selected && port == tls_port);
-        let packet = policy.packet.filter(|_| selected && port == tls_port && ip.is_ipv4());
+        let selected = policy
+            .lists
+            .as_ref()
+            .map_or(true, |l| l.applies(&host, Some(ip)));
+        let adaptive = policy
+            .selector
+            .as_ref()
+            .filter(|_| selected && port == tls_port);
+        let packet = policy
+            .packet
+            .filter(|_| selected && port == tls_port && ip.is_ipv4());
         let key = if adaptive.is_some() {
             format!("{}:{host}", if ip.is_ipv4() { 4 } else { 6 })
-        } else { String::new() };
+        } else {
+            String::new()
+        };
         let mode = match adaptive {
             Some(selector) => selector.choose(&key),
             None if packet.is_some() => Mode::Packet,
@@ -282,14 +341,21 @@ fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mu
             _ => None,
         };
         if let Some(hook) = hook {
-            let attached = match hook {
-                Hook::Legacy(attach) => attach(&upstream),
-                Hook::Verified(attach) => {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    receipt = Some(rx);
-                    attach(&upstream, tx)
-                }
-            };
+            // Driver setup and teardown may block. Do not stall the reactor.
+            let socket = upstream.into_std()?;
+            let (socket, attached, rx) = tokio::task::spawn_blocking(move || {
+                let (attached, rx) = match hook {
+                    Hook::Legacy(attach) => (attach(&socket), None),
+                    Hook::Verified(attach) => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        (attach(&socket, tx), Some(rx))
+                    }
+                };
+                (socket, attached, rx)
+            })
+            .await?;
+            upstream = AsyncTcp::from_std(socket)?;
+            receipt = rx;
             match attached {
                 Ok(active) => guard = Some(active),
                 Err(error) => {
@@ -297,7 +363,7 @@ fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mu
                     if let Some(selector) = adaptive {
                         selector.reset_packet(&key);
                     } else {
-                        return reply(&mut client, 1, None);
+                        return reply(&mut client, 1, None).await;
                     }
                 }
             }
@@ -313,36 +379,53 @@ fn relay(mut client: TcpStream, policy: &Policy, split: Split, tls_port: u16, mu
                 Mode::Packet | Mode::PacketSni => "fallback-direct",
             };
         }
-        if split.enabled() { upstream.set_nodelay(true)?; }
-        reply(&mut client, 0, Some(upstream.local_addr()?))?;
-        // Share the same socket handles across both directions, including
-        // half-close, without duplicating Winsock handles for each transfer.
-        let testing = probe.is_some();
-        thread::scope(|scope| -> io::Result<()> {
-            let worker = thread::Builder::new()
-                .spawn_scoped(scope, || pump(&client, &upstream, split, adaptive.is_some(), testing))?;
-            let received = pump(&upstream, &client, Split::default(), adaptive.is_some(), false);
-            let sent = worker.join().map_err(|_| io::Error::other("relay worker failed"))?;
-            // Join the packet worker before reading its non-blocking receipt.
-            drop(guard);
-            let confirmed = receipt.map(|rx| rx.try_recv().is_ok());
-            if let Some(test) = probe {
-                test.packet_sent = confirmed == Some(true);
-                if mode==Mode::Sni && !sent.sni {test.strategy="fallback-direct";}
+        if split.enabled() {
+            upstream.set_nodelay(true)?;
+        }
+        let result = async {
+            reply(&mut client, 0, Some(upstream.local_addr()?)).await?;
+            Ok::<_, io::Error>(
+                tcp::transfer(
+                    &mut client,
+                    &mut upstream,
+                    &split,
+                    adaptive.is_some(),
+                    probe.is_some(),
+                )
+                .await,
+            )
+        }
+        .await;
+        if let Some(active) = guard {
+            tokio::task::spawn_blocking(move || drop(active)).await?;
+        }
+        let (sent, received) = result?;
+        let confirmed = receipt.map(|rx| rx.try_recv().is_ok());
+        if let Some(test) = probe {
+            test.packet_sent = confirmed == Some(true);
+            if mode == Mode::Sni && !sent.sni {
+                test.strategy = "fallback-direct";
             }
-            if let Some(selector) = adaptive {
-                if matches!(mode, Mode::Packet | Mode::PacketSni) && confirmed == Some(false) {
-                    selector.reset_packet(&key);
-                } else {
-                    let sni = sent.sni && (mode != Mode::Packet || policy.sni_hook.is_some());
-                    selector.update(&key, mode, packet.is_some(), sent.bytes(), received.bytes(), sni);
-                }
+        }
+        if let Some(selector) = adaptive {
+            if matches!(mode, Mode::Packet | Mode::PacketSni) && confirmed == Some(false) {
+                selector.reset_packet(&key);
+            } else {
+                let sni = sent.sni && (mode != Mode::Packet || policy.sni_hook.is_some());
+                selector.update(
+                    &key,
+                    mode,
+                    packet.is_some(),
+                    sent.bytes(),
+                    received.bytes(),
+                    sni,
+                );
             }
-            Ok(())
-        })?;
+        }
+
         return Ok(());
     }
-    reply(&mut client, status, None)
+    reply(&mut client, status, None).await
 }
 
 /// Serve only local clients. One shared policy per listener.
@@ -355,25 +438,37 @@ pub fn serve_with(listener: TcpListener, policy: Policy, split: Split) -> io::Re
 }
 
 /// Limit concurrent TCP sessions and UDP associations together.
-pub fn serve_limited(listener: TcpListener, policy: Policy, split: Split, limit: usize) -> io::Result<()> {
-    if !(1..=128).contains(&limit) || !listener.local_addr()?.ip().is_loopback() { return Err(invalid()); }
+pub fn serve_limited(
+    listener: TcpListener,
+    policy: Policy,
+    split: Split,
+    limit: usize,
+) -> io::Result<()> {
+    if !(1..=128).contains(&limit) || !listener.local_addr()?.ip().is_loopback() {
+        return Err(invalid());
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2).max_blocking_threads(4).enable_all().build()?;
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .enable_all()
+        .build()?;
     let policy = Arc::new(policy);
     let slots = Arc::new(());
     for incoming in listener.incoming() {
         let stream = incoming?;
-        if Arc::strong_count(&slots) > limit { continue; }
+        if Arc::strong_count(&slots) > limit {
+            continue;
+        }
         let rules = Arc::clone(&policy);
         let plan = split.clone();
-        let session = udp::Session {
-            policy: Arc::clone(&rules),
-            handle: runtime.handle().clone(),
-            slot: Arc::clone(&slots),
-        };
-        thread::Builder::new().spawn(move || {
-            let _ = relay(stream, &rules, plan, 443, None, Some(session));
-        })?;
+        stream.set_nonblocking(true)?;
+        let slot = Arc::clone(&slots);
+        runtime.spawn(async move {
+            let _slot = slot;
+            if let Ok(client) = AsyncTcp::from_std(stream) {
+                let _ = relay(client, &rules, plan, 443, None, Some(&rules)).await;
+            }
+        });
     }
     Ok(())
 }
@@ -412,23 +507,13 @@ mod tests {
 #[cfg(test)]
 mod wire {
     use super::*;
-    #[derive(Default)]
-    struct Stream {
-        input: io::Cursor<Vec<u8>>,
-        output: Vec<u8>,
-    }
-    impl Read for Stream {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.input.read(buf) }
-    }
-    impl Write for Stream {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.output.write(buf) }
-        fn flush(&mut self) -> io::Result<()> { Ok(()) }
-    }
     fn run(data: &[u8]) -> (Option<Request>, Vec<u8>) {
-        let mut s = Stream { input: io::Cursor::new(data.to_vec()), ..Stream::default() };
-        let target = handshake(&mut s, &Policy::parse("deny.test").unwrap()).unwrap();
-        assert_eq!(s.input.position(), data.len() as u64);
-        (target, s.output)
+        let mut s = tokio::io::join(data, Vec::new());
+        let target = tokio::runtime::Builder::new_current_thread().build().unwrap()
+            .block_on(handshake(&mut s, &Policy::parse("deny.test").unwrap())).unwrap();
+        let (remaining, output) = s.into_inner();
+        assert!(remaining.is_empty());
+        (target, output)
     }
     #[test]
     fn auth() { assert_eq!(run(&[5,1,2]), (None,vec![5,255])); }

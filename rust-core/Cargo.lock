@@ -3,6 +3,12 @@
 version = 3
 
 [[package]]
+name = "bytes"
+version = "1.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+
+[[package]]
 name = "goydpi-core"
 version = "0.3.0-alpha.1"
 dependencies = [
@@ -77,6 +83,7 @@ version = "1.53.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a4c77752f8d91839a0fd664e067df7c2afdb7ef27f45b68c3b92191041106ac"
 dependencies = [
+ "bytes",
  "libc",
  "mio",
  "pin-project-lite",

@@ -10,6 +10,10 @@ on:
         description: Run Windows QUIC and concurrent loopback measurements
         type: boolean
         default: false
+      compare_tcp:
+        description: Compare Windows TCP against 0fad316 on the same runner
+        type: boolean
+        default: false
       include_macos:
         description: Build macOS Universal in addition to Windows and Linux
         type: boolean
@@ -89,6 +93,25 @@ jobs:
           }
           if ((Get-AuthenticodeSignature WinDivert64.sys).Status -ne 'Valid') { throw 'Invalid driver signature' }
           .\goydpi-core.exe --version
+      - name: Check out TCP reference
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.compare_tcp
+        uses: actions/checkout@v5
+        with:
+          ref: 0fad316a688c530aa7ff65a9df0df733b0763822
+          path: tcp-reference
+          persist-credentials: false
+      - name: Compare TCP resources and throughput
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.compare_tcp
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --only-binary=:all: psutil==7.2.2
+          cargo build --locked --release --manifest-path ../tcp-reference/rust-core/Cargo.toml
+          for exe in ../tcp-reference/rust-core/target/release/goydpi-core.exe target/release/goydpi-core.exe; do
+            echo "TCP binary $exe"
+            python -u tests/parallel.py "$exe"
+            python -u tests/tcp_load.py "$exe"
+          done
       - name: Check Windows QUIC and parallel performance
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.check_load
         shell: bash
@@ -97,7 +120,9 @@ jobs:
           python -m pip install --only-binary=:all: aioquic==1.10.0 psutil==7.2.2
           GOYDPI_UDP_DIAGNOSTICS=1 python -u tests/udp_soak.py target/release/goydpi-core.exe --cold --cycles 5 --seconds 3
           python -u tests/quic_local.py target/release/goydpi-core.exe --load
-          python -u tests/parallel.py target/release/goydpi-core.exe
+          if [[ "${{ inputs.compare_tcp }}" != true ]]; then
+            python -u tests/parallel.py target/release/goydpi-core.exe
+          fi
           cargo run --release --offline --example udp_load -- target/release/goydpi-core.exe
       - name: Measure TCP loopback throughput
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.check_driver

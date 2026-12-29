@@ -84,6 +84,12 @@ fn copy_stream(src: &mut impl Read, dst: &mut impl Write) -> io::Result<u64> {
 }
 
 impl Split {
+    pub(super) fn dynamic(&self) -> bool { self.1.is_some() }
+    pub(super) fn points(&self) -> &[usize] { &self.0 }
+    pub(super) fn offset(&self, bytes: &[u8]) -> Result<Option<usize>, ()> {
+        self.1.map_or(Ok(None), |m| m.offset(bytes))
+    }
+
     pub fn enabled(&self) -> bool {
         !self.0.is_empty() || self.1.is_some()
     }

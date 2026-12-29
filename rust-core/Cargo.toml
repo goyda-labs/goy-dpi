@@ -8,4 +8,4 @@ rust-version = "1.80"
 strip = true
 
 [dependencies]
-tokio = { version = "1.48", features = ["rt-multi-thread", "net", "macros", "time"] }
+tokio = { version = "1.48", features = ["rt-multi-thread", "net", "macros", "time", "io-util"] }

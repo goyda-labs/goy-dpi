@@ -86,15 +86,25 @@ def run(exe,mode,count,prefix):
         rates=[[],[]]
         rtts=[]
         rss=[0]
+        if process:
+            before = process.cpu_times()
+            started = time.perf_counter()
         for _ in range(3):
             for i in [0,1]:
                 rate,samples=trial(port,count,pool,prefix,i==0,process,rss)
                 rates[i].append(rate)
                 rtts.extend(samples)
+        extra = ""
+        if process:
+            elapsed = time.perf_counter() - started
+            after = process.cpu_times()
+            cpu = after.user + after.system - before.user - before.system
+            gib = 6 * count * SIZE / 2**30
+            extra = f" cpu_pct={100*cpu/elapsed:.2f} cpu_ms_GiB={1000*cpu/gib:.2f}"
         rtts.sort()
         print(f"TCP {mode} n={count} up_Gbps={median(rates[0]):.2f} down_Gbps={median(rates[1]):.2f} "
               f"rtt50_ms={median(rtts):.3f} rtt95_ms={rtts[int(len(rtts)*.95)-1]:.3f} "
-              f"rss_MiB={max(rss)/2**20:.2f}",flush=True)
+              f"rss_MiB={max(rss)/2**20:.2f}{extra}",flush=True)
 
 
 if __name__=="__main__":
