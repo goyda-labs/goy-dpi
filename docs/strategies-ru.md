@@ -1,0 +1,50 @@
+# GoyDPI Core и открытые семейства стратегий
+
+Срез для Rust-ядра d701051 на 29 декабря 2026 года. Сравнение основано на исходниках GoyDPI и публичной документации проектов. Профили сторонних авторов здесь не запускались. Репозитории меняются, некоторые подборки существуют только в обсуждениях и пользовательских файлах. Полного реестра нет.
+
+**Покрытие частичное.** Один алгоритм с разными параметрами может дать сотни профилей. Профиль может сочетать несколько алгоритмов, правила отбора трафика и условия перехода к следующему варианту. В [zapret2](https://github.com/bol-van/zapret2) автор может добавить новый алгоритм на Lua. Процент от «всех возможных стратегий» поэтому не определён.
+
+## Что поддерживает Rust-ядро
+
+| Семейство | Статус | Граница реализации |
+|---|---|---|
+| Обычное проксирование | Есть | SOCKS5 TCP CONNECT и UDP ASSOCIATE, IPv4 и IPv6 при наличии стека. |
+| Разделение потока в заданных местах | Есть | `split:N,N`, до 16 позиций в первых 16 КиБ. Отдельные записи в сокет не гарантируют отдельных TCP-сегментов на линии. |
+| Выбор позиции по TLS | Есть | `split:tls`, `split:sni`, `split:mid-sni`. Разбор ClientHello может охватывать несколько чтений и TLS-записей. |
+| Изменение границ TLS-записей | Нет | Распознавание нескольких записей не создаёт новые записи. См. [zapret](https://github.com/bol-van/zapret) и [ByeDPI](https://github.com/hufrea/byedpi). |
+| Пакетное разделение и изменение порядка | Частично | `packet` и `packet-sni` через WinDivert на Windows x64. Только первый IPv4/TCP-сегмент проксируемого потока, две части и две позиции. Системного перехвата всех приложений нет. |
+| Перестановка UDP/QUIC | Эксперимент | `--quic-pair` обрабатывает первую подходящую пару соседних Initial v1/v2 с совпадающими идентификаторами. Нет автовыбора UDP, анализа внутреннего имени или изменения содержимого. |
+| Изменение HTTP-заголовков и формата запроса | Нет | Отдельное семейство в [GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI) и [ByeDPI](https://github.com/hufrea/byedpi). |
+| Дополнительные пакеты, дублирование, перекрывающиеся диапазоны TCP, параметры TCP/IP | Нет | В [zapret](https://github.com/bol-van/zapret) это отдельные механизмы. Изменение порядка двух исходных частей не покрывает их. |
+| IP-фрагментация, особые режимы IPv6, обработка установки TCP-соединения | Нет | Обычная передача IPv6 и прикладное разделение потока не дают этих функций. См. [zapret](https://github.com/bol-van/zapret). |
+| Управление DNS и отдельные правила для ответов | Частично | Системное разрешение имён и фильтрация адресов. Нет собственного DNS-прокси с перенаправлением запросов или фильтра подставных ответов. См. [GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI). |
+| Выбор по доменам, адресам и исключениям | Частично | Правила и пользовательские списки. Нет полной совместимости с произвольными составными профилями сторонних движков. |
+| Автовыбор | Частично | `auto` и `auto-packet` учитывают начало TLS-обмена на TCP/443. Решение действует при следующем подключении для имени и семейства IP. Режимы не оценивают все внешние профили и не ранжируют их по скорости. |
+| Программируемые цепочки, импорт готовых наборов | Частично | Каталог распознаёт подмножество числовых позиций. Интерпретатора Lua, BAT или shell нет. |
+
+Проверка по коду — [CLI](../rust-core/src/main.rs), [автовыбор](../rust-core/src/auto.rs), [TCP](../rust-core/src/tcp.rs), [план разделения](../rust-core/src/split.rs), [обработка пакетов](../rust-core/src/packet.rs), [QUIC](../rust-core/src/quic.rs) и [каталог](../rust-core/catalog.py).
+
+## Где хранятся профили и описания
+
+| Источник | Где смотреть | Что там находится |
+|---|---|---|
+| [bol-van/zapret](https://github.com/bol-van/zapret) | README, `blockcheck.sh`, `nfq`, `tpws` | Исходный движок, описание семейств и проверок. |
+| [bol-van/zapret2](https://github.com/bol-van/zapret2) | `lua`, `blockcheck2.d`, `blockcheck2.sh`, [руководство](https://github.com/bol-van/zapret2/blob/master/docs/manual.md) | Библиотека функций, сценарии и средства проверки второго поколения. |
+| [hufrea/byedpi](https://github.com/hufrea/byedpi) | README, `desync.c`, `packets.c`, `proxy.c` | Реализация прокси и документация параметров, в том числе автоматического режима. |
+| [ValdikSS/GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI) | README, `src` | Режимы Windows и код пакетной обработки. |
+| [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) | `general*.bat`, `lua` | Наборы для Windows. Состав зависит от версии сборки. |
+| [zapret-discordyoutube/zapret2-youtube-discord](https://github.com/zapret-discordyoutube/zapret2-youtube-discord) | `presets`, `lua` | Готовые профили zapret2 для Windows. |
+| [Dunterbabochka/zapret2-next](https://github.com/Dunterbabochka/zapret2-next) | `presets`, `strategies` | Ещё одна коллекция для Windows. Возможны пересечения с другими сборками. |
+| [CherretGit/zaprett-repo](https://github.com/CherretGit/zaprett-repo) | [strategies.json](https://github.com/CherretGit/zaprett-repo/blob/main/strategies.json), `index.json` | Машиночитаемый каталог. Доменные списки и наборы IP хранятся отдельно. |
+| [Sergeydigl3/zapret-discord-youtube-linux](https://github.com/Sergeydigl3/zapret-discord-youtube-linux) | `custom-strategies`, README | Порт на Linux, пользовательские профили и привязка к версии источника. |
+| [zapret-discordyoutube/magisk-zapret2](https://github.com/zapret-discordyoutube/magisk-zapret2) | README и [описание формата](https://github.com/zapret-discordyoutube/magisk-zapret2/blob/main/docs/PRESET_PROFILE_STRATEGY_CONTRACT_RU.md) | Профили Android с системными привилегиями. |
+| [romanvht/ByeDPIManager](https://github.com/romanvht/ByeDPIManager) | README, пользовательский `cmds.txt` | Менеджер и тестирование наборов ByeDPI. |
+| [konst-sol/testbyedpi.sh](https://github.com/konst-sol/testbyedpi.sh) | README, тестовый скрипт | Проверка переданного пользователем списка. Это инструмент, а не исчерпывающий каталог. |
+
+## Другие реализации для сравнения
+
+- [dpibreak](https://github.com/dilluti0n/dpibreak) — реализация на Rust для Linux и Windows. [SpoofDPI](https://github.com/xvzc/SpoofDPI) — проект на Go.
+- [PowerTunnel](https://github.com/krlvm/PowerTunnel) и его [LibertyTunnel](https://github.com/krlvm/LibertyTunnel) разделяют прокси и модуль обработки.
+- [ByeDPIAndroid](https://github.com/dovecoteescapee/ByeDPIAndroid), [ByeByeDPI](https://github.com/romanvht/ByeByeDPI) и [zaprett](https://github.com/CherretGit/zaprett) показывают разные варианты интеграции с Android. [Пакеты OpenWrt](https://github.com/remittor/zapret-openwrt) относятся к развёртыванию на маршрутизаторах.
+
+Встроенный каталог GoyDPI знает только четыре источника — zapret, zapret2, ByeDPI и Flowseal. При синхронизации он читает отдельные файлы по маске. Поддержка ссылки на репозиторий не означает совместимость со всеми профилями. Внешние сценарии не исполнялись и не включались в поставку.
