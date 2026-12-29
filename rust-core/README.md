@@ -1,4 +1,10 @@
 # GoyDPI Core 0.3.0-alpha.1
+## Отчёт о совместимости фрагментов
+
+    target/release/goydpi-core compatibility examples.txt tests/catalog_fixture.md
+
+JSON schema=1, scope=fragments. Поле total содержит общую сводку, sources — размеры и сводки файлов в порядке аргументов с нумерацией от 1. В formats входят принятые фрагменты, в reasons — причины отклонений. Число duplicates равно accepted минус unique. Один план в двух файлах учитывается в каждом из них, но только один раз в общей сводке. Отчёт не включает пути, исходный текст и не оценивает сетевую эффективность. Для подробностей по строкам используйте audit.
+
 ## Возможности сборки
 
     target/release/goydpi-core capabilities

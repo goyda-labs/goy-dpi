@@ -56,6 +56,8 @@ jobs:
           exe=target/release/goydpi-core
           if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
           python tests/catalog_parity.py "$exe"
+          "$exe" compatibility examples.txt tests/catalog_fixture.md > compatibility.json
+          python tests/compatibility.py "$exe"
           python tests/catalog_storage.py "$exe" --network
           python tests/catalog_sync.py "$exe"
       - run: python feedback.py
@@ -64,7 +66,9 @@ jobs:
         if: always()
         with:
           name: core-${{ matrix.os }}
-          path: rust-core/feedback.json
+          path: |
+            rust-core/feedback.json
+            rust-core/compatibility.json
           if-no-files-found: error
       - name: Check session cleanup
         if: runner.os != 'macOS'

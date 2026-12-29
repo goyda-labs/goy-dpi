@@ -197,3 +197,67 @@ pub fn print_audit(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     println!("accepted={accepted} unique={} rejected={}", report.plans.len(), report.rejected.len());
     Ok(())
 }
+
+// Machine-readable keys are fixed identifiers, never user-supplied strings.
+fn reason_code(reason: &str) -> &'static str {
+    match reason {
+        "empty" => "empty",
+        "missing position" | "missing positions" => "missing_position",
+        "unsupported flags or filters" => "unsupported_options",
+        "invalid numeric positions" | "invalid offset list" | "invalid integer" => "invalid_positions",
+        "offset outside 1..16384" => "out_of_range",
+        _ => "other",
+    }
+}
+
+fn object(entries: impl Iterator<Item = (&'static str, usize)>) -> String {
+    entries.map(|(key,n)| format!(r#""{key}":{n}"#)).collect::<Vec<_>>().join(",")
+}
+
+#[derive(Default)]
+struct Counts {
+    formats: BTreeMap<&'static str, usize>,
+    reasons: BTreeMap<&'static str, usize>,
+    unique: usize,
+}
+
+impl Counts {
+    fn json(&self) -> String {
+        let accepted: usize = self.formats.values().sum();
+        let rejected: usize = self.reasons.values().sum();
+        format!(r#"{{"accepted":{accepted},"rejected":{rejected},"unique":{},"duplicates":{},"formats":{{{}}},"reasons":{{{}}}}}"#,
+            self.unique, accepted - self.unique,
+            object(self.formats.iter().map(|(&k,&n)| (k,n))),
+            object(self.reasons.iter().map(|(&k,&n)| (k,n))))
+    }
+}
+
+/// Summarize fragment parsing only. A matching plan is not a network test.
+pub fn compatibility(paths: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+    let report = inventory(paths)?;
+    let mut total = Counts::default();
+    let mut sources: Vec<_> = report.sizes.iter().map(|_| Counts::default()).collect();
+    for refs in report.plans.values() {
+        total.unique += 1;
+        let mut seen = 0u64;
+        for (origin, format) in refs {
+            let idx = origin.source - 1;
+            let source = &mut sources[idx];
+            if seen & (1u64 << idx) == 0 {
+                source.unique += 1;
+                seen |= 1u64 << idx;
+            }
+            *source.formats.entry(format).or_default() += 1;
+            *total.formats.entry(format).or_default() += 1;
+        }
+    }
+    for (origin, reason) in report.rejected {
+        let code = reason_code(reason);
+        *sources[origin.source-1].reasons.entry(code).or_default() += 1;
+        *total.reasons.entry(code).or_default() += 1;
+    }
+    let entries = sources.iter().enumerate().map(|(i, counts)| {
+        format!(r#"{{"source":{},"bytes":{},"counts":{}}}"#,i+1,report.sizes[i],counts.json())
+    }).collect::<Vec<_>>().join(",");
+    Ok(format!(r#"{{"schema":1,"scope":"fragments","total":{},"sources":[{}]}}"#,total.json(),entries))
+}
