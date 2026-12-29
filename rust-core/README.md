@@ -1,4 +1,14 @@
 # GoyDPI Core 0.3.0-alpha.1
+## Локальный каталог версии 1
+
+    target/release/goydpi-core catalog-build state/native examples.txt
+    target/release/goydpi-core catalog-list state/native
+    python3 catalog.py --dir state migrate target/release/goydpi-core state/native
+    target/release/goydpi-core catalog-rollback state/native
+
+Миграция читает существующий state/catalog.json схемы 1 и передаёт принятые планы через stdin. Переносятся формат, имя источника и строка. Вместо отсутствующего номера фрагмента записывается порядковый номер ссылки внутри плана. Отклонённые записи, хеши и история остаются в исходном JSON. Команды Python serve и sync по-прежнему используют JSON.
+Используйте доверенный каталог. Файл catalog.v1 содержит пути источников, не публикуйте его. Заголовок GOYDPI-1 и CRC32 позволяют обнаружить случайное повреждение, но не подтверждают авторство. До 20 000 ссылок, 8 МиБ. Запись заменяет весь каталог. Пустая выборка отклоняется. Резерв previous.v1 появляется после второй отличающейся записи. Откат выполняется явно. После аварии убедитесь, что запись не идёт, прежде чем удалять .catalog.lock, .catalog.tmp и .backup.tmp.
+
 ## Нативный аудит числовых фрагментов
 
     target/release/goydpi-core audit examples.txt

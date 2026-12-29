@@ -265,11 +265,37 @@ def main():
     run.add_argument("plan")
     run.add_argument("--port",type=int,default=10808)
     run.add_argument("--rules",default="rules.txt")
+    migrate = sub.add_parser("migrate")
+    migrate.add_argument("binary",type=Path)
+    migrate.add_argument("destination",type=Path)
     sub.add_parser("rollback")
     sub.add_parser("list")
     args = parser.parse_args()
     path = args.dir/"catalog.json"
-    if args.action=="audit":
+    if args.action=="migrate":
+        import subprocess
+        if path.stat().st_size > 64*1024*1024:
+            raise ValueError("JSON too large")
+        obj = json.loads(path.read_bytes())
+        if not isinstance(obj,dict) or obj.get("schema") != 1 or not isinstance(obj.get("plans"),dict):
+            raise ValueError("expected schema 1 catalog")
+        rows = bytearray()
+        for plan,refs in sorted(obj["plans"].items()):
+            if not isinstance(refs,list) or not refs:
+                raise ValueError("missing references")
+            for part,ref in enumerate(refs,1):
+                if not isinstance(ref,dict) or type(ref.get("line")) is not int:
+                    raise ValueError("invalid reference")
+                fields = [plan,ref.get("format"),str(ref["line"]),str(part),ref.get("source")]
+                if any(not isinstance(x,str) or not x.isprintable() for x in fields):
+                    raise ValueError("invalid field")
+                rows.extend(("\t".join(fields)+"\n").encode())
+                if len(rows)>8*1024*1024:
+                    raise ValueError("snapshot too large")
+        proc = subprocess.run([args.binary.resolve(),"catalog-import",args.destination],input=rows)
+        if proc.returncode:
+            raise ValueError("native import failed")
+    elif args.action=="audit":
         print(json.dumps(audit({str(p):p.read_bytes() for p in args.files}), indent=2, ensure_ascii=False))
     elif args.action=="import":
         obj = catalog({str(p):p.read_bytes() for p in args.files})

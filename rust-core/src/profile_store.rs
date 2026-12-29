@@ -6,14 +6,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-struct Cleanup(PathBuf);
+pub(crate) struct Cleanup(pub(crate) PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
 }
 
-fn exclusive(path: &Path) -> io::Result<(Cleanup, File)> {
+pub(crate) fn exclusive(path: &Path) -> io::Result<(Cleanup, File)> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -38,7 +38,7 @@ fn read_profile(path: &Path) -> io::Result<String> {
     Ok(text)
 }
 
-fn stage(dir: &Path, name: &str, data: &str) -> io::Result<Cleanup> {
+pub(crate) fn stage(dir: &Path, name: &str, data: &str) -> io::Result<Cleanup> {
     let (guard, mut file) = exclusive(&dir.join(name))?;
     file.write_all(data.as_bytes())?;
     file.sync_all()?;

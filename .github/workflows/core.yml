@@ -56,6 +56,7 @@ jobs:
           exe=target/release/goydpi-core
           if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
           python tests/catalog_parity.py "$exe"
+          python tests/catalog_storage.py "$exe"
       - run: python feedback.py
         if: always()
       - uses: actions/upload-artifact@v6
