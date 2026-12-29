@@ -96,7 +96,7 @@ jobs:
           python -m pip install --only-binary=:all: aioquic==1.10.0 psutil==7.2.2
           python -u tests/quic_local.py target/release/goydpi-core.exe --load
           python -u tests/parallel.py target/release/goydpi-core.exe
-          python -u tests/udp_soak.py target/release/goydpi-core.exe --seconds 60
+          python -u tests/udp_soak.py target/release/goydpi-core.exe --seconds 60 --batch 8
           cargo run --release --offline --example udp_load -- target/release/goydpi-core.exe
       - name: Measure TCP loopback throughput
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.check_driver

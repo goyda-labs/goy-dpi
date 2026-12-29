@@ -59,13 +59,17 @@ def run(args, proc):
 
         def exchange(seq):
             pending = set(range(len(clients)))
+            arrived = set()
             for i, (sock, header) in enumerate(clients):
+                if i and i % args.batch == 0:
+                    time.sleep(0.001)
                 sock.send(header + struct.pack("!QQ", i, seq) + bytes(1184))
             deadline = time.monotonic() + 2
             while pending:
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    raise TimeoutError(f"round={seq} missing={len(pending)}")
+                    raise TimeoutError(f"round={seq} missing_at_echo={len(pending - arrived)} "
+                                       f"missing_on_return={len(pending & arrived)}")
                 for key, _ in sel.select(left):
                     i, upstream = key.data
                     data, addr = key.fileobj.recvfrom(65536)
@@ -74,6 +78,7 @@ def run(args, proc):
                     if data != expected or i not in pending:
                         raise ValueError(f"unexpected datagram round={seq} client={i}")
                     if upstream:
+                        arrived.add(i)
                         key.fileobj.sendto(data, addr)
                     else:
                         pending.remove(i)
@@ -116,6 +121,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary")
     parser.add_argument("--clients", type=int, default=128, choices=range(1, 129))
+    parser.add_argument("--batch", type=int, default=128, choices=range(1, 129))
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--period-ms", type=int, default=50)
     args = parser.parse_args()
