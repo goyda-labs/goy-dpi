@@ -189,8 +189,14 @@ pub(crate) fn associate(
                     (&v6, IpAddr::V6(Ipv6Addr::UNSPECIFIED))
                 };
                 if slot.get().is_none() {
-                    let Ok(socket) = UdpSocket::bind((ip, 0)) else {
-                        continue;
+                    let socket = match UdpSocket::bind((ip, 0)) {
+                        Ok(socket) => socket,
+                        Err(err) => {
+                            if std::env::var_os("GOYDPI_UDP_DIAGNOSTICS").is_some() {
+                                eprintln!("UDP bind failed: {err}");
+                            }
+                            continue;
+                        }
                     };
                     socket.set_read_timeout(Some(POLL))?;
                     socket.set_write_timeout(Some(POLL))?;
@@ -208,7 +214,13 @@ pub(crate) fn associate(
                 };
                 let mut s = state.lock().unwrap();
                 let sent = second.is_some_and(|d| up.send_to(d, dest).is_ok());
-                if up.send_to(&buf[start..n], dest).is_ok() || sent {
+                let result = up.send_to(&buf[start..n], dest);
+                if let Err(err) = &result {
+                    if std::env::var_os("GOYDPI_UDP_DIAGNOSTICS").is_some() {
+                        eprintln!("UDP send failed: {err}");
+                    }
+                }
+                if result.is_ok() || sent {
                     client = Some(from);
                     s.client = client;
                     s.remember(dest);

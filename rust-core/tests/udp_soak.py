@@ -57,11 +57,12 @@ def run(args, proc):
             sel.register(echo, selectors.EVENT_READ, (i, True))
             sel.register(sock, selectors.EVENT_READ, (i, False))
 
-        def exchange(seq):
-            pending = set(range(len(clients)))
+        def exchange(seq, indices):
+            pending = set(indices)
             arrived = set()
-            for i, (sock, header) in enumerate(clients):
-                if i and i % args.batch == 0:
+            for pos, i in enumerate(indices):
+                sock, header = clients[i]
+                if pos and pos % args.batch == 0:
                     time.sleep(0.001)
                 sock.send(header + struct.pack("!QQ", i, seq) + bytes(1184))
             deadline = time.monotonic() + 2
@@ -83,7 +84,9 @@ def run(args, proc):
                     else:
                         pending.remove(i)
 
-        exchange(0)
+        for i in range(len(clients)):
+            exchange(0, [i])
+        print("preflight complete", flush=True)
         start = time.monotonic()
         seq = 0
         peak = 0
@@ -93,7 +96,7 @@ def run(args, proc):
         while True:
             tick = time.monotonic()
             seq += 1
-            exchange(seq)
+            exchange(seq, range(len(clients)))
             now = time.monotonic()
             elapsed = now - start
             if now >= sample or elapsed >= args.seconds:
