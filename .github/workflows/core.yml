@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       compare_tcp:
-        description: Compare Windows TCP against 0fad316 on the same runner
+        description: Compare Windows TCP against d701051 on the same runner
         type: boolean
         default: false
       include_macos:
@@ -105,11 +105,20 @@ jobs:
           python -m pip install --only-binary=:all: psutil==7.2.2
           cargo build --locked --release --features tcp-profile --target-dir target/profile
           python -u tests/tcp_profile.py target/profile/release/goydpi-core.exe
+      - name: Sample TCP socket and process memory
+        if: github.event_name == 'workflow_dispatch' && inputs.compare_tcp && runner.os != 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --only-binary=:all: psutil==7.2.2
+          exe=target/release/goydpi-core
+          if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
+          python -u tests/tcp_memory.py "$exe"
       - name: Check out TCP reference
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.compare_tcp
         uses: actions/checkout@v5
         with:
-          ref: 0fad316a688c530aa7ff65a9df0df733b0763822
+          ref: d701051f3bef3b69c56533a0b61c2dc9d1bbcf72
           path: tcp-reference
           persist-credentials: false
       - name: Compare TCP resources and throughput
@@ -122,6 +131,10 @@ jobs:
           for exe in ../tcp-reference/rust-core/target/release/goydpi-core.exe target/release/goydpi-core.exe; do
             echo "TCP binary $exe"
             python -u tests/parallel.py "$exe"
+            python -u tests/tcp_load.py "$exe"
+          done
+          for exe in target/release/goydpi-core.exe ../tcp-reference/rust-core/target/release/goydpi-core.exe; do
+            echo "TCP repeat $exe"
             python -u tests/tcp_load.py "$exe"
           done
       - name: Check Windows QUIC and parallel performance

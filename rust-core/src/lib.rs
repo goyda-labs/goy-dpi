@@ -464,6 +464,7 @@ pub fn serve_limited(
         })
         .collect::<io::Result<Vec<_>>>()?;
     let mut next = 0;
+    let mut batch = 0usize;
     let policy = Arc::new(policy);
     let slots = Arc::new(());
     for incoming in listener.incoming() {
@@ -476,7 +477,18 @@ pub fn serve_limited(
         stream.set_nonblocking(true)?;
         let slot = Arc::clone(&slots);
         let runtime = &runtimes[next];
-        next = (next + 1) % drivers;
+        // Spread the first busy transfers. Cluster later accepts so that a
+        // burst of small requests does not wake all four reactors per group.
+        if Arc::strong_count(&slots) <= 9 {
+            next = (next + 1) % drivers;
+            batch = 0;
+        } else {
+            batch += 1;
+            if batch == 16 {
+                next = (next + 1) % drivers;
+                batch = 0;
+            }
+        }
         runtime.spawn(async move {
             let _slot = slot;
             if let Ok(client) = AsyncTcp::from_std(stream) {

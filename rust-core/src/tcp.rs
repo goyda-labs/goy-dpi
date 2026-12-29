@@ -38,6 +38,35 @@ fn capacity(
     65536
 }
 
+// Keep a single timer per direction. Fast operations do not touch the timer
+// wheel. An early wake from an older operation only rearms the timer.
+async fn with_idle<T>(
+    mut alarm: std::pin::Pin<&mut tokio::time::Sleep>,
+    idle: Duration,
+    operation: impl std::future::Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    use std::{
+        future::{poll_fn, Future},
+        task::Poll,
+    };
+    tokio::pin!(operation);
+    let mut deadline = None;
+    poll_fn(|cx| {
+        if let Poll::Ready(value) = operation.as_mut().poll(cx) {
+            return Poll::Ready(value);
+        }
+        let end = *deadline.get_or_insert_with(|| Instant::now() + idle);
+        while alarm.as_mut().poll(cx).is_ready() {
+            if Instant::now() >= end {
+                return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+            }
+            alarm.as_mut().reset(end);
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     mut src: R,
     mut dst: W,
@@ -95,6 +124,8 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     #[cfg(feature = "tcp-profile")]
     let mut stats = crate::profile::Profile::default();
     let mut grow = Some(grow);
+    let alarm = tokio::time::sleep(idle);
+    tokio::pin!(alarm);
     let mut points = split.points().iter().copied();
     let mut next = points.next();
     let mut offset = 0;
@@ -102,7 +133,7 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         let size = next.map_or(buf.len(), |at| (at - offset).min(buf.len()));
         #[cfg(feature = "tcp-profile")]
         let started = std::time::Instant::now();
-        let n = timeout(idle, src.read(&mut buf[..size])).await??;
+        let n = with_idle(alarm.as_mut(), idle, src.read(&mut buf[..size])).await?;
         #[cfg(feature = "tcp-profile")]
         stats.read(started, n);
         if n == 0 {
@@ -113,7 +144,7 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         }
         #[cfg(feature = "tcp-profile")]
         let started = std::time::Instant::now();
-        timeout(idle, dst.write_all(&buf[..n])).await??;
+        with_idle(alarm.as_mut(), idle, dst.write_all(&buf[..n])).await?;
         #[cfg(feature = "tcp-profile")]
         stats.write(started);
         if let Some(at) = next {
