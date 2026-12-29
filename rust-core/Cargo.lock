@@ -17,6 +17,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "goydpi-ffi"
+version = "0.1.0"
+dependencies = [
+ "goydpi-core",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"

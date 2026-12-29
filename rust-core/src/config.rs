@@ -75,7 +75,7 @@ impl ServeConfig {
 
 impl ServeConfig {
     pub fn from_profile(text: &str) -> Result<Self, String> {
-        if text.len() > 16384 {
+        if text.len() > crate::api::MAX_PROFILE_BYTES {
             return Err("profile exceeds 16 KiB".into());
         }
         let mut fields = std::collections::BTreeMap::new();

@@ -1,0 +1,16 @@
+#include "goydpi.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(void) {
+    const uint8_t profile[] = "version=1\nport=0\nplan=direct";
+    assert(goydpi_abi_version() == 1);
+    assert(goydpi_v1_version() != NULL);
+    const char *report = goydpi_v1_capabilities();
+    assert(report && strstr(report, "\"schema\":1"));
+    assert(goydpi_v1_validate_profile(profile, sizeof profile - 1) == GOYDPI_OK);
+    assert(goydpi_v1_validate_profile(NULL, 0) == GOYDPI_NULL);
+    puts("PASS: C header and dynamic linking");
+    return 0;
+}

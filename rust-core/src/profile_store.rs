@@ -30,7 +30,7 @@ fn read_profile(path: &Path) -> io::Result<String> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected regular profile file"));
     }
     let mut text = String::new();
-    File::open(path)?.take(16385).read_to_string(&mut text)?;
+    File::open(path)?.take(crate::api::MAX_PROFILE_BYTES as u64 + 1).read_to_string(&mut text)?;
     ServeConfig::from_profile(&text)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
         .check_platform()

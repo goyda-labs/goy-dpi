@@ -48,7 +48,23 @@ jobs:
           python-version: '3.12'
       - run: cargo fetch --locked
       - run: cargo build --release --offline --locked
-      - run: cargo test --offline
+      - run: cargo test --offline --locked
+      - run: python ffi/tests/abi.py
+      - name: Compile C header and load shared library
+        if: runner.os == 'Linux'
+        run: |
+          cc -Wall -Wextra -Werror -Iffi/include ffi/tests/client.c -Ltarget/release -lgoydpi_ffi -o target/ffi-client
+          LD_LIBRARY_PATH=target/release target/ffi-client
+      - uses: actions/upload-artifact@v6
+        with:
+          name: goydpi-ffi-${{ matrix.os }}
+          path: |
+            rust-core/ffi/include/goydpi.h
+            rust-core/ffi/README.md
+            rust-core/target/release/libgoydpi_ffi.so
+            rust-core/target/release/libgoydpi_ffi.dylib
+            rust-core/target/release/goydpi_ffi.dll
+            rust-core/target/release/goydpi_ffi.dll.lib
       - name: Compare native catalog with Python
         shell: bash
         run: |
