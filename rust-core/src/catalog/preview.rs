@@ -113,6 +113,72 @@ impl Preview {
     }
 }
 
+
+#[derive(Default)]
+struct Coverage {
+    selected: u32,
+    same_plan: u32,
+    different_plan: u32,
+    blocked_by: std::collections::BTreeSet<usize>,
+}
+
+impl Coverage {
+    fn json(&self, block: usize) -> String {
+        let skipped = self.same_plan + self.different_plan;
+        let status = match (self.selected, skipped) {
+            (0, 0) => "empty",
+            (0, _) => "unreachable",
+            (_, 0) => "clear",
+            _ => "partial",
+        };
+        let earlier = self.blocked_by.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
+        format!(
+            r#"{{"block":{block},"status":"{status}","selected":{},"same_plan":{},"different_plan":{},"blocked_by":[{earlier}]}}"#,
+            self.selected, self.same_plan, self.different_plan
+        )
+    }
+}
+
+impl Preview {
+    /// Count each TCP port once per matching block, comparing against the actual winner.
+    pub fn coverage_report(&self) -> String {
+        // Matching is constant between consecutive filter boundaries, even for negation.
+        // Use u32 for the exclusive boundary beyond port 65535.
+        let mut cuts = vec![1, 65536];
+        for rule in &self.0 {
+            for filter in &rule.ports {
+                cuts.push(u32::from(*filter.span.start()));
+                cuts.push(u32::from(*filter.span.end()) + 1);
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut rows: Vec<_> = self.0.iter().map(|_| Coverage::default()).collect();
+        let mut unmatched = 0;
+        for pair in cuts.windows(2) {
+            let width = pair[1] - pair[0];
+            let mut matches = self.matches(pair[0] as u16);
+            let Some((winner, plan)) = matches.next() else {
+                unmatched += width;
+                continue;
+            };
+            rows[winner - 1].selected += width;
+            for (index, other) in matches {
+                let row = &mut rows[index - 1];
+                row.blocked_by.insert(winner);
+                if other == plan {
+                    row.same_plan += width;
+                } else {
+                    row.different_plan += width;
+                }
+            }
+        }
+        let blocks = rows.iter().enumerate().map(|(i, row)| row.json(i + 1))
+            .collect::<Vec<_>>().join(",");
+        format!(r#"{{"schema":1,"scope":"tcp_coverage","unmatched":{unmatched},"blocks":[{blocks}]}}"#)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

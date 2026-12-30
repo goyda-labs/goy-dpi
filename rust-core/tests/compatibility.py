@@ -174,3 +174,37 @@ with tempfile.TemporaryDirectory() as tmp:
         refuse("preview-save", tmp, rules.replace("~10-20", "~*"))
         assert json.loads(cli("preview-load", tmp, "10"))["selected"]["block"] == 2
 print("PASS: inverted ranges and wildcard before and after snapshot in both dialects")
+
+# Compare interval accounting against explicit port sets, including joint shadowing.
+all_ports = set(range(1, 65536))
+cases = [
+    ("1-5,3-6", 1, set(range(1, 7)), "clear"),
+    ("5-10", 2, set(range(5, 11)), "partial"),
+    ("1-10", 1, set(range(1, 11)), "unreachable"),
+    ("~1-65535", 2, set(), "empty"),
+    ("~1-12,11", 2, all_ports - set(range(1, 11)) - {12}, "clear"),
+    ("65535", 1, {65535}, "unreachable"),
+    ("*", 1, all_ports, "partial"),
+]
+with tempfile.TemporaryDirectory() as tmp:
+    for prefix in [action, "--lua-desync=multisplit:pos="]:
+        parts, winners, blocks = [], {}, []
+        for i, (spec, plan, ports, status) in enumerate(cases, 1):
+            parts.append(f"--filter-tcp={spec} {prefix}{plan}")
+            earlier = [winners[p] for p in ports if p in winners]
+            same = sum(n == plan for _, n in earlier)
+            blocks.append(dict(block=i, status=status, selected=len(ports)-len(earlier),
+                               same_plan=same, different_plan=len(earlier)-same,
+                               blocked_by=sorted({b for b, _ in earlier})))
+            for p in ports:
+                winners.setdefault(p, (i, plan))
+            line = " --new ".join(parts)
+            expected = dict(schema=1, scope="tcp_coverage", unmatched=65535-len(winners),
+                            blocks=blocks)
+            assert json.loads(cli("preview-coverage", line)) == expected
+            cli("preview-save", tmp, line)
+            assert json.loads(cli("preview-coverage-load", tmp)) == expected
+        refuse("preview-coverage", line + " --new --unknown")
+    (Path(tmp)/"preview.v1").write_bytes(b"invalid")
+    refuse("preview-coverage-load", tmp)
+print("PASS: interval coverage, shadowing, conflicts and saved snapshots in both dialects")
