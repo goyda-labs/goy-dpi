@@ -3,6 +3,7 @@
 import ctypes as c
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -53,6 +54,26 @@ class Core:
         self.reload = bind("v1_reload", args=(c.c_char_p, c.c_size_t))
         self.stop = bind("v1_stop")
         self.read = bind("v1_stats", args=(c.POINTER(Stats),))
+
+        self._get = bind("v1_check_sites_get", c.c_size_t, (c.c_void_p, c.c_size_t))
+        self._set = bind("v1_check_sites_set", args=(c.c_char_p, c.c_size_t))
+        self._reset = bind("v1_check_sites_reset")
+
+    def services(self):
+        buf = c.create_string_buffer(16384)
+        size = self._get(buf, len(buf))
+        if not 0 < size <= len(buf):
+            raise RuntimeError("Не удалось получить список")
+        return buf.raw[:size].decode()
+
+    def set_services(self, text):
+        data = text.encode()
+        if self._set(data, len(data)):
+            raise ValueError("Нужны 1–32 уникальные строки: название и HTTPS-адрес. Проверьте повторы и формат.")
+
+    def reset_services(self):
+        if self._reset():
+            raise RuntimeError("Ошибка сброса списка")
 
     def apply(self, plan, port, reload=False):
         if plan not in PLANS or not 0 <= port <= 65535:
@@ -120,22 +141,9 @@ def self_test(core):
     print(f"PASS GoyDPI {core.version}: {len(PLANS)} plans, SOCKS5, traffic, restart")
 
 
-# Fixed HTTPS endpoints. No account data or browser cookies.
-SITES = {
-    "YouTube": "https://www.youtube.com/",
-    "YouTube · обложки": "https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg",
-    "Telegram Web": "https://web.telegram.org/",
-    "WhatsApp Web": "https://web.whatsapp.com/",
-    "Instagram": "https://www.instagram.com/",
-    "Facebook": "https://www.facebook.com/",
-    "Discord": "https://discord.com/",
-    "Контроль · Яндекс": "https://ya.ru/",
-}
-
-
 def https_check(url, port):
     proxy = f"socks5h://127.0.0.1:{port}" if port else ""
-    args = ["curl", "-q", "--silent", "--show-error", "--proxy", proxy, "--noproxy", "",
+    args = ["curl", "-q", "--globoff", "--proto", "=https", "--silent", "--show-error", "--proxy", proxy, "--noproxy", "",
             "--connect-timeout", "5", "--max-time", "8", "--http1.1",
             "--output", "/dev/null", "--write-out", "%{http_code} %{time_starttransfer}", url]
     try:
@@ -305,20 +313,89 @@ def window(core, testing=False):
     add(page, label("Auto запоминает результат TLS на 15 минут. Смена — со следующего подключения.")).set_wrap(True)
     compare = add(page, Gtk.CheckButton(label="Сравнить с прямыми запросами без SOCKS5"))
     compare.set_tooltip_text("Прямые запросы видны вашей сети. Используется обычный маршрут ОС.")
-    grid = add(page, Gtk.Grid(column_spacing=14, row_spacing=5))
+    path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "goydpi-test/sites.txt"
+    if not testing and path.exists():
+        try:
+            core.set_services(path.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            note.set_text("Список не загружен. Проверьте адреса перед запуском.")
+    grid = add(page, Gtk.ScrolledWindow())
+    grid.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    grid.set_size_request(-1, 202)
     rows = {}
-    for y, site in enumerate(["Сервис", *SITES]):
-        row = []
-        for x, title in enumerate([site, "Напрямую", "Через ядро", "Попытка"]):
-            cell = label(title if not y or not x else "—", "muted" if not y else "cell")
-            cell.set_hexpand(x < 3)
+    sites = {}
+
+    def redraw():
+        sites.clear()
+        sites.update(line.rsplit(" ", 1) for line in core.services().splitlines())
+        rows.clear()
+        table = Gtk.Grid(column_spacing=12, row_spacing=5)
+        grid.set_child(table)
+        for y, site in enumerate(["Сервис", *sites]):
+            row = []
+            for x, title in enumerate([site, "Напрямую", "Через ядро", "Попытка"]):
+                cell = label(title if not y or not x else "—", "muted" if not y else "cell")
+                cell.set_hexpand(x < 3)
+                if y:
+                    cell.set_tooltip_text(sites[site])
+                    if not x:
+                        cell.set_ellipsize(3)
+                        cell.set_max_width_chars(21)
+                table.attach(cell, x, y, 1, 1)
+                row.append(cell)
             if y:
-                cell.set_tooltip_text(SITES[site])
-            grid.attach(cell, x, y, 1, 1)
-            row.append(cell)
-        if y:
-            rows[site] = row[1:]
-    grid.set_visible(False)
+                rows[site] = row[1:]
+        grid.set_visible(False)
+        editor.set_label(f"Сервисы ({len(sites)})")
+        test.set_tooltip_text("HTTPS: " + ", ".join(sites))
+
+    def edit_sites(_):
+        dialog = Gtk.Window(title="Сервисы для проверки", transient_for=win, modal=True)
+        dialog.set_default_size(565, 420)
+        content = box(True)
+        for edge in ("top", "bottom", "start", "end"):
+            getattr(content, "set_margin_" + edge)(16)
+        dialog.set_child(content)
+        add(content, label("Одна строка на сервис · до 32 адресов"))
+        add(content, label("Пример    YouTube https://www.youtube.com/"))
+        scroll = add(content, Gtk.ScrolledWindow(), True)
+        view = Gtk.TextView(monospace=True)
+        scroll.set_child(view)
+        buf = view.get_buffer()
+        buf.set_text(core.services())
+        warning = add(content, label("", "error"))
+        warning.set_wrap(True)
+        buttons = add(content, box())
+
+        def save(reset):
+            previous = core.services()
+            try:
+                if reset:
+                    core.reset_services()
+                    if not testing:
+                        path.unlink(missing_ok=True)
+                else:
+                    core.set_services(buf.get_text(*buf.get_bounds(), True))
+                    if not testing:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                                         dir=path.parent, delete=False) as tmp:
+                            tmp.write(core.services())
+                        os.replace(tmp.name, path)
+            except (ValueError, RuntimeError, OSError) as exc:
+                core.set_services(previous)
+                warning.set_text(str(exc))
+                return
+            redraw()
+            dialog.destroy()
+            info("Восстановлен список ядра." if reset else "Список сохранён.")
+
+        button(buttons, "По умолчанию", lambda _: save(True))
+        button(buttons, "Отмена", lambda _: dialog.destroy())
+        button(buttons, "Сохранить", lambda _: save(False), True)
+        dialog.present()
+
+    editor = button(page, "Сервисы", edit_sites)
 
     running = busy = closing = browser = checking = False
     last_plan = "auto"
@@ -341,6 +418,7 @@ def window(core, testing=False):
         toggle.set_sensitive(not busy)
         port.set_sensitive(not running and not busy)
         mode.set_sensitive(not busy and not checking)
+        editor.set_sensitive(not checking and not busy)
         compare.set_sensitive(not checking and not busy)
         copy.set_sensitive(running and not busy)
         test.set_sensitive(running and not busy and not checking)
@@ -472,7 +550,7 @@ def window(core, testing=False):
                 passed = 0
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     jobs = {pool.submit(compare_site, url, number, auto, direct, token, request): site
-                            for site, url in SITES.items()}
+                            for site, url in sites.items()}
                     for job in as_completed(jobs):
                         if token.is_set():
                             for pending in jobs:
@@ -482,7 +560,7 @@ def window(core, testing=False):
                         if result:
                             passed += int(result[3])
                             GLib.idle_add(show, jobs[job], result)
-                GLib.idle_add(done, f"HTTP 2xx через ядро: {passed}/{len(SITES)}. Проверяются веб-адреса, без воспроизведения видео.")
+                GLib.idle_add(done, f"HTTP 2xx через ядро: {passed}/{len(sites)}. Проверяются веб-адреса, без воспроизведения видео.")
             except Exception as error:
                 GLib.idle_add(done, str(error), True)
             finally:
@@ -512,7 +590,7 @@ def window(core, testing=False):
     toggle = button(actions, "Запустить", switch, True)
     toggle.add_css_class("suggested-action")
     test = button(actions, "Проверить", lambda _: run_task(False), True)
-    test.set_tooltip_text("HTTPS: " + ", ".join(SITES))
+    redraw()
     launch = button(actions, "Firefox ↗", lambda _: run_task(True), True)
     launch.set_tooltip_text("Открыть отдельный профиль Firefox через SOCKS5")
 
@@ -527,6 +605,11 @@ def window(core, testing=False):
     passed = []
     if testing:
         def exercise():
+            core.set_services("Тест https://example.org/")
+            redraw()
+            assert len(sites) == 1
+            core.reset_services()
+            redraw()
             port.set_value(0)
             toggle.emit("clicked")
             select_plan("direct")
@@ -537,7 +620,7 @@ def window(core, testing=False):
         def verify():
             if checking:
                 return True
-            if running and last_plan == "direct" and f"{len(SITES)}/{len(SITES)}" in note.get_text():
+            if running and last_plan == "direct" and f"{len(sites)}/{len(sites)}" in note.get_text():
                 passed.append(True)
             else:
                 print("GUI failure:", running, last_plan, note.get_text(), flush=True)

@@ -19,7 +19,7 @@ def build(android):
     target = "android" if android else sys.platform
     baseline = Path("ffi/sdk/abi-v1.h").read_text()
     check_header(baseline, Path("ffi/include/goydpi.h").read_text())
-    exports = {k for k, v in contract(baseline).items() if k.startswith("goydpi_") and "(" in v}
+    exports = {k for k, v in contract(Path("ffi/include/goydpi.h").read_text()).items() if k.startswith("goydpi_") and "(" in v}
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     cli = Path("target/release/goydpi-core" + (".exe" if target == "win32" else ""))
     metadata = json.loads(subprocess.check_output(

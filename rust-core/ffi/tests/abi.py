@@ -268,3 +268,31 @@ try:
 finally:
     assert stop() == 0
 print("PASS: live reload, rejection rollback, port, session limits and continuity")
+
+get_sites = lib.goydpi_v1_check_sites_get
+get_sites.argtypes = [c.c_void_p, c.c_size_t]
+get_sites.restype = c.c_size_t
+set_sites = lib.goydpi_v1_check_sites_set
+set_sites.argtypes = check.argtypes
+set_sites.restype = c.c_int32
+reset_sites = lib.goydpi_v1_check_sites_reset
+reset_sites.argtypes = []
+reset_sites.restype = c.c_int32
+
+def sites_text():
+    size = get_sites(None, 0)
+    assert 0 < size <= 16384
+    buffer = c.create_string_buffer(size)
+    assert get_sites(buffer, size) == size
+    return buffer.raw
+
+defaults = sites_text()
+assert b"youtube.com" in defaults and b"discord.com" in defaults
+tiny = c.create_string_buffer(b"X")
+assert get_sites(tiny, 1) == len(defaults) and tiny.raw == b"X\x00"
+custom = "Мой сайт https://example.org/".encode()
+assert set_sites(custom, len(custom)) == 0 and sites_text() == custom
+assert set_sites(b"bad", 3) == 14 and sites_text() == custom
+assert set_sites(None, 0) == 1 and set_sites(b"\xff", 1) == 3
+assert reset_sites() == 0 and sites_text() == defaults
+print("PASS: check sites default, override, rollback, reset")

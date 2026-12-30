@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 pub mod api;
+mod check_sites;
 mod auto;
 pub mod capabilities;
 pub mod catalog;

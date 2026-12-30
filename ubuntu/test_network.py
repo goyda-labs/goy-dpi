@@ -14,6 +14,7 @@ import client
 class Reply(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(int(self.path[1:]))
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
 

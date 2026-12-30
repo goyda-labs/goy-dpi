@@ -16,7 +16,7 @@ enum {
     GOYDPI_UNSUPPORTED_PLATFORM = 5, GOYDPI_ALREADY_STARTED = 6,
     GOYDPI_PORT_BUSY = 7, GOYDPI_UNSUPPORTED_PLAN = 8,
     GOYDPI_IO = 9, GOYDPI_NOT_STARTED = 10, GOYDPI_EMPTY = 11,
-    GOYDPI_BUSY = 12, GOYDPI_RESTART_REQUIRED = 13, GOYDPI_INTERNAL = 255
+    GOYDPI_BUSY = 12, GOYDPI_RESTART_REQUIRED = 13, GOYDPI_INVALID_SITES = 14, GOYDPI_INTERNAL = 255
 };
 uint32_t GOYDPI_CALL goydpi_abi_version(void);
 /* Borrowed UTF-8 strings until library unload. Never free. NULL on failure. */
@@ -57,6 +57,11 @@ typedef struct {
 } goydpi_event_v1;
 /* Removes one event. Output unchanged unless GOYDPI_OK. */
 int32_t GOYDPI_CALL goydpi_v1_poll_event(goydpi_event_v1 *out);
+/* UTF-8 lines: name SPACE https://host/path. No trailing NUL. Max 16384 bytes. */
+/* get returns required bytes (0 on error). NULL or short buffer: no write. */
+size_t GOYDPI_CALL goydpi_v1_check_sites_get(uint8_t *out, size_t capacity);
+int32_t GOYDPI_CALL goydpi_v1_check_sites_set(const uint8_t *data, size_t len);
+int32_t GOYDPI_CALL goydpi_v1_check_sites_reset(void);
 #ifdef __cplusplus
 }
 #endif

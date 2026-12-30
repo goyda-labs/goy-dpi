@@ -162,3 +162,48 @@ fn reload(config: goydpi_core::ServeConfig) -> i32 {
         Err(_) => 9,
     }
 }
+
+fn check_sites() -> &'static Mutex<api::CheckSites> {
+    static SITES: OnceLock<Mutex<api::CheckSites>> = OnceLock::new();
+    SITES.get_or_init(|| Mutex::new(api::CheckSites::default()))
+}
+
+/// Returns the UTF-8 length. No output when capacity is insufficient.
+/// # Safety
+/// Non-null out must point to capacity writable, exclusively owned bytes.
+#[no_mangle]
+pub unsafe extern "C" fn goydpi_v1_check_sites_get(out: *mut u8, capacity: usize) -> usize {
+    catch_unwind(|| {
+        let Ok(list) = check_sites().lock() else { return 0 };
+        let bytes = list.get().as_bytes();
+        if !out.is_null() && capacity >= bytes.len() {
+            // SAFETY: the caller provides exclusive storage of sufficient size.
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+        }
+        bytes.len()
+    }).unwrap_or(0)
+}
+
+/// # Safety
+/// Non-null data must refer to len readable immutable bytes for the call.
+#[no_mangle]
+pub unsafe extern "C" fn goydpi_v1_check_sites_set(data: *const u8, len: usize) -> i32 {
+    if data.is_null() { return 1; }
+    if len > api::MAX_CHECK_BYTES { return 2; }
+    catch_unwind(|| {
+        // SAFETY: buffer is bounded and readable by the caller contract.
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        let Ok(text) = std::str::from_utf8(bytes) else { return 3 };
+        let Ok(mut list) = check_sites().lock() else { return 255 };
+        if list.replace(text).is_ok() { 0 } else { 14 }
+    }).unwrap_or(255)
+}
+
+#[no_mangle]
+pub extern "C" fn goydpi_v1_check_sites_reset() -> i32 {
+    catch_unwind(|| {
+        let Ok(mut list) = check_sites().lock() else { return 255 };
+        list.reset();
+        0
+    }).unwrap_or(255)
+}

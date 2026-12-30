@@ -1,4 +1,5 @@
 //! In-process inspection and managed server API.
+pub use crate::check_sites::{CheckSites, DEFAULT_CHECK_SITES, MAX_CHECK_BYTES};
 use crate::ServeConfig;
 pub use crate::events::{Event, EventKind, EVENT_CAPACITY};
 pub use crate::stats::Stats;
