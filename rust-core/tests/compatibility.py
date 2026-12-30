@@ -159,3 +159,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (db/"catalog.v1").read_bytes() == catalog
     assert not lock.exists()
 print("PASS: preview persistence, integrity, locking, rollback and catalog isolation")
+
+# Independent expectations for overlap, exclusion and the catch-all profile.
+with tempfile.TemporaryDirectory() as tmp:
+    for prefix in [action, "--lua-desync=multisplit:pos="]:
+        rules = f"--filter-tcp=~10-20,15 {prefix}1 --new --filter-tcp=* {prefix}2"
+        cli("preview-save", tmp, rules)
+        for port, index in [(1, 1), (9, 1), (10, 2), (15, 1), (20, 2), (21, 1), (65535, 1)]:
+            expected = dict(schema=1, scope="tcp_preview",
+                            selected=dict(block=index, plan=f"split:{index}"),
+                            other_matches=[2] if index == 1 else [])
+            assert json.loads(cli("strategy-preview", str(port), rules)) == expected
+            assert json.loads(cli("preview-load", tmp, str(port))) == expected
+        refuse("preview-save", tmp, rules.replace("~10-20", "~*"))
+        assert json.loads(cli("preview-load", tmp, "10"))["selected"]["block"] == 2
+print("PASS: inverted ranges and wildcard before and after snapshot in both dialects")

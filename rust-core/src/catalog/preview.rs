@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 #[derive(Debug)]
 struct Rule {
-    ports: Vec<RangeInclusive<u16>>,
+    ports: Vec<PortFilter>,
     plan: String,
 }
 
@@ -18,13 +18,30 @@ fn port(s: &str) -> Result<u16, &'static str> {
     s.parse().ok().filter(|n| *n != 0).ok_or("invalid port")
 }
 
-fn range(s: &str) -> Result<RangeInclusive<u16>, &'static str> {
+#[derive(Debug)]
+struct PortFilter {
+    span: RangeInclusive<u16>,
+    inverted: bool,
+}
+
+impl PortFilter {
+    fn matches(&self, port: u16) -> bool {
+        self.span.contains(&port) != self.inverted
+    }
+}
+
+fn range(s: &str) -> Result<PortFilter, &'static str> {
+    if s == "*" {
+        return Ok(PortFilter { span: 1..=u16::MAX, inverted: false });
+    }
+    let inverted = s.starts_with('~');
+    let s = s.strip_prefix('~').unwrap_or(s);
     let (a, b) = s.split_once('-').unwrap_or((s, s));
     let (a, b) = (port(a)?, port(b)?);
     if a > b {
         return Err("reversed range");
     }
-    Ok(a..=b)
+    Ok(PortFilter { span: a..=b, inverted })
 }
 
 impl Preview {
@@ -74,7 +91,7 @@ impl Preview {
     /// One-based block numbers in source order. The first match wins.
     pub fn matches(&self, port: u16) -> impl Iterator<Item = (usize, &str)> {
         self.0.iter().enumerate().filter_map(move |(i, rule)| {
-            (port != 0 && (rule.ports.is_empty() || rule.ports.iter().any(|r| r.contains(&port))))
+            (port != 0 && (rule.ports.is_empty() || rule.ports.iter().any(|r| r.matches(port))))
                 .then_some((i + 1, rule.plan.as_str()))
         })
     }
@@ -126,5 +143,26 @@ mod tests {
         }
         assert!(Preview::parse(&format!("{A}\n{B}")).is_err());
         assert!(Preview::parse(&[A; 129].join(" --new ")).is_err());
+    }
+
+    #[test]
+    fn port_list_truth_table_both_dialects() {
+        for action in [A, "--dpi-desync=multisplit --dpi-desync-split-pos=1"] {
+            let p = Preview::parse(&format!(
+                "--filter-tcp=~10-20,15 {action} --new --filter-tcp=* {action}"
+            )).unwrap();
+            assert!(p.matches(0).next().is_none());
+            for n in 1..=u16::MAX {
+                let mut hits = p.matches(n);
+                if n < 10 || n == 15 || n > 20 {
+                    assert_eq!(hits.next(), Some((1, "split:1")));
+                }
+                assert_eq!(hits.next(), Some((2, "split:1")));
+                assert_eq!(hits.next(), None);
+            }
+            for bad in ["~", "~*", "~~10", "~0", "~65536", "~20-10", "*,"] {
+                assert!(Preview::parse(&format!("--filter-tcp={bad} {action}")).is_err());
+            }
+        }
     }
 }
