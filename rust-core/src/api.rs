@@ -1,5 +1,6 @@
 //! In-process inspection and managed server API.
 use crate::ServeConfig;
+pub use crate::events::{Event, EventKind, EVENT_CAPACITY};
 pub use crate::stats::Stats;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -55,9 +56,14 @@ impl Server {
         let (signal, stop) = tokio::sync::oneshot::channel();
         let counters = std::sync::Arc::new(crate::stats::Counters::default());
         policy.counters = Some(counters.clone());
+        let monitor = counters.clone();
         let worker = thread::Builder::new().name("goydpi".into()).spawn(move || {
-            crate::run_server(listener, policy, split, config.max_sessions,
-                              Some(crate::Control { ready, stop }))
+            let result = crate::run_server(listener, policy, split, config.max_sessions,
+                              Some(crate::Control { ready, stop }));
+            if result.is_err() {
+                monitor.events.push(0, EventKind::ServerError, 0);
+            }
+            result
         })?;
         let mut server = Self { counters, port, stop: Some(signal), worker: Some(worker) };
         if started.recv().is_err() {
@@ -66,6 +72,9 @@ impl Server {
         }
         Ok(server)
     }
+
+    /// Removes the oldest event without waiting for a new one.
+    pub fn poll_event(&self) -> Option<Event> { self.counters.events.pop() }
 
     pub fn stats(&self) -> Stats { self.counters.snapshot() }
 

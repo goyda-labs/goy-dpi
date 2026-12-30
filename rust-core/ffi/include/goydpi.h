@@ -15,7 +15,8 @@ enum {
     GOYDPI_UTF8 = 3, GOYDPI_INVALID_PROFILE = 4,
     GOYDPI_UNSUPPORTED_PLATFORM = 5, GOYDPI_ALREADY_STARTED = 6,
     GOYDPI_PORT_BUSY = 7, GOYDPI_UNSUPPORTED_PLAN = 8,
-    GOYDPI_IO = 9, GOYDPI_NOT_STARTED = 10, GOYDPI_INTERNAL = 255
+    GOYDPI_IO = 9, GOYDPI_NOT_STARTED = 10, GOYDPI_EMPTY = 11,
+    GOYDPI_BUSY = 12, GOYDPI_INTERNAL = 255
 };
 uint32_t GOYDPI_CALL goydpi_abi_version(void);
 /* Borrowed UTF-8 strings until library unload. Never free. NULL on failure. */
@@ -37,6 +38,22 @@ typedef struct {
 } goydpi_stats_v1;
 /* Caller owns out. Unchanged on error. */
 int32_t GOYDPI_CALL goydpi_v1_stats(goydpi_stats_v1 *out);
+enum {
+    GOYDPI_EVENT_STARTED = 1, GOYDPI_EVENT_ADMITTED = 2,
+    GOYDPI_EVENT_CLOSED = 3, GOYDPI_EVENT_LIMIT = 4,
+    GOYDPI_EVENT_HANDSHAKE_REJECTED = 5, GOYDPI_EVENT_CONNECT_FAILED = 6,
+    GOYDPI_EVENT_SESSION_ERROR = 7, GOYDPI_EVENT_SERVER_ERROR = 8
+};
+enum {
+    GOYDPI_SESSION_INVALID = 1, GOYDPI_SESSION_TIMEOUT = 2,
+    GOYDPI_SESSION_EOF = 3, GOYDPI_SESSION_OTHER = 4
+};
+typedef struct {
+    uint64_t sequence, session_id;
+    uint32_t kind, code;
+} goydpi_event_v1;
+/* Removes one event. Output unchanged unless GOYDPI_OK. */
+int32_t GOYDPI_CALL goydpi_v1_poll_event(goydpi_event_v1 *out);
 #ifdef __cplusplus
 }
 #endif

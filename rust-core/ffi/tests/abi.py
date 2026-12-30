@@ -154,3 +154,64 @@ try:
 finally:
     assert stop() == 0
 print("PASS: live TCP/UDP payload counters, limit rejection, cleanup and reset")
+
+class Event(c.Structure):
+    _fields_ = [("sequence", c.c_uint64), ("session_id", c.c_uint64),
+                ("kind", c.c_uint32), ("code", c.c_uint32)]
+
+poll = lib.goydpi_v1_poll_event
+poll.argtypes = [c.POINTER(Event)]
+poll.restype = c.c_int32
+
+def expect_event(sequence, session, kind, code=0):
+    record = Event()
+    deadline = time.monotonic() + 3
+    while True:
+        rc = poll(c.byref(record))
+        if rc == 0:
+            break
+        assert rc in (11, 12) and time.monotonic() < deadline, (rc, sequence)
+        time.sleep(0.005)
+    actual = (record.sequence, record.session_id, record.kind, record.code)
+    assert actual == (sequence, session, kind, code), actual
+
+sentinel = Event(99, 98, 97, 96)
+assert poll(None) == 1
+assert poll(c.byref(sentinel)) == 10 and sentinel.sequence == 99
+assert start(profile, len(profile)) == 0
+try:
+    proxy = (host, port())
+    expect_event(1, 0, 1)
+    assert poll(c.byref(sentinel)) == 11 and sentinel.sequence == 99
+    with socket.create_connection(proxy, 3) as client:
+        expect_event(2, 1, 2)
+        with socket.create_connection(proxy, 3):
+            expect_event(3, 0, 4)
+        client.sendall(bytes([5, 1, 2]))
+        assert receive(client, 2) == bytes([5, 255])
+        expect_event(4, 1, 5)
+        expect_event(5, 1, 3)
+    with socket.create_connection(proxy, 3) as client:
+        client.sendall(bytes([4, 0]))
+        expect_event(6, 2, 2)
+        expect_event(7, 2, 7, 1)
+        expect_event(8, 2, 3)
+    with socket.create_connection(proxy, 3) as client:
+        client.sendall(bytes([5, 1, 0]))
+        assert receive(client, 2) == bytes([5, 0])
+        client.sendall(bytes([5, 1, 0, 1, 127, 0, 0, 1]) + port().to_bytes(2, "big"))
+        assert receive(client, 10)[1] == 2
+        expect_event(9, 3, 2)
+        expect_event(10, 3, 6, 2)
+        expect_event(11, 3, 3)
+    with socket.create_connection(proxy, 3):
+        expect_stats(4, 1, 1, 0, 0, 0, 0)
+finally:
+    assert stop() == 0
+assert launch(0) == 0
+try:
+    expect_event(1, 0, 1)
+    assert poll(c.byref(sentinel)) == 11
+finally:
+    assert stop() == 0
+print("PASS: ordered events, limit, negotiation, session and connect errors, restart")

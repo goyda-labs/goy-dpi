@@ -1,4 +1,5 @@
 //! Per-server counters. No addresses, payloads or profile data are retained.
+use crate::events::{Events, EventKind};
 use std::sync::{Arc, atomic::{AtomicU64, Ordering::Relaxed}};
 
 #[repr(C)]
@@ -15,6 +16,7 @@ pub struct Stats {
 
 #[derive(Default)]
 pub(crate) struct Counters {
+    pub events: Events,
     admitted: AtomicU64,
     closed: AtomicU64,
     pub rejected_limit: AtomicU64,
@@ -26,8 +28,9 @@ pub(crate) struct Counters {
 
 impl Counters {
     pub fn admit(self: &Arc<Self>) -> Session {
-        self.admitted.fetch_add(1, Relaxed);
-        Session(self.clone())
+        let id = self.admitted.fetch_add(1, Relaxed) + 1;
+        self.events.push(id, EventKind::Admitted, 0);
+        Session(self.clone(), id)
     }
 
     pub fn snapshot(&self) -> Stats {
@@ -45,9 +48,15 @@ impl Counters {
     }
 }
 
-pub(crate) struct Session(Arc<Counters>);
+pub(crate) struct Session(Arc<Counters>, u64);
+impl Session {
+    pub fn emit(&self, kind: EventKind, code: u32) {
+        self.0.events.push(self.1, kind, code);
+    }
+}
 impl Drop for Session {
     fn drop(&mut self) {
+        self.emit(EventKind::Closed, 0);
         self.0.closed.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 }

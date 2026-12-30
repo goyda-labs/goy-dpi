@@ -123,3 +123,22 @@ pub unsafe extern "C" fn goydpi_v1_stats(out: *mut api::Stats) -> i32 {
         0
     }).unwrap_or(255)
 }
+
+/// # Safety
+/// Non-null out must point to writable, aligned, exclusive storage for one event.
+#[no_mangle]
+pub unsafe extern "C" fn goydpi_v1_poll_event(out: *mut api::Event) -> i32 {
+    if out.is_null() { return 1; }
+    catch_unwind(|| {
+        let slot = match SERVER.try_lock() {
+            Ok(slot) => slot,
+            Err(std::sync::TryLockError::WouldBlock) => return 12,
+            Err(_) => return 255,
+        };
+        let Some(server) = slot.as_ref() else { return 10 };
+        let Some(event) = server.poll_event() else { return 11 };
+        // SAFETY: caller provides exclusive storage for one v1 event.
+        unsafe { out.write(event) };
+        0
+    }).unwrap_or(255)
+}

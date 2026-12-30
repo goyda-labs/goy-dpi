@@ -14,6 +14,13 @@ int main(void) {
     assert(goydpi_v1_start(profile, sizeof profile - 1) == GOYDPI_OK);
     assert(goydpi_v1_status() == GOYDPI_RUNNING);
     assert(goydpi_v1_port() != 0);
+    goydpi_event_v1 event;
+    assert(sizeof event == 24);
+    assert(goydpi_v1_poll_event(NULL) == GOYDPI_NULL);
+    assert(goydpi_v1_poll_event(&event) == GOYDPI_OK);
+    assert(event.kind == GOYDPI_EVENT_STARTED && event.sequence == 1);
+    assert(goydpi_v1_poll_event(&event) == GOYDPI_EMPTY);
+    assert(event.sequence == 1);
     goydpi_stats_v1 stats;
     assert(sizeof stats == 7 * sizeof(uint64_t));
     assert(goydpi_v1_stats(&stats) == GOYDPI_OK);

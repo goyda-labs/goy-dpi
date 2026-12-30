@@ -9,6 +9,8 @@ pub mod profile_store;
 pub use config::{Plan, ServeConfig};
 #[cfg(feature = "tcp-profile")]
 mod profile;
+mod events;
+use events::EventKind;
 mod stats;
 mod tcp;
 mod udp;
@@ -255,6 +257,7 @@ fn blocking_relay(
                 tls_port,
                 probe,
                 None,
+                None,
             )
             .await
         })
@@ -272,10 +275,14 @@ async fn relay(
     tls_port: u16,
     mut probe: Option<&mut Probe<'_>>,
     udp: Option<&Arc<Policy>>,
+    event: Option<&stats::Session>,
 ) -> io::Result<()> {
     let (host, port) =
         match timeout(Duration::from_secs(10), handshake(&mut client, policy)).await?? {
-            None => return Ok(()),
+            None => {
+                if let Some(s) = event { s.emit(EventKind::HandshakeRejected, 0); }
+                return Ok(());
+            }
             Some(Request::Tcp(host, port)) => (host, port),
             Some(Request::Udp(host, port)) => {
                 let Some(session) = udp else {
@@ -292,7 +299,10 @@ async fn relay(
     } else {
         match tokio::net::lookup_host((host.as_str(), port)).await {
             Ok(addrs) => addrs.take(8).collect::<Vec<_>>().into_iter(),
-            Err(_) => return reply(&mut client, 4, None).await,
+            Err(_) => {
+                if let Some(s) = event { s.emit(EventKind::ConnectFailed, 4); }
+                return reply(&mut client, 4, None).await;
+            }
         }
     };
     let mut status = 4;
@@ -437,6 +447,7 @@ async fn relay(
 
         return Ok(());
     }
+    if let Some(s) = event { s.emit(EventKind::ConnectFailed, status.into()); }
     reply(&mut client, status, None).await
 }
 
@@ -501,6 +512,7 @@ fn run_server(
             let runtime = &runtimes[0];
             let _guard = runtime.enter();
             let socket = tokio::net::TcpListener::from_std(listener)?;
+            if let Some(c) = &policy.counters { c.events.push(0, EventKind::Started, 0); }
             ready.send(()).map_err(|_| invalid())?;
             Box::new(move || runtime.block_on(async {
                 tokio::select! {
@@ -516,6 +528,7 @@ fn run_server(
         let active = Arc::strong_count(&slots) - 1;
         if active >= limit {
             if let Some(stats) = &policy.counters {
+                stats.events.push(0, EventKind::Limit, 0);
                 stats.rejected_limit.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             continue;
@@ -539,11 +552,21 @@ fn run_server(
         }
         let session = policy.counters.as_ref().map(stats::Counters::admit);
         runtime.spawn(async move {
-            let _session = session;
-            let _slot = slot;
-            if let Ok(client) = AsyncTcp::from_std(stream) {
-                let _ = relay(client, &rules, plan, 443, None, Some(&rules)).await;
+            let result = match AsyncTcp::from_std(stream) {
+                Ok(client) => relay(client, &rules, plan, 443, None, Some(&rules), session.as_ref()).await,
+                Err(error) => Err(error),
+            };
+            if let (Some(s), Err(error)) = (&session, result) {
+                let code = match error.kind() {
+                    io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData => 1,
+                    io::ErrorKind::TimedOut => 2,
+                    io::ErrorKind::UnexpectedEof => 3,
+                    _ => 4,
+                };
+                s.emit(EventKind::SessionError, code);
             }
+            drop(slot);
+            drop(session);
         });
     }
     Ok(())
