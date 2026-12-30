@@ -1,4 +1,6 @@
 //! Offline audit of numeric split fragments. Never run or install input.
+mod preview;
+pub use preview::{preview, Preview};
 use crate::Split;
 use std::{collections::{BTreeMap, BTreeSet}, fs::File, io::Read, path::Path};
 

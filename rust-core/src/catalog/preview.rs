@@ -1,0 +1,126 @@
+//! Offline, ordered selection for a limited subset of zapret command lines.
+use super::{compatible_launcher, compile, launcher_path};
+use std::ops::RangeInclusive;
+
+#[derive(Debug)]
+struct Rule {
+    ports: Vec<RangeInclusive<u16>>,
+    plan: String,
+}
+
+#[derive(Debug)]
+pub struct Preview(Vec<Rule>);
+
+fn port(s: &str) -> Result<u16, &'static str> {
+    if !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid port");
+    }
+    s.parse().ok().filter(|n| *n != 0).ok_or("invalid port")
+}
+
+fn range(s: &str) -> Result<RangeInclusive<u16>, &'static str> {
+    let (a, b) = s.split_once('-').unwrap_or((s, s));
+    let (a, b) = (port(a)?, port(b)?);
+    if a > b {
+        return Err("reversed range");
+    }
+    Ok(a..=b)
+}
+
+impl Preview {
+    /// Parse the entire logical command before exposing any match.
+    pub fn parse(command: &str) -> Result<Self, String> {
+        if command.len() > 16384 || command.contains(['\n', '\r']) {
+            return Err("expected one command up to 16 KiB".into());
+        }
+        let mut words: Vec<_> = command.split_whitespace().collect();
+        if let Some(first) = words.first_mut() {
+            *first = launcher_path(first);
+        }
+        let mut rules = Vec::new();
+        let mut dialect = None;
+        for (i, block) in words.split(|w| *w == "--new").enumerate() {
+            let error = |why: &str| format!("block {}: {why}", i + 1);
+            if i >= 128 || block.is_empty() {
+                return Err(error("empty block or too many blocks"));
+            }
+            let mut ports = None;
+            let mut args = Vec::new();
+            for (j, &word) in block.iter().enumerate() {
+                if let Some(value) = word.strip_prefix("--filter-tcp=") {
+                    if ports.is_some() {
+                        return Err(error("duplicate filter"));
+                    }
+                    ports = Some(value.split(',').map(range).collect::<Result<Vec<_>, _>>().map_err(error)?);
+                } else {
+                    if (i != 0 || j != 0) && !word.starts_with('-') {
+                        return Err(error("unexpected positional argument"));
+                    }
+                    args.push(word);
+                }
+            }
+            let (kind, plan) = compile(&args).map_err(error)?;
+            if !matches!(kind, "zapret" | "zapret2") || !compatible_launcher(&args, kind)
+                || dialect.is_some_and(|d| d != kind)
+            {
+                return Err(error("unsupported or mixed dialect"));
+            }
+            dialect = Some(kind);
+            rules.push(Rule { ports: ports.unwrap_or_default(), plan });
+        }
+        Ok(Self(rules))
+    }
+
+    /// One-based block numbers in source order. The first match wins.
+    pub fn matches(&self, port: u16) -> impl Iterator<Item = (usize, &str)> {
+        self.0.iter().enumerate().filter_map(move |(i, rule)| {
+            (port != 0 && (rule.ports.is_empty() || rule.ports.iter().any(|r| r.contains(&port))))
+                .then_some((i + 1, rule.plan.as_str()))
+        })
+    }
+}
+
+pub fn preview(command: &str, target: &str) -> Result<String, String> {
+    let port = port(target)?;
+    let rules = Preview::parse(command)?;
+    let mut hits = rules.matches(port);
+    let winner = match hits.next() {
+        Some((index, plan)) => format!(r#"{{"block":{index},"plan":"{plan}"}}"#),
+        None => "null".to_owned(),
+    };
+    let other = hits.map(|(i, _)| i.to_string()).collect::<Vec<_>>().join(",");
+    Ok(format!(r#"{{"schema":1,"scope":"tcp_preview","selected":{winner},"other_matches":[{other}]}}"#))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const A: &str = "--lua-desync=multisplit:pos=1";
+    const B: &str = "--lua-desync=multisplit:pos=2";
+
+    #[test]
+    fn source_order_and_boundaries() {
+        let p = Preview::parse(&format!("nfqws2 --filter-tcp=1,10-12 {A} --new --filter-tcp=12,65535 {B}")).unwrap();
+        for n in [1, 10, 11, 12] {
+            assert_eq!(p.matches(n).next(), Some((1, "split:1")));
+        }
+        assert_eq!(p.matches(12).count(), 2);
+        assert_eq!(p.matches(65535).next(), Some((2, "split:2")));
+        assert_eq!(p.matches(13).next(), None);
+        let reversed = Preview::parse(&format!("{B} --new --filter-tcp=12 {A}")).unwrap();
+        assert_eq!(reversed.matches(12).next(), Some((1, "split:2")));
+    }
+
+    #[test]
+    fn reject_whole_command() {
+        for tail in ["", "--new", "nfqws2 --lua-desync=multisplit:pos=1",
+            "--dpi-desync=multisplit --dpi-desync-split-pos=1", "--unknown", "-s2"] {
+            assert!(preview(&format!("{A} --new {tail}"), "1").is_err());
+        }
+        for value in ["0", "65536", "2-1", "1,", "-1", "1 --filter-tcp=2", "+2"] {
+            assert!(Preview::parse(&format!("--filter-tcp={value} {A}")).is_err());
+        }
+        assert!(Preview::parse(&format!("{A}\n{B}")).is_err());
+        assert!(Preview::parse(&[A; 129].join(" --new ")).is_err());
+    }
+}

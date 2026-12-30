@@ -99,3 +99,21 @@ $PRIVATE/ciadpi -s1
     cli("catalog-build-strict", Path(tmp)/"db", path)
     assert "split:1 refs=4" in cli("catalog-list", Path(tmp)/"db")
 print("PASS: launcher paths, four dialects, diagnostic counts and redaction")
+
+action = "--dpi-desync=multisplit --dpi-desync-split-pos="
+command = f"nfqws --filter-tcp=10-20 {action}1 --new --filter-tcp=20,30 {action}2"
+def preview(port):
+    return json.loads(cli("strategy-preview", str(port), command))
+assert preview(20) == dict(schema=1, scope="tcp_preview",
+                           selected=dict(block=1, plan="split:1"), other_matches=[2])
+assert preview(30)["selected"] == dict(block=2, plan="split:2")
+assert preview(31)["selected"] is None
+for port, tail in [("0", ""), ("65536", ""), ("10", " --new --PRIVATE")]:
+    rejected = subprocess.run([exe, "strategy-preview", port, command + tail],
+                              capture_output=True, timeout=15)
+    assert rejected.returncode and not rejected.stdout and b"PRIVATE" not in rejected.stderr
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)/"conditional.txt"
+    path.write_text(command, encoding="utf-8")
+    assert json.loads(cli("strategy-audit", path))["unique_plans"] == 0
+print("PASS: ordered TCP preview, no partial result or unconditional import")
