@@ -11,4 +11,5 @@ cargo test --offline
 bash ffi/swift/test.sh
 python3 ffi/sdk/test_contract.py
 python3 ffi/sdk/package.py
+python3 tests/strategy_corpus.py --ffi target/release/goydpi-core
 python3 feedback.py --binary "$PWD/target/release/goydpi-core" "$@"

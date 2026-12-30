@@ -1,0 +1,356 @@
+{
+  "local": [
+    {
+      "path": "tests/compatibility.py (derived)",
+      "revision": "78a9f8f55718c9cce625192587ef8c98a7493893",
+      "commands": [
+        "ciadpi -s1",
+        "nfqws --dpi-desync=multisplit --dpi-desync-split-pos=1",
+        "nfqws2 --lua-desync=multisplit:pos=2",
+        "nfqws --filter-tcp=443 --dpi-desync=multisplit --dpi-desync-split-pos=1",
+        "nfqws2 --filter-tcp=80 --lua-desync=multisplit:pos=2",
+        "ciadpi -s1 --new bad",
+        "goodbyedpi.exe",
+        "goodbyedpi.exe -s1"
+      ],
+      "expected": [
+        {
+          "fragments": 1,
+          "status": "single",
+          "reasons": [],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 1,
+          "status": "single",
+          "reasons": [],
+          "preview443": {
+            "block": 1,
+            "plan": "split:1"
+          }
+        },
+        {
+          "fragments": 1,
+          "status": "single",
+          "reasons": [],
+          "preview443": {
+            "block": 1,
+            "plan": "split:2"
+          }
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": {
+            "block": 1,
+            "plan": "split:1"
+          }
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": null
+        },
+        {
+          "fragments": 1,
+          "status": "partial",
+          "reasons": [
+            "multiple_blocks",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        }
+      ]
+    }
+  ],
+  "archive": [
+    {
+      "repo": "bol-van/zapret2",
+      "revision": "d2a2288ee4d0667371ded48805bdf75bc0c80e79",
+      "path": "docs/readme.md",
+      "blob": "dc9488ad8a67d9bfc8de05de36bee147110021e7",
+      "lines": [
+        109,
+        124,
+        157,
+        215,
+        219,
+        235,
+        239,
+        247,
+        252,
+        265,
+        267,
+        286,
+        300,
+        301,
+        333,
+        347,
+        412,
+        481
+      ],
+      "expected": [
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "lua_action",
+            "lua_setup",
+            "runtime_options",
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "desync_action",
+            "runtime_options",
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "lua_action",
+            "lua_setup",
+            "multiple_blocks",
+            "runtime_options",
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "desync_action",
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "lua_action",
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "desync_action",
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "lua_action",
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "desync_action",
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "lua_action",
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "desync_action",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "lua_action",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "lua_action",
+            "lua_setup",
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "desync_action",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "lua_action",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "desync_action",
+            "multiple_blocks",
+            "shell_wrapper",
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "lua_action",
+            "lua_setup",
+            "multiple_blocks",
+            "shell_wrapper",
+            "traffic_selection",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "lua_action",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "runtime_options",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        }
+      ]
+    },
+    {
+      "repo": "hufrea/byedpi",
+      "revision": "306b65d4acb3d9b1bb253974867287fb677b13be",
+      "path": "README.md",
+      "blob": "946d74619b83a5687e16dcbed3ff98e43690702b",
+      "lines": [
+        6,
+        7
+      ],
+      "expected": [
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "additional_actions",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        },
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "additional_actions",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        }
+      ]
+    },
+    {
+      "repo": "Flowseal/zapret-discord-youtube",
+      "revision": "88eb5d4a216c6d68ca3acd23a331038b52d3b889",
+      "path": "general.bat",
+      "blob": "4d34e14b23c758ba999f709bc316b13de319573c",
+      "lines": [
+        18
+      ],
+      "expected": [
+        {
+          "fragments": 0,
+          "status": "unsupported",
+          "reasons": [
+            "shell_wrapper",
+            "unsupported_options"
+          ],
+          "preview443": "rejected"
+        }
+      ]
+    }
+  ]
+}
