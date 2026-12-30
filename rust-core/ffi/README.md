@@ -1,6 +1,7 @@
 # GoyDPI C ABI v1
 
 [Адаптер C# для Windows x64](csharp/README.md) использует C ABI v1.
+[Адаптер Kotlin/JNI для Android и Android TV](kotlin/README.md).
 
 Из rust-core выполните cargo build --release --locked и python3 ffi/tests/abi.py.
 В target/release будут CLI и библиотека для архитектуры сборки: goydpi_ffi.dll,

@@ -29,6 +29,22 @@ on:
 permissions:
   contents: read
 jobs:
+  android-adapter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Test Kotlin JNI and build Android AAR
+        run: bash rust-core/ffi/kotlin/build.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: goydpi-android-aar
+          path: |
+            rust-core/target/kotlin/goydpi-core.aar
+            rust-core/ffi/kotlin/README.md
+          if-no-files-found: error
   verify:
     strategy:
       fail-fast: false

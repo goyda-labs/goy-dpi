@@ -49,7 +49,8 @@
   Очередь событий Server::poll_event и goydpi_v1_poll_event. Linux: тесты переполнения, конкурентной записи и ошибок SOCKS5, перезапуска, C и ctypes. CI 52689591054 прошёл на Ubuntu и Windows для 6a1d824.
   Server::reload и goydpi_v1_reload меняют полный профиль новых сессий без смены порта. Linux: сохранение правил и соединений, отклонение ошибочного профиля, конкурентная замена, C и ctypes. CI 52690252041 прошёл на Ubuntu и Windows для 8a0d335.
 - [ ] Адаптеры C#, Swift и Kotlin и проверка на целевых ОС.
-  C# P/Invoke в rust-core/ffi/csharp. Локально Mono и Linux .so, в Windows CI добавлены сборка Framework64 и тест DLL. Клиент 1.x не переключён. Проверить CI текущего коммита, далее Kotlin и Swift. 0.7 остаётся 3/5.
+  C# P/Invoke в rust-core/ffi/csharp. Локально Mono и Linux .so, в Windows CI добавлены сборка Framework64 и тест DLL. Клиент 1.x не переключён. CI 52691219615 прошёл для f9b6bbf, включая Windows DLL. 0.7 остаётся 3/5.
+  Kotlin/JNI в rust-core/ffi/kotlin. Отдельная задача android-adapter проверяет JVM и собирает AAR API 28+ для четырёх ABI. Проверить результат CI и запуск на Android/TV, далее Swift. Клиенты 1.x не переключены.
 - [ ] Регрессия ABI и упаковка для целевых платформ. macOS в CI по-прежнему выключена.
 
 Будущий этап по просьбе владельца: docs/native-tunnels-ru.md. Только план нативных клиентских библиотек AmneziaWG и Xray. Не включать зависимости или реализацию до отдельной задачи.
