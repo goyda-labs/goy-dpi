@@ -14,9 +14,21 @@ cleanup() {
 trap cleanup EXIT
 case "$1" in
     phone) image='system-images;android-35;google_apis;x86_64' ;;
-    tv) image='system-images;android-33;android-tv;x86_64' ;;
+    tv)
+        sdkmanager --list >"$work/packages"
+        image=$(awk '$1 ~ /^system-images;android-[0-9]+;(android-tv|google-tv);x86(_64)?$/ {
+            split($1,p,";"); sub(/^android-/,"",p[2])
+            if (p[2]+0 >= 28) print (p[4]=="x86_64"), p[2], $1
+        }' "$work/packages" | sort -k1,1nr -k2,2nr | awk 'NR==1 {print $3}')
+        if [[ -z "$image" ]]; then
+            grep -E 'android-tv|google-tv' "$work/packages" || true
+            exit 1
+        fi
+        ;;
     *) exit 2 ;;
 esac
+echo "Testing $image"
+abi=${image##*;}
 sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' emulator "$image"
 bt="$sdk/build-tools/35.0.0"
 lib="$sdk/platforms/android-35/android.jar"
@@ -28,7 +40,7 @@ export ANDROID_SERIAL=emulator-5554
 cp Probe.java Smoke.kt "$work/"
 cd "$work"
 aar=$(find "$GITHUB_WORKSPACE/aar" -name goydpi-core.aar -print -quit)
-unzip -q "$aar" classes.jar 'jni/x86_64/*'
+unzip -q "$aar" classes.jar "jni/$abi/*"
 mv jni lib
 kotlinc Smoke.kt -classpath classes.jar -jvm-target 1.8 -include-runtime -d test.jar
 javac --release 11 -classpath "$lib:classes.jar:test.jar" -d classes Probe.java
@@ -53,6 +65,9 @@ if ! timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev
     exit 1
 fi
 adb shell getprop ro.build.characteristics
+if [[ $1 == tv ]]; then
+    adb shell pm list features | grep -F 'feature:android.software.leanback'
+fi
 adb shell getprop ro.build.version.sdk
 adb install -t probe.apk
 timeout 60 adb shell am instrument -w org.goydpi.probe/.Probe | tee result.txt
