@@ -161,12 +161,35 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     }
 }
 
+use std::{pin::Pin, sync::atomic::{AtomicU64, Ordering}, task::{Context, Poll}};
+
+struct Meter<'a, W>(W, Option<&'a AtomicU64>);
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for Meter<'_, W> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.0).poll_write(cx, buf);
+        if let (Poll::Ready(Ok(n)), Some(counter)) = (&result, self.1) {
+            counter.fetch_add(*n as u64, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
 pub(super) async fn transfer(
     client: &mut TcpStream,
     upstream: &mut TcpStream,
     split: &Split,
     observe: bool,
     probe: bool,
+    counters: Option<&crate::stats::Counters>,
 ) -> (Prefix, Prefix) {
     let idle = Duration::from_secs(if probe { 12 } else { 300 });
     #[cfg(feature = "tcp-profile")]
@@ -189,8 +212,10 @@ pub(super) async fn transfer(
     let (mut sent, mut received) = (Prefix::default(), Prefix::default());
     {
         let direct = Split::default();
+        let uw = Meter(uw, counters.map(|c| &c.tcp_up));
+        let cw = Meter(cw, counters.map(|c| &c.tcp_down));
         let upload = pump(cr, uw, split, observe.then_some(&mut sent), idle, |r, w| {
-            capacity(r, w, &mut up)
+            capacity(r, &w.0, &mut up)
         });
         let download = pump(
             ur,
@@ -198,7 +223,7 @@ pub(super) async fn transfer(
             &direct,
             observe.then_some(&mut received),
             idle,
-            |r, w| capacity(r, w, &mut down),
+            |r, w| capacity(r, &w.0, &mut down),
         );
         tokio::pin!(upload, download);
         // Keep the other direction alive after a clean half-close. Diagnostic

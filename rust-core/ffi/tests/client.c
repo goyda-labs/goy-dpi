@@ -14,6 +14,10 @@ int main(void) {
     assert(goydpi_v1_start(profile, sizeof profile - 1) == GOYDPI_OK);
     assert(goydpi_v1_status() == GOYDPI_RUNNING);
     assert(goydpi_v1_port() != 0);
+    goydpi_stats_v1 stats;
+    assert(sizeof stats == 7 * sizeof(uint64_t));
+    assert(goydpi_v1_stats(&stats) == GOYDPI_OK);
+    assert(stats.active == 0 && stats.tcp_up == 0);
     assert(goydpi_v1_stop() == GOYDPI_OK);
     assert(goydpi_v1_status() == GOYDPI_STOPPED);
     puts("PASS: C header and dynamic linking");

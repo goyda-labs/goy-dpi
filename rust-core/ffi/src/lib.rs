@@ -109,3 +109,17 @@ pub extern "C" fn goydpi_v1_port() -> u16 {
         slot.as_ref().filter(|s| s.is_running()).map_or(0, api::Server::port)
     }).unwrap_or(0)
 }
+
+/// # Safety
+/// Non-null out must point to a writable, aligned, exclusively owned Stats.
+#[no_mangle]
+pub unsafe extern "C" fn goydpi_v1_stats(out: *mut api::Stats) -> i32 {
+    if out.is_null() { return 1; }
+    catch_unwind(|| {
+        let Ok(slot) = SERVER.lock() else { return 255 };
+        let Some(server) = slot.as_ref() else { return 10 };
+        // SAFETY: caller provides exclusive storage for one v1 snapshot.
+        unsafe { out.write(server.stats()) };
+        0
+    }).unwrap_or(255)
+}

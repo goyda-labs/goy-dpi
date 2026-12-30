@@ -9,6 +9,7 @@ pub mod profile_store;
 pub use config::{Plan, ServeConfig};
 #[cfg(feature = "tcp-profile")]
 mod profile;
+mod stats;
 mod tcp;
 mod udp;
 mod quic;
@@ -61,6 +62,7 @@ enum Hook {
 
 #[derive(Default)]
 pub struct Policy {
+    counters: Option<Arc<stats::Counters>>,
     denied: HashSet<String>,
     denied_ips: HashSet<IpAddr>,
     quic_pair: bool,
@@ -400,6 +402,7 @@ async fn relay(
                     &split,
                     adaptive.is_some(),
                     probe.is_some(),
+                    policy.counters.as_deref(),
                 )
                 .await,
             )
@@ -512,6 +515,9 @@ fn run_server(
     while let Some(stream) = accept()? {
         let active = Arc::strong_count(&slots) - 1;
         if active >= limit {
+            if let Some(stats) = &policy.counters {
+                stats.rejected_limit.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             continue;
         }
         let rules = Arc::clone(&policy);
@@ -531,7 +537,9 @@ fn run_server(
                 batch = 0;
             }
         }
+        let session = policy.counters.as_ref().map(stats::Counters::admit);
         runtime.spawn(async move {
+            let _session = session;
             let _slot = slot;
             if let Ok(client) = AsyncTcp::from_std(stream) {
                 let _ = relay(client, &rules, plan, 443, None, Some(&rules)).await;

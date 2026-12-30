@@ -15,7 +15,7 @@ enum {
     GOYDPI_UTF8 = 3, GOYDPI_INVALID_PROFILE = 4,
     GOYDPI_UNSUPPORTED_PLATFORM = 5, GOYDPI_ALREADY_STARTED = 6,
     GOYDPI_PORT_BUSY = 7, GOYDPI_UNSUPPORTED_PLAN = 8,
-    GOYDPI_IO = 9, GOYDPI_INTERNAL = 255
+    GOYDPI_IO = 9, GOYDPI_NOT_STARTED = 10, GOYDPI_INTERNAL = 255
 };
 uint32_t GOYDPI_CALL goydpi_abi_version(void);
 /* Borrowed UTF-8 strings until library unload. Never free. NULL on failure. */
@@ -31,6 +31,12 @@ enum { GOYDPI_STOPPED = 0, GOYDPI_RUNNING = 1, GOYDPI_FAILED = 2 };
 int32_t GOYDPI_CALL goydpi_v1_status(void);
 /* Host byte order. Zero when unavailable. */
 uint16_t GOYDPI_CALL goydpi_v1_port(void);
+typedef struct {
+    uint64_t admitted, active, rejected_limit;
+    uint64_t tcp_up, tcp_down, udp_up, udp_down;
+} goydpi_stats_v1;
+/* Caller owns out. Unchanged on error. */
+int32_t GOYDPI_CALL goydpi_v1_stats(goydpi_stats_v1 *out);
 #ifdef __cplusplus
 }
 #endif

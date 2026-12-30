@@ -199,6 +199,8 @@ async fn run(
             buf[20..22].copy_from_slice(&from.port().to_be_bytes());
             if let Err(e) = local.send_to(&buf[start..22 + n], client).await {
                 diagnostic("response", &e);
+            } else if let Some(c) = &policy.counters {
+                c.udp_down.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
             }
             continue;
         }
@@ -239,11 +241,21 @@ async fn run(
         let mut sent = false;
         if policy.quic_pair && selected {
             if let Some(second) = pair.schedule(&local, from, dest, &buf[..n], start).await? {
-                sent = up.send_to(second, dest).await.is_ok();
+                if let Ok(bytes) = up.send_to(second, dest).await {
+                    sent = true;
+                    if let Some(c) = &policy.counters {
+                        c.udp_up.fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
             }
         }
         match up.send_to(&buf[start..n], dest).await {
-            Ok(_) => sent = true,
+            Ok(bytes) => {
+                sent = true;
+                if let Some(c) = &policy.counters {
+                    c.udp_up.fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             Err(e) => diagnostic("send", &e),
         }
         if sent {

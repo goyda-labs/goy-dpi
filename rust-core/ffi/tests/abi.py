@@ -72,3 +72,85 @@ try:
 finally:
     assert stop() == 0
 print("PASS: busy port, concurrent start, SOCKS handshake, shutdown and restart")
+
+import time
+
+class Stats(c.Structure):
+    _fields_ = [(key, c.c_uint64) for key in
+                "admitted active rejected_limit tcp_up tcp_down udp_up udp_down".split()]
+
+snapshot = lib.goydpi_v1_stats
+snapshot.argtypes = [c.POINTER(Stats)]
+snapshot.restype = c.c_int32
+
+def expect_stats(*expected):
+    deadline = time.monotonic() + 3
+    data = Stats()
+    while True:
+        assert snapshot(c.byref(data)) == 0
+        actual = tuple(getattr(data, key) for key, _ in data._fields_)
+        if actual == expected:
+            return
+        assert time.monotonic() < deadline, (actual, expected)
+        time.sleep(0.01)
+
+def receive(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        part = sock.recv(size - len(data))
+        assert part
+        data.extend(part)
+    return data
+
+def request(sock, command, target):
+    sock.sendall(bytes([5, 1, 0]))
+    assert receive(sock, 2) == bytes([5, 0])
+    sock.sendall(bytes([5, command, 0, 1, 127, 0, 0, 1]) + target.to_bytes(2, "big"))
+    response = receive(sock, 10)
+    assert response[:4] == bytes([5, 0, 0, 1])
+    return int.from_bytes(response[-2:], "big")
+
+assert snapshot(None) == 1
+assert snapshot(c.byref(Stats())) == 10
+profile = valid.replace(b"10808", b"0").replace(b"max_sessions=64", b"max_sessions=1")
+assert start(profile, len(profile)) == 0
+host = "127.0.0.1"
+proxy = (host, port())
+try:
+    expect_stats(0, 0, 0, 0, 0, 0, 0)
+    with socket.socket() as listener, socket.create_connection(proxy, 3) as client:
+        listener.bind((host, 0))
+        listener.listen()
+        listener.settimeout(3)
+        request(client, 1, listener.getsockname()[1])
+        with listener.accept()[0] as peer:
+            peer.settimeout(3)
+            with socket.create_connection(proxy, 3):
+                expect_stats(1, 1, 1, 0, 0, 0, 0)
+            client.sendall(b"x"*8193)
+            assert receive(peer, 8193) == b"x"*8193
+            peer.sendall(b"reply")
+            assert receive(client, 5) == b"reply"
+            expect_stats(1, 1, 1, 8193, 5, 0, 0)
+    expect_stats(1, 0, 1, 8193, 5, 0, 0)
+    with socket.create_connection(proxy, 3) as control, socket.socket(
+            type=socket.SOCK_DGRAM) as sender, socket.socket(type=socket.SOCK_DGRAM) as peer:
+        peer.settimeout(3)
+        sender.settimeout(3)
+        peer.bind((host, 0))
+        relay = request(control, 3, 0)
+        header = bytes([0, 0, 0, 1, 127, 0, 0, 1]) + peer.getsockname()[1].to_bytes(2, "big")
+        sender.sendto(header + b"ping", (host, relay))
+        payload, address = peer.recvfrom(1024)
+        assert payload == b"ping"
+        peer.sendto(b"ok", address)
+        assert sender.recv(1024) == header + b"ok"
+        expect_stats(2, 1, 1, 8193, 5, 4, 2)
+finally:
+    assert stop() == 0
+assert launch(0) == 0
+try:
+    expect_stats(0, 0, 0, 0, 0, 0, 0)
+finally:
+    assert stop() == 0
+print("PASS: live TCP/UDP payload counters, limit rejection, cleanup and reset")

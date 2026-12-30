@@ -1,5 +1,6 @@
 //! In-process inspection and managed server API.
 use crate::ServeConfig;
+pub use crate::stats::Stats;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_PROFILE_BYTES: usize = 16384;
@@ -29,6 +30,7 @@ use std::{io, net::TcpListener, thread};
 
 /// Owns the loopback listener and workers. Dropping it stops all sessions.
 pub struct Server {
+    counters: std::sync::Arc<crate::stats::Counters>,
     port: u16,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     worker: Option<thread::JoinHandle<io::Result<()>>>,
@@ -51,17 +53,21 @@ impl Server {
         let port = listener.local_addr()?.port();
         let (ready, started) = std::sync::mpsc::channel();
         let (signal, stop) = tokio::sync::oneshot::channel();
+        let counters = std::sync::Arc::new(crate::stats::Counters::default());
+        policy.counters = Some(counters.clone());
         let worker = thread::Builder::new().name("goydpi".into()).spawn(move || {
             crate::run_server(listener, policy, split, config.max_sessions,
                               Some(crate::Control { ready, stop }))
         })?;
-        let mut server = Self { port, stop: Some(signal), worker: Some(worker) };
+        let mut server = Self { counters, port, stop: Some(signal), worker: Some(worker) };
         if started.recv().is_err() {
             server.shutdown()?;
             return Err(io::Error::other("server exited during startup"));
         }
         Ok(server)
     }
+
+    pub fn stats(&self) -> Stats { self.counters.snapshot() }
 
     pub fn port(&self) -> u16 { self.port }
 
