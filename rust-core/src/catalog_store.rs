@@ -72,17 +72,25 @@ pub fn select(dir: &Path, key: &str) -> Result<Split> {
 }
 
 fn save(dir: &Path, rows: Option<String>) -> Result<()> {
+    let next = rows.map(|data| -> Result<String> {
+        validate(&data)?;
+        Ok(format!("GOYDPI-1 {:08x}\n{data}", crc(data.as_bytes())))
+    }).transpose()?;
+    replace(dir, ACTIVE, BACKUP, next, read)
+}
+
+// Both snapshot types share the same lock and staging files.
+fn replace(dir: &Path, active_name: &str, backup_name: &str, next: Option<String>,
+           read: fn(&Path) -> Result<String>) -> Result<()> {
     fs::create_dir_all(dir)?;
     let (_guard, file) = exclusive(&dir.join(".catalog.lock"))?;
     drop(file);
-    let active = dir.join(ACTIVE);
-    let backup = dir.join(BACKUP);
-    let restoring = rows.is_none();
-    let next = if let Some(data) = rows {
-        validate(&data)?;
-        format!("GOYDPI-1 {:08x}\n{data}", crc(data.as_bytes()))
-    } else {
-        read(&backup)?
+    let active = dir.join(active_name);
+    let backup = dir.join(backup_name);
+    let restoring = next.is_none();
+    let next = match next {
+        Some(text) => text,
+        None => read(&backup)?,
     };
     let old = match read(&active) {
         Ok(value) if value == next => return Ok(()),
@@ -132,4 +140,50 @@ pub fn run(action: &str, dir: &Path, args: &[&str]) -> Result<()> {
         }
         _ => Err("invalid catalog command".into()),
     }
+}
+
+
+const PREVIEW: &str = "preview.v1";
+const PREVIOUS_PREVIEW: &str = "preview.previous.v1";
+
+fn encode_preview(command: &str) -> Result<String> {
+    catalog::Preview::parse(command)?;
+    // The launcher has already been checked. Keep only the validated arguments.
+    let mut args = command.split_whitespace().peekable();
+    if args.peek().is_some_and(|s| !s.starts_with('-')) {
+        args.next();
+    }
+    let body = args.collect::<Vec<_>>().join(" ");
+    Ok(format!("GOYDPI-PREVIEW-1 {:08x}\n{body}\n", crc(body.as_bytes())))
+}
+
+fn preview_body(text: &str) -> Result<&str> {
+    text.split_once('\n').and_then(|(_, body)| body.strip_suffix('\n'))
+        .ok_or_else(|| "invalid preview snapshot".into())
+}
+
+fn read_preview(path: &Path) -> Result<String> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err("expected regular preview file".into());
+    }
+    let mut text = String::new();
+    File::open(path)?.take(16384 + 64).read_to_string(&mut text)?;
+    if text != encode_preview(preview_body(&text)?)? {
+        return Err("invalid preview version, format or checksum".into());
+    }
+    Ok(text)
+}
+
+/// Persist a validated offline preview independently of the executable catalog.
+pub fn save_preview(dir: &Path, command: &str) -> Result<()> {
+    replace(dir, PREVIEW, PREVIOUS_PREVIEW, Some(encode_preview(command)?), read_preview)
+}
+
+pub fn rollback_preview(dir: &Path) -> Result<()> {
+    replace(dir, PREVIEW, PREVIOUS_PREVIEW, None, read_preview)
+}
+
+pub fn load_preview(dir: &Path) -> Result<catalog::Preview> {
+    let text = read_preview(&dir.join(PREVIEW))?;
+    Ok(catalog::Preview::parse(preview_body(&text)?)?)
 }

@@ -81,15 +81,19 @@ impl Preview {
 }
 
 pub fn preview(command: &str, target: &str) -> Result<String, String> {
-    let port = port(target)?;
-    let rules = Preview::parse(command)?;
-    let mut hits = rules.matches(port);
-    let winner = match hits.next() {
-        Some((index, plan)) => format!(r#"{{"block":{index},"plan":"{plan}"}}"#),
-        None => "null".to_owned(),
-    };
-    let other = hits.map(|(i, _)| i.to_string()).collect::<Vec<_>>().join(",");
-    Ok(format!(r#"{{"schema":1,"scope":"tcp_preview","selected":{winner},"other_matches":[{other}]}}"#))
+    Preview::parse(command)?.report(target)
+}
+
+impl Preview {
+    pub fn report(&self, target: &str) -> Result<String, String> {
+        let mut hits = self.matches(port(target)?);
+        let winner = match hits.next() {
+            Some((index, plan)) => format!(r#"{{"block":{index},"plan":"{plan}"}}"#),
+            None => "null".to_owned(),
+        };
+        let other = hits.map(|(i, _)| i.to_string()).collect::<Vec<_>>().join(",");
+        Ok(format!(r#"{{"schema":1,"scope":"tcp_preview","selected":{winner},"other_matches":[{other}]}}"#))
+    }
 }
 
 #[cfg(test)]

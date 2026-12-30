@@ -117,3 +117,45 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(command, encoding="utf-8")
     assert json.loads(cli("strategy-audit", path))["unique_plans"] == 0
 print("PASS: ordered TCP preview, no partial result or unconditional import")
+
+with tempfile.TemporaryDirectory() as tmp:
+    db = Path(tmp)
+    current = db/"preview.v1"
+    previous = db/"preview.previous.v1"
+    cli("catalog-build", db, "examples.txt")
+    catalog = (db/"catalog.v1").read_bytes()
+    cli("preview-save", db, "/PRIVATE/bin/" + command)
+    original = current.read_bytes()
+    assert b"PRIVATE" not in original
+    for port in [1, 10, 19, 20, 21, 30, 31, 65535]:
+        assert json.loads(cli("preview-load", db, str(port))) == preview(port)
+
+    def refuse(*args):
+        p = subprocess.run([exe, *args], capture_output=True, timeout=15)
+        assert p.returncode and not p.stdout, p
+
+    refuse("preview-save", db, command + " --new --unknown")
+    assert current.read_bytes() == original and not previous.exists()
+    alternate = "--lua-desync=multisplit:pos=3"
+    lock = db/".catalog.lock"
+    lock.touch()
+    refuse("preview-save", db, alternate)
+    lock.unlink()
+    cli("preview-save", db, alternate)
+    cli("preview-save", db, "  nfqws2  " + alternate)
+    assert previous.read_bytes() == original
+    assert json.loads(cli("preview-load", db, "20"))["selected"]["plan"] == "split:3"
+    cli("preview-rollback", db)
+    assert current.read_bytes() == original
+    damaged = original.replace(b"10-20", b"10-21")
+    assert damaged != original
+    current.write_bytes(damaged)
+    refuse("preview-load", db, "20")
+    refuse("preview-save", db, alternate)
+    cli("preview-rollback", db)
+    assert json.loads(cli("preview-load", db, "20"))["selected"]["plan"] == "split:3"
+    previous.write_bytes(damaged)
+    refuse("preview-rollback", db)
+    assert (db/"catalog.v1").read_bytes() == catalog
+    assert not lock.exists()
+print("PASS: preview persistence, integrity, locking, rollback and catalog isolation")
