@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Small GTK console for the local GoyDPI C ABI. No system proxy changes."""
 import ctypes as c
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
 import shutil
@@ -21,6 +22,10 @@ PLANS = {
     "split:sni": "Split · SNI",
     "split:mid-sni": "Split · середина SNI",
 }
+for offsets in ("3", "4", "5", "6", "8", "16", "32", "1,2", "1,5", "2,5", "1,3,5", "1,2,5,10"):
+    PLANS["split:" + offsets] = "Split · " + offsets.replace(",", ", ")
+PLAN_KEYS = list(PLANS.keys())
+PLAN_LABELS = list(PLANS.values())
 ERRORS = {4: "Профиль отклонён", 5: "Режим недоступен на этой ОС",
           6: "Сервер уже запущен", 7: "Порт занят. Выберите другой или укажите 0.",
           8: "План не поддерживается", 9: "Ошибка ввода-вывода",
@@ -115,6 +120,55 @@ def self_test(core):
     print(f"PASS GoyDPI {core.version}: {len(PLANS)} plans, SOCKS5, traffic, restart")
 
 
+# Fixed HTTPS endpoints. No account data or browser cookies.
+SITES = {
+    "YouTube": "https://www.youtube.com/",
+    "YouTube · обложки": "https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg",
+    "Telegram Web": "https://web.telegram.org/",
+    "WhatsApp Web": "https://web.whatsapp.com/",
+    "Instagram": "https://www.instagram.com/",
+    "Facebook": "https://www.facebook.com/",
+    "Discord": "https://discord.com/",
+    "Контроль · Яндекс": "https://ya.ru/",
+}
+
+
+def https_check(url, port):
+    proxy = f"socks5h://127.0.0.1:{port}" if port else ""
+    args = ["curl", "-q", "--silent", "--show-error", "--proxy", proxy, "--noproxy", "",
+            "--connect-timeout", "5", "--max-time", "8", "--http1.1",
+            "--output", "/dev/null", "--write-out", "%{http_code} %{time_starttransfer}", url]
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=10)
+        if proc.returncode:
+            error = {6: "DNS", 7: "Нет связи", 28: "Таймаут", 35: "TLS",
+                     52: "Пустой ответ", 56: "Обрыв", 60: "Сертификат",
+                     97: "SOCKS5"}.get(proc.returncode, f"curl {proc.returncode}")
+            if proc.returncode == 97 and "(4)" in proc.stderr:
+                error = "DNS / сеть"
+            return error, False, proc.returncode in (28, 35, 52, 56)
+        code, elapsed = proc.stdout.split()
+        ms = round(float(elapsed.replace(",", ".")) * 1000)
+        return f"{code} · {ms} мс", code.startswith("2"), False
+    except subprocess.TimeoutExpired:
+        return "Таймаут", False, True
+    except (OSError, ValueError):
+        return "Ошибка curl", False, False
+
+
+def compare_site(url, port, auto, direct, cancelled, request=https_check):
+    if cancelled.is_set():
+        return None
+    baseline = request(url, 0)[0] if direct else "—"
+    for attempt in range(1, 5 if auto else 2):
+        if cancelled.is_set():
+            return None
+        result, ok, retry = request(url, port)
+        if not retry:
+            break
+    return baseline, result, attempt, ok
+
+
 def firefox(port):
     binary = shutil.which("firefox")
     if not binary:
@@ -146,8 +200,13 @@ def amount(n):
 
 def window(core, testing=False):
     import gi
-    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, GLib, Gtk
+
+    loop = GLib.MainLoop()
+    display = Gdk.Display.get_default()
+
     css = Gtk.CssProvider()
     css.load_from_data(b"""
         #title {font-size:23px; font-weight:bold;}
@@ -159,40 +218,58 @@ def window(core, testing=False):
         #card {background:alpha(@theme_fg_color,0.045); border-radius:12px; padding:16px;}
         button {padding:8px 13px; border-radius:8px;}
     """)
-    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 600)
+    Gtk.StyleContext.add_provider_for_display(display, css, 600)
+
     win = Gtk.Window(title="GoyDPI · Rust")
-    win.set_default_size(520, -1)
-    win.set_position(Gtk.WindowPosition.CENTER)
-    win.set_icon_from_file(str(HERE / "icon.png"))
+    win.set_default_size(605, -1)
+    try:
+        win.set_icon_from_file(str(HERE / "icon.png"))
+    except Exception:
+        pass
+
     def box(vertical=False, spacing=10):
         return Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL,
                        spacing=spacing)
+
     def label(text, name="muted"):
         widget = Gtk.Label(label=text, xalign=0)
         widget.set_name(name)
         return widget
+
     def add(parent, widget, grow=False):
-        parent.pack_start(widget, grow, True, 0)
+        parent.append(widget)
+        if grow:
+            if parent.get_orientation() == Gtk.Orientation.VERTICAL:
+                widget.set_vexpand(True)
+            else:
+                widget.set_hexpand(True)
         return widget
+
     def button(parent, text, callback, grow=False):
         b = add(parent, Gtk.Button(label=text), grow)
         b.connect("clicked", callback)
         return b
 
     page = box(True, 16)
-    page.set_border_width(22)
-    win.add(page)
+    page.set_margin_top(22)
+    page.set_margin_bottom(22)
+    page.set_margin_start(22)
+    page.set_margin_end(22)
+    win.set_child(page)
+
     top = add(page, box())
     brand = add(top, box(True, 2), True)
     add(brand, label("GoyDPI", "title"))
     add(brand, label("Rust Core  " + core.version))
     status = add(top, label("●  Остановлен"))
+
     card = add(page, box(True, 12))
     card.set_name("card")
     header = add(card, box())
     addr = add(header, box(True, 4), True)
     add(addr, label("Локальный SOCKS5"))
     endpoint = add(addr, label("127.0.0.1:10808", "endpoint"))
+
     metrics = add(card, box())
     metrics.set_homogeneous(True)
     values = []
@@ -200,28 +277,58 @@ def window(core, testing=False):
         cell = add(metrics, box(True, 4), True)
         add(cell, label(name))
         values.append(add(cell, label("—", "metric")))
+
     fields = add(page, box())
     modes = add(fields, box(True, 5), True)
     add(modes, label("Стратегия"))
-    mode = add(modes, Gtk.ComboBoxText())
-    for key, title in PLANS.items():
-        mode.append(key, title)
-    mode.set_active_id("auto")
+    # Gtk.DropDown — современная замена Gtk.ComboBoxText
+    mode_model = Gtk.StringList.new(PLAN_LABELS)
+    mode = add(modes, Gtk.DropDown(model=mode_model))
+    mode.set_selected(PLAN_KEYS.index("auto"))
+
     ports = add(fields, box(True, 5))
     add(ports, label("Порт · 0 = авто"))
     port = add(ports, Gtk.SpinButton.new_with_range(0, 65535, 1))
     port.set_value(10808)
     port.set_numeric(True)
+
     actions = add(page, box())
     actions.set_homogeneous(True)
+
     note = add(page, label("Нажмите «Запустить», затем откройте тестовый Firefox."))
-    note.set_line_wrap(True)
+    note.set_wrap(True)
     note.set_max_width_chars(55)
     note.set_lines(3)
     note.set_size_request(-1, 48)
+
+    cancel = threading.Event()
+    add(page, label("Auto запоминает результат TLS на 15 минут. Смена — со следующего подключения.")).set_wrap(True)
+    compare = add(page, Gtk.CheckButton(label="Сравнить с прямыми запросами без SOCKS5"))
+    compare.set_tooltip_text("Прямые запросы видны вашей сети. Используется обычный маршрут ОС.")
+    grid = add(page, Gtk.Grid(column_spacing=14, row_spacing=5))
+    rows = {}
+    for y, site in enumerate(["Сервис", *SITES]):
+        row = []
+        for x, title in enumerate([site, "Напрямую", "Через ядро", "Попытка"]):
+            cell = label(title if not y or not x else "—", "muted" if not y else "cell")
+            cell.set_hexpand(x < 3)
+            if y:
+                cell.set_tooltip_text(SITES[site])
+            grid.attach(cell, x, y, 1, 1)
+            row.append(cell)
+        if y:
+            rows[site] = row[1:]
+    grid.set_visible(False)
+
     running = busy = closing = browser = checking = False
     last_plan = "auto"
     generation = 0
+
+    def current_plan():
+        return PLAN_KEYS[mode.get_selected()]
+
+    def select_plan(key):
+        mode.set_selected(PLAN_KEYS.index(key))
 
     def info(message, bad=False):
         note.set_name("error" if bad else "muted")
@@ -233,7 +340,8 @@ def window(core, testing=False):
         toggle.set_label("Остановить" if running else "Запустить")
         toggle.set_sensitive(not busy)
         port.set_sensitive(not running and not busy)
-        mode.set_sensitive(not busy)
+        mode.set_sensitive(not busy and not checking)
+        compare.set_sensitive(not checking and not busy)
         copy.set_sensitive(running and not busy)
         test.set_sensitive(running and not busy and not checking)
         launch.set_sensitive(running and not busy and not browser)
@@ -245,7 +353,7 @@ def window(core, testing=False):
         nonlocal running, busy
         running = busy = False
         if closing:
-            Gtk.main_quit()
+            loop.quit()
             return False
         update()
         if rc:
@@ -254,6 +362,7 @@ def window(core, testing=False):
 
     def stop():
         nonlocal busy, generation
+        cancel.set()
         generation += 1
         busy = True
         update()
@@ -267,7 +376,8 @@ def window(core, testing=False):
             return
         try:
             port.update()
-            last_plan = mode.get_active_id()
+            grid.set_visible(False)
+            last_plan = current_plan()
             core.apply(last_plan, port.get_value_as_int())
             running = True
             update()
@@ -276,16 +386,18 @@ def window(core, testing=False):
         except (RuntimeError, ValueError) as error:
             info(str(error), True)
 
-    def change(_):
+    def change(*_):
         nonlocal last_plan
-        if not running or busy or mode.get_active_id() == last_plan:
+        plan = current_plan()
+        if not running or busy or plan == last_plan:
             return
         try:
-            core.apply(mode.get_active_id(), core.port(), True)
-            last_plan = mode.get_active_id()
+            core.apply(plan, core.port(), True)
+            last_plan = plan
+            grid.set_visible(False)
             info("Стратегия изменена для новых соединений.")
         except RuntimeError as error:
-            mode.set_active_id(last_plan)
+            select_plan(last_plan)
             info(str(error), True)
 
     def refresh():
@@ -296,91 +408,144 @@ def window(core, testing=False):
             else:
                 s = core.stats()
                 if s:
-                    for widget, text in zip(values, [str(s.active), amount(s.tcp_down+s.udp_down),
-                                                     amount(s.tcp_up+s.udp_up)]):
+                    for widget, text in zip(values, [str(s.active), amount(s.tcp_down + s.udp_down),
+                                                     amount(s.tcp_up + s.udp_up)]):
                         widget.set_text(text)
         return True
 
     def run_task(is_browser):
-        nonlocal browser, checking
+        nonlocal browser, checking, cancel
         current = generation
         number = core.port()
+        direct = compare.get_active()
+        auto = last_plan == "auto"
         if is_browser:
             browser = True
-            info("Откройте сайт в отдельном окне Firefox. Закройте его перед сменой порта.")
+            info("Откройте сайт в отдельном окне Firefox.")
         else:
             checking = True
-            info("Проверяю локальную передачу через SOCKS5…")
+            cancel = threading.Event()
+            grid.set_visible(True)
+            for left, right, count in rows.values():
+                left.set_text("…" if direct else "—")
+                right.set_name("cell")
+                right.set_text("…")
+                count.set_text("—")
+            info("Проверяю HTTPS через SOCKS5. Время указано до первого байта.")
+        token = cancel
         update()
-        def done(error):
+
+        def show(site, result):
+            if current == generation and result:
+                baseline, value, attempts, ok = result
+                left, right, count = rows[site]
+                left.set_text(baseline)
+                right.set_text(value)
+                right.set_name("live" if ok else "error")
+                count.set_text(str(attempts))
+            return False
+
+        def done(message, bad=False):
             nonlocal checking, browser
             if is_browser:
                 browser = False
             else:
                 checking = False
             if current == generation:
-                info(error or ("Тестовый Firefox закрыт." if is_browser else
-                               "SOCKS5 передал данные в обе стороны. Проверка локальная."), bool(error))
+                info(message, bad)
             update()
             return False
+
         def worker():
             try:
-                (firefox if is_browser else probe)(number)
-                GLib.idle_add(done, None)
+                if is_browser:
+                    firefox(number)
+                    GLib.idle_add(done, "Тестовый Firefox закрыт.")
+                    return
+                probe(number)
+                if testing:
+                    def mock(url, port):
+                        return "200 · 1 мс", True, False
+                    request = mock
+                else:
+                    request = https_check
+                passed = 0
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    jobs = {pool.submit(compare_site, url, number, auto, direct, token, request): site
+                            for site, url in SITES.items()}
+                    for job in as_completed(jobs):
+                        if token.is_set():
+                            for pending in jobs:
+                                pending.cancel()
+                            return
+                        result = job.result()
+                        if result:
+                            passed += int(result[3])
+                            GLib.idle_add(show, jobs[job], result)
+                GLib.idle_add(done, f"HTTP 2xx через ядро: {passed}/{len(SITES)}. Проверяются веб-адреса, без воспроизведения видео.")
             except Exception as error:
-                GLib.idle_add(done, str(error))
+                GLib.idle_add(done, str(error), True)
+            finally:
+                if not is_browser and token.is_set():
+                    GLib.idle_add(done, "Проверка отменена.")
+
         threading.Thread(target=worker, daemon=not is_browser).start()
 
     def clipboard(_):
-        clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-        clip.set_text("socks5h://" + endpoint.get_text(), -1)
-        clip.store()
+        display.get_clipboard().set("socks5h://" + endpoint.get_text())
         info("Адрес SOCKS5 скопирован.")
 
     def close(*_):
         nonlocal closing
         if browser:
-            info("Сначала закройте тестовое окно Firefox, чтобы удалить его временный профиль.", True)
+            info("Сначала закройте тестовое окно Firefox.", True)
             return True
         closing = True
         if not busy:
             if running:
                 stop()
             else:
-                Gtk.main_quit()
+                loop.quit()
         return True
 
     copy = button(header, "Копировать", clipboard)
     toggle = button(actions, "Запустить", switch, True)
-    toggle.get_style_context().add_class("suggested-action")
+    toggle.add_css_class("suggested-action")
     test = button(actions, "Проверить", lambda _: run_task(False), True)
+    test.set_tooltip_text("HTTPS: " + ", ".join(SITES))
     launch = button(actions, "Firefox ↗", lambda _: run_task(True), True)
     launch.set_tooltip_text("Открыть отдельный профиль Firefox через SOCKS5")
+
     port.connect("value-changed", lambda _: update())
-    mode.connect("changed", change)
-    win.connect("delete-event", close)
+    mode.connect("notify::selected", change)
+    win.connect("close-request", close)
+
     update()
-    win.show_all()
+    win.present()
     GLib.timeout_add(700, refresh)
+
     passed = []
     if testing:
         def exercise():
             port.set_value(0)
-            toggle.clicked()
-            mode.set_active_id("direct")
-            test.clicked()
+            toggle.emit("clicked")
+            select_plan("direct")
+            test.emit("clicked")
             return False
+
         def verify():
             if checking:
                 return True
-            if running and last_plan == "direct" and "обе стороны" in note.get_text():
+            if running and last_plan == "direct" and "8/8" in note.get_text():
                 passed.append(True)
             close()
             return False
+
         GLib.idle_add(exercise)
         GLib.timeout_add(250, verify)
-    Gtk.main()
-    win.destroy()
+
+    loop.run()
+
     if testing:
         if not passed or core.status() != 0:
             raise RuntimeError("GUI smoke test failed")
