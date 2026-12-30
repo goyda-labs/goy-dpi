@@ -30,6 +30,8 @@ import com.freeroot.zapret.data.repository.RoutingRuleRepositoryImpl
 import com.freeroot.zapret.data.repository.TachyonRepositoryImpl
 import com.freeroot.zapret.data.repository.TgWsProxyRepositoryImpl
 import com.freeroot.zapret.data.repository.ZapretRepositoryImpl
+import com.freeroot.zapret.engine.dpi.RustPreference
+import com.freeroot.zapret.engine.dpi.RustProxy
 import com.freeroot.zapret.engine.dpi.DpiEngineManager
 import com.freeroot.zapret.engine.dpi.CiadpiProcess
 import com.freeroot.zapret.engine.dpi.DnsWire
@@ -68,6 +70,15 @@ class ZapretVpnService : VpnService() {
     private var connectionJob: Job? = null
     private var stopping = false
     private val warpBackend by lazy { WarpBackend(this) }
+
+    private val rustProxy = RustProxy()
+    @Volatile private var rustSelected = false
+    private val proxyName get() = if (rustSelected) "Rust Auto" else "ByeDPI"
+    private val proxyPort get() = if (rustSelected) rustProxy.port else 10808
+    private fun proxyRunning() = if (rustSelected) rustProxy.running() else dpiEngineManager.isEngineRunning()
+    private fun stopRust() {
+        runCatching { rustProxy.stop() }.onFailure { Log.e(TAG, "Rust stop", it) }
+    }
 
     private val dpiEngineManager by lazy { DpiEngineManager(useNative = true, context = this) }
     private val tgWsProxyManager = TgWsProxyManager { socket -> protectSocket(socket) }
@@ -227,6 +238,11 @@ class ZapretVpnService : VpnService() {
                 val isTgProxyNeeded = mode in listOf(ConnectionMode.TG_WS_PROXY_ONLY, ConnectionMode.COMBINED_ALL)
                 val isVpnNeeded = mode in listOf(ConnectionMode.VPN_ONLY, ConnectionMode.VPN_WITH_ZAPRET, ConnectionMode.COMBINED_ALL)
 
+                // Rust Auto does not interpret ByeDPI flags or routing lists.
+                if (rustSelected) {
+                    Log.i(TAG, "Rust Auto: настройки движка применяются при переподключении")
+                    return@launch
+                }
                 // 1. Hot Reload DpiEngine
                 if (isZapretNeeded) {
                     val zProfile = resolveZapretProfile(zapretRepo)
@@ -338,6 +354,7 @@ class ZapretVpnService : VpnService() {
                 val modeFromIntent = modeName?.let { try { ConnectionMode.valueOf(it) } catch (_: Exception) { null } }
                 val activeModeFromConfig = appConfigRepo.activeConnectionMode.first()
                 val mode = modeFromIntent ?: connectionProfile?.mode ?: activeModeFromConfig
+                rustSelected = mode == ConnectionMode.ZAPRET_ONLY && RustPreference.enabled(this@ZapretVpnService)
                 activeConnectionMode = mode
                 activeProfileName = connectionProfile?.name ?: "Профиль Zapret"
 
@@ -472,8 +489,12 @@ class ZapretVpnService : VpnService() {
                     }
                 }
 
-                // Инициализация Zapret / Bye-DPI
-                if (isZapretNeeded) {
+                // Keep the selected engine fixed for the lifetime of this TUN.
+                if (rustSelected) {
+                    activeZapretProfile = null
+                    rustProxy.start()
+                    check(rustProxy.running()) { "Rust SOCKS5 не запущен" }
+                } else if (isZapretNeeded) {
                     val zProfile = resolveZapretProfile(zapretRepo)
                     activeZapretProfile = zProfile
                     val baseStrategy = if (zProfile != null) DpiStrategyParser.parse(zProfile) else DpiStrategy()
@@ -587,7 +608,7 @@ class ZapretVpnService : VpnService() {
               ipv4: 198.18.0.1
             socks5:
               address: 127.0.0.1
-              port: 10808
+              port: $proxyPort
               udp: udp
             misc:
               task-stack-size: 81920
@@ -597,7 +618,7 @@ class ZapretVpnService : VpnService() {
             listOfNotNull(DnsWire.ipv4Literal("1.1.1.1"), DnsWire.ipv4Literal("1.0.0.1"))
         }
         val builder = Builder()
-            .setSession("Zapret · ByeDPI")
+            .setSession("Zapret · $proxyName")
             .setMtu(1500)
             .addAddress("198.18.0.1", 30)
             .addRoute("0.0.0.0", 0)
@@ -607,11 +628,11 @@ class ZapretVpnService : VpnService() {
             (excludedApps + packageName).forEach { builder.addDisallowedApplication(it) }
         }
         servers.forEach { builder.addDnsServer(it) }
-        val descriptor = builder.establish() ?: error("Android не создал интерфейс ByeDPI")
+        val descriptor = builder.establish() ?: error("Android не создал интерфейс $proxyName")
         vpnInterface = descriptor
         byeDpiDns = servers
         TProxyService.TProxyStartService(config.absolutePath, descriptor.fd)
-        Log.i(TAG, "ByeDPI TUN запущен через SOCKS5 127.0.0.1:10808")
+        Log.i(TAG, "$proxyName TUN запущен через SOCKS5 127.0.0.1:$proxyPort")
     }
 
     @Synchronized
@@ -633,8 +654,8 @@ class ZapretVpnService : VpnService() {
         tunnelJob = serviceScope.launch {
             while (isActive) {
                 delay(1500)
-                if (!dpiEngineManager.isEngineRunning()) {
-                    stopVpn(ConnectionState.Error("Прокси ByeDPI остановился"))
+                if (!proxyRunning()) {
+                    stopVpn(ConnectionState.Error("Прокси $proxyName остановился"))
                     return@launch
                 }
                 val stats = TProxyService.TProxyGetStats() ?: continue
@@ -759,7 +780,7 @@ class ZapretVpnService : VpnService() {
             tunnelJob = null
 
             stopByeDpiTunnel()
-            dpiEngineManager.stop()
+            if (rustSelected) stopRust() else dpiEngineManager.stop()
             tgWsProxyManager.stop()
             runCatching { warpBackend.stop() }.onFailure { Log.e(TAG, "Не удалось остановить WARP", it) }
 
@@ -779,7 +800,7 @@ class ZapretVpnService : VpnService() {
     private fun getModeTitle(mode: ConnectionMode): String {
         return when (mode) {
             ConnectionMode.VPN_ONLY -> "Только WARP"
-            ConnectionMode.ZAPRET_ONLY -> "Только ByeDPI"
+            ConnectionMode.ZAPRET_ONLY -> "Только $proxyName"
             ConnectionMode.TG_WS_PROXY_ONLY -> "Telegram Proxy"
             ConnectionMode.VPN_WITH_ZAPRET -> "VPN + ByeDPI"
             ConnectionMode.COMBINED_ALL -> "Всё включено"
@@ -790,7 +811,10 @@ class ZapretVpnService : VpnService() {
         serviceScope.cancel()
         unregisterNetworkCallback()
         stopByeDpiTunnel()
-        dpiEngineManager.stop()
+        if (rustSelected) {
+            // JNI shutdown can wait for DNS. Never block Android's main thread.
+            CoroutineScope(Dispatchers.IO).launch { stopRust() }
+        } else dpiEngineManager.stop()
         tgWsProxyManager.stop()
         runCatching { warpBackend.stop() }
         instance = null
@@ -824,8 +848,8 @@ class ZapretVpnService : VpnService() {
                 it.dpiEngineManager.isEngineRunning() } == true
 
         internal fun byeDpiDiagnosticPort(): Int? = instance
-            ?.takeIf { it.activeConnectionMode == ConnectionMode.ZAPRET_ONLY && it.dpiEngineManager.isEngineRunning() }
-            ?.let { 10808 }
+            ?.takeIf { it.activeConnectionMode == ConnectionMode.ZAPRET_ONLY && it.proxyRunning() }
+            ?.proxyPort
 
         internal fun byeDpiDiagnosticDns(): List<InetAddress> = instance?.byeDpiDns.orEmpty()
 

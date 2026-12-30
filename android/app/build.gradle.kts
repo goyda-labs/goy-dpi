@@ -5,7 +5,12 @@ plugins {
     alias(libs.plugins.jetbrains.kotlin.plugin.serialization)
 }
 
+val withRust = providers.gradleProperty("goydpiRust").orNull == "true"
+
 android {
+    sourceSets.getByName("main").kotlin.srcDir(
+        if (withRust) "src/rustEnabled/kotlin" else "src/rustDisabled/kotlin"
+    )
     namespace = "com.freeroot.zapret"
     compileSdk {
         version = release(37)
@@ -49,6 +54,11 @@ android {
 }
 
 dependencies {
+    if (withRust) {
+        val aar = rootProject.file("../rust-core/target/kotlin/goydpi-core.aar")
+        check(aar.isFile) { "Build or extract goydpi-core.aar into rust-core/target/kotlin first" }
+        implementation(files(aar))
+    }
     implementation("com.zaneschepke:amneziawg-android:2.3.7")
     implementation("com.zaneschepke:hevtunnel:1.0.1")
     implementation("org.conscrypt:conscrypt-android:2.10.0")

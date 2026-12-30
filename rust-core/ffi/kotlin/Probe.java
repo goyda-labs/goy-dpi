@@ -15,6 +15,7 @@ public final class Probe extends Instrumentation {
         Bundle result = new Bundle();
         try {
             SmokeKt.main();
+            org.goydpi.core.ClientSmokeKt.testClientProxy();
             result.putString("goydpi", "PASS");
             finish(-1, result);
         } catch (Throwable failure) {

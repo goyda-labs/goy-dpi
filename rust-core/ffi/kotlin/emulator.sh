@@ -40,12 +40,13 @@ emulator -avd probe -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim \
     -gpu swiftshader_indirect -camera-back none -camera-front none -accel on >"$work/boot.log" 2>&1 &
 pid=$!
 export ANDROID_SERIAL=emulator-5554
-cp Probe.java Smoke.kt "$work/"
+cp Probe.java Smoke.kt ClientSmoke.kt "$work/"
+cp "$GITHUB_WORKSPACE/android/app/src/rustEnabled/kotlin/RustProxy.kt" "$work/"
 cd "$work"
 aar=$(find "$GITHUB_WORKSPACE/aar" -name goydpi-core.aar -print -quit)
 unzip -q "$aar" classes.jar "jni/$abi/*"
 mv jni lib
-kotlinc Smoke.kt -classpath classes.jar -jvm-target 1.8 -include-runtime -d test.jar
+kotlinc Smoke.kt RustProxy.kt ClientSmoke.kt -classpath classes.jar -jvm-target 1.8 -include-runtime -d test.jar
 javac --release 11 -classpath "$lib:classes.jar:test.jar" -d classes Probe.java
 "$bt/d8" --min-api 28 --lib "$lib" --output dex classes.jar test.jar classes/org/goydpi/probe/Probe.class
 cat >AndroidManifest.xml <<'XML'

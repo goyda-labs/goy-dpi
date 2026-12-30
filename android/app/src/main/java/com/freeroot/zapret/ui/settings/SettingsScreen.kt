@@ -75,6 +75,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.freeroot.zapret.data.repository.AppThemeMode
+import com.freeroot.zapret.engine.dpi.RustPreference
+import com.freeroot.zapret.engine.dpi.RustProxy
 import com.freeroot.zapret.engine.tg.TgDomainCodec
 import com.freeroot.zapret.engine.vpn.WarpGenerationState
 import com.freeroot.zapret.engine.vpn.WarpGenerator
@@ -389,6 +391,25 @@ fun SettingsScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (RustProxy.available) {
+                    var rust by remember { mutableStateOf(RustPreference.enabled(context)) }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Rust Auto · экспериментальный", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Заменяет движок в режиме «Только ByeDPI» после переподключения. " +
+                                    "Сохраняет выбор приложений. Флаги и списки доменов/IP ByeDPI не применяются.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Switch(checked = rust, onCheckedChange = {
+                            RustPreference.set(context, it)
+                            rust = it
+                        })
+                    }
+                    HorizontalDivider()
                 }
 
                 Row(
