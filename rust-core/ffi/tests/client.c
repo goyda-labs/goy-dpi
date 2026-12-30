@@ -11,6 +11,11 @@ int main(void) {
     assert(report && strstr(report, "\"schema\":1"));
     assert(goydpi_v1_validate_profile(profile, sizeof profile - 1) == GOYDPI_OK);
     assert(goydpi_v1_validate_profile(NULL, 0) == GOYDPI_NULL);
+    assert(goydpi_v1_start(profile, sizeof profile - 1) == GOYDPI_OK);
+    assert(goydpi_v1_status() == GOYDPI_RUNNING);
+    assert(goydpi_v1_port() != 0);
+    assert(goydpi_v1_stop() == GOYDPI_OK);
+    assert(goydpi_v1_status() == GOYDPI_STOPPED);
     puts("PASS: C header and dynamic linking");
     return 0;
 }

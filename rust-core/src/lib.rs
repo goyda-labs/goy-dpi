@@ -453,6 +453,18 @@ pub fn serve_limited(
     split: Split,
     limit: usize,
 ) -> io::Result<()> {
+    run_server(listener, policy, split, limit, None)
+}
+
+struct Control {
+    ready: std::sync::mpsc::Sender<()>,
+    stop: tokio::sync::oneshot::Receiver<()>,
+}
+
+fn run_server(
+    listener: TcpListener, policy: Policy, split: Split, limit: usize,
+    control: Option<Control>,
+) -> io::Result<()> {
     if !(1..=ServeConfig::MAX_SESSIONS).contains(&limit) || !listener.local_addr()?.ip().is_loopback() {
         return Err(invalid());
     }
@@ -480,8 +492,24 @@ pub fn serve_limited(
     let mut batch = 0usize;
     let policy = Arc::new(policy);
     let slots = Arc::new(());
-    for incoming in listener.incoming() {
-        let stream = incoming?;
+    let mut accept = match control {
+        Some(Control { ready, mut stop }) => {
+            listener.set_nonblocking(true)?;
+            let runtime = &runtimes[0];
+            let _guard = runtime.enter();
+            let socket = tokio::net::TcpListener::from_std(listener)?;
+            ready.send(()).map_err(|_| invalid())?;
+            Box::new(move || runtime.block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = &mut stop => Ok(None),
+                    result = socket.accept() => Ok(Some(result?.0.into_std()?)),
+                }
+            })) as Box<dyn FnMut() -> io::Result<Option<TcpStream>> + '_>
+        }
+        None => Box::new(move || Ok(Some(listener.accept()?.0))),
+    };
+    while let Some(stream) = accept()? {
         let active = Arc::strong_count(&slots) - 1;
         if active >= limit {
             continue;

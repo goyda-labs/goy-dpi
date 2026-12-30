@@ -34,17 +34,78 @@ pub extern "C" fn goydpi_v1_capabilities() -> *const c_char {
 /// bytes, unchanged until return. No pointer is retained.
 #[no_mangle]
 pub unsafe extern "C" fn goydpi_v1_validate_profile(data: *const u8, len: usize) -> i32 {
+    unsafe { with_profile(data, len, |_| 0) }
+}
+
+unsafe fn with_profile(data: *const u8, len: usize, apply: fn(goydpi_core::ServeConfig) -> i32) -> i32 {
     if data.is_null() { return 1; }
     if len > api::MAX_PROFILE_BYTES { return 2; }
     catch_unwind(|| {
         // SAFETY: caller guarantees the buffer lifetime and size. Length is bounded.
         let bytes = unsafe { std::slice::from_raw_parts(data, len) };
         match api::validate_profile(bytes) {
-            Ok(_) => 0,
+            Ok(config) => apply(config),
             Err(ProfileError::TooLarge) => 2,
             Err(ProfileError::Encoding) => 3,
             Err(ProfileError::Invalid(_)) => 4,
             Err(ProfileError::Unsupported(_)) => 5,
         }
     }).unwrap_or(255)
+}
+
+use std::{io::ErrorKind, sync::Mutex};
+
+static SERVER: Mutex<Option<api::Server>> = Mutex::new(None);
+
+/// # Safety
+/// Same buffer contract as goydpi_v1_validate_profile.
+#[no_mangle]
+pub unsafe extern "C" fn goydpi_v1_start(data: *const u8, len: usize) -> i32 {
+    // SAFETY: caller provides the immutable profile for the duration of this call.
+    unsafe { with_profile(data, len, start) }
+}
+
+fn start(config: goydpi_core::ServeConfig) -> i32 {
+    let Ok(mut slot) = SERVER.lock() else { return 255 };
+    if slot.is_some() { return 6; }
+    match api::Server::start(config, goydpi_core::Policy::default()) {
+        Ok(server) => {
+            *slot = Some(server);
+            0
+        }
+        Err(e) if e.kind() == ErrorKind::AddrInUse => 7,
+        Err(e) if e.kind() == ErrorKind::Unsupported => 8,
+        Err(_) => 9,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn goydpi_v1_stop() -> i32 {
+    catch_unwind(|| {
+        let Ok(mut slot) = SERVER.lock() else { return 255 };
+        match slot.take().map(api::Server::stop) {
+            Some(Err(_)) => 9,
+            _ => 0,
+        }
+    }).unwrap_or(255)
+}
+
+#[no_mangle]
+pub extern "C" fn goydpi_v1_status() -> i32 {
+    catch_unwind(|| {
+        let Ok(slot) = SERVER.lock() else { return 255 };
+        match slot.as_ref() {
+            None => 0,
+            Some(server) if server.is_running() => 1,
+            Some(_) => 2,
+        }
+    }).unwrap_or(255)
+}
+
+#[no_mangle]
+pub extern "C" fn goydpi_v1_port() -> u16 {
+    catch_unwind(|| {
+        let Ok(slot) = SERVER.lock() else { return 0 };
+        slot.as_ref().filter(|s| s.is_running()).map_or(0, api::Server::port)
+    }).unwrap_or(0)
 }
