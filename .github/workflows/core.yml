@@ -65,6 +65,19 @@ jobs:
             rust-core/target/release/libgoydpi_ffi.dylib
             rust-core/target/release/goydpi_ffi.dll
             rust-core/target/release/goydpi_ffi.dll.lib
+      - name: Build .NET Framework adapter and test Windows DLL
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./ffi/csharp/build.ps1
+      - uses: actions/upload-artifact@v6
+        if: runner.os == 'Windows'
+        with:
+          name: goydpi-csharp-windows-x64
+          path: |
+            rust-core/target/csharp-x64/GoyDpi.Native.dll
+            rust-core/target/csharp-x64/goydpi_ffi.dll
+            rust-core/target/csharp-x64/README.md
+          if-no-files-found: error
       - name: Compare native catalog with Python
         shell: bash
         run: |
