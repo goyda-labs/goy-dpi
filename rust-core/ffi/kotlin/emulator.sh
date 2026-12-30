@@ -29,10 +29,13 @@ case "$1" in
 esac
 echo "Testing $image"
 abi=${image##*;}
-sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' emulator "$image"
-bt="$sdk/build-tools/35.0.0"
+sdkmanager --install 'platforms;android-35' 'build-tools;36.0.0' emulator "$image"
+bt="$sdk/build-tools/36.0.0"
 lib="$sdk/platforms/android-35/android.jar"
 echo no | avdmanager create avd --name probe --package "$image" --force
+# The TV image imports the host public key during boot.
+adb start-server
+test -s "$HOME/.android/adbkey.pub"
 emulator -avd probe -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim \
     -gpu swiftshader_indirect -camera-back none -camera-front none -accel on >"$work/boot.log" 2>&1 &
 pid=$!
