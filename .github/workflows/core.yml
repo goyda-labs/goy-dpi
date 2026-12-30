@@ -45,6 +45,27 @@ jobs:
             rust-core/target/kotlin/goydpi-core.aar
             rust-core/ffi/kotlin/README.md
           if-no-files-found: error
+  android-runtime:
+    needs: android-adapter
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [phone, tv]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: goydpi-android-aar
+          path: aar
+      - name: Run Kotlin smoke test on Android
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          bash rust-core/ffi/kotlin/emulator.sh "${{ matrix.device }}"
   verify:
     strategy:
       fail-fast: false
@@ -66,6 +87,9 @@ jobs:
       - run: cargo build --release --offline --locked
       - run: cargo test --offline --locked
       - run: python ffi/tests/abi.py
+      - name: Test Swift adapter on Linux
+        if: runner.os == 'Linux'
+        run: bash ffi/swift/test.sh
       - name: Compile C header and load shared library
         if: runner.os == 'Linux'
         run: |

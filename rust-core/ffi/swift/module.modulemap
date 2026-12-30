@@ -1,0 +1,5 @@
+module CGoyDpi {
+    header "../include/goydpi.h"
+    link "goydpi_ffi"
+    export *
+}
