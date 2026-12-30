@@ -5,7 +5,10 @@ src=ffi/kotlin
 out=$PWD/target/kotlin
 mkdir -p "$out"
 flags=(-std=c11 -Wall -Wextra -Werror -fPIC -shared -Iffi/include -Wl,-z,defs)
-kotlinc "$src/GoyDpi.kt" -jvm-target 1.8 -d "$out/classes.jar"
+# Match the Android client's Kotlin baseline even when the runner upgrades kotlinc.
+kotlinc "$src/GoyDpi.kt" -language-version 2.2 -api-version 2.2 -jvm-target 1.8 -d "$out/classes.jar"
+javap -v -classpath "$out/classes.jar" org.goydpi.core.GoyDpi > "$out/metadata.txt"
+grep -E 'mv=\[2, *2, *[0-9]+\]' "$out/metadata.txt"
 kotlinc "$src/Smoke.kt" -jvm-target 1.8 -classpath "$out/classes.jar" -include-runtime -d "$out/test.jar"
 cargo build --release --locked -p goydpi-ffi
 cc "${flags[@]}" -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" "$src/bridge.c" \

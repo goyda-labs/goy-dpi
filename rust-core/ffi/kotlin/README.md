@@ -34,7 +34,7 @@ try {
 записей при переполнении очереди из 256 событий. В stats и pollEvent
 значение value доступно только при OK.
 
-Сборка на Linux x64 из rust-core требует rustup, JDK с JAVA_HOME, kotlinc,
+Сборка на Linux x64 из rust-core требует rustup, JDK с JAVA_HOME, kotlinc с поддержкой Kotlin 2.2,
 cc, zip, unzip и Android NDK с ANDROID_NDK_HOME. Запустите
 `bash ffi/kotlin/build.sh`. Результат в target/kotlin/goydpi-core.aar.
 Вариант с аргументом host проверяет только JNI на Linux JVM с -Xcheck:jni.
