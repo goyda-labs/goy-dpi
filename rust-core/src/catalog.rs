@@ -1,6 +1,6 @@
 //! Offline audit of numeric split fragments. Never run or install input.
 use crate::Split;
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, fs::File, io::Read, path::Path};
 
 const LIMIT: usize = 2_000_000;
 
@@ -77,6 +77,37 @@ struct Group {
     status: &'static str,
     blocks: usize,
     matched: usize,
+    reasons: BTreeSet<&'static str>,
+}
+
+// Normalize only literal executable paths. Never evaluate shell syntax.
+fn launcher_path(word: &str) -> &str {
+    let path = word.strip_prefix('"').and_then(|w| w.strip_suffix('"')).unwrap_or(word);
+    if path.starts_with('-') || !path.bytes().all(|b| b.is_ascii_alphanumeric()
+        || matches!(b, b'/' | b'\\' | b':' | b'.' | b'_' | b'-')) {
+        return word;
+    }
+    let base = path.rsplit(['/', '\\']).next().unwrap_or(word);
+    if base.starts_with('-') || base.is_empty() { word } else { base }
+}
+
+fn explain(block: &[&str], error: &str, reasons: &mut BTreeSet<&'static str>) {
+    reasons.insert(reason_code(error));
+    for arg in block {
+        let key = arg.split('=').next().unwrap_or_default();
+        let tag = match key {
+            "--qnum" | "--debug" | "--port" | "--bind-addr" => "runtime_options",
+            "--lua-init" => "lua_setup",
+            "--lua-desync" if !arg.starts_with("--lua-desync=multisplit:pos=") => "lua_action",
+            "--dpi-desync" if *arg != "--dpi-desync=multisplit" => "desync_action",
+            "--fake" | "--disorder" | "--tlsrec" | "--auto" => "additional_actions",
+            k if k.starts_with("--filter-") || k.starts_with("--hostlist")
+                || k.starts_with("--ipset") => "traffic_selection",
+            _ => continue,
+        };
+        reasons.insert(tag);
+    }
+    if block[0].eq_ignore_ascii_case("start") { reasons.insert("shell_wrapper"); }
 }
 
 // A launcher from a different dialect must not silently change semantics.
@@ -135,29 +166,36 @@ fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory, stri
             }
             if chunk.is_empty() { return Ok(()); }
             if strict {
-                let tokens: Vec<_> = chunk.split_whitespace().collect();
+                let mut tokens: Vec<_> = chunk.split_whitespace().collect();
+                let mut reasons = BTreeSet::new();
                 let mut blocks = 0;
                 let mut matched = 0;
                 let mut single = None;
                 let mut malformed = false;
                 let mut mismatch = false;
-                for block in tokens.split(|t| *t == "--new") {
+                for block in tokens.split_mut(|t| *t == "--new") {
                     result.count += 1;
                     if result.count > 20000 { return Err("too many fragments"); }
                     if block.is_empty() {
                         malformed = true;
+                        reasons.insert("empty_block");
                         continue;
                     }
                     blocks += 1;
-                    if let Ok((kind, plan)) = compile(block) {
-                        if compatible_launcher(block, kind) {
+                    block[0] = launcher_path(block[0]);
+                    match compile(block) {
+                        Ok((kind, plan)) if compatible_launcher(block, kind) => {
                             matched += 1;
                             single = Some((kind, plan));
-                        } else {
-                            mismatch = true;
                         }
+                        Ok(_) => {
+                            mismatch = true;
+                            reasons.insert("dialect_mismatch");
+                        }
+                        Err(error) => explain(block, error, &mut reasons),
                     }
                 }
+                if blocks > 1 { reasons.insert("multiple_blocks"); }
                 let origin = Origin { source, line: start, fragment: 1 };
                 let status = if malformed { "malformed" }
                     else if mismatch { "dialect_mismatch" }
@@ -171,7 +209,7 @@ fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory, stri
                 } else {
                     result.rejected.push((origin, status));
                 }
-                result.groups.push(Group { source, line: start, status, blocks, matched });
+                result.groups.push(Group { source, line: start, status, blocks, matched, reasons });
                 return Ok(());
             }
             if markdown && !candidate(chunk) { return Ok(()); }
@@ -335,16 +373,19 @@ pub fn compatibility(paths: &[&str]) -> Result<String, Box<dyn std::error::Error
 pub fn strategy_audit(paths: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
     let inv = read_inventory(paths, true)?;
     let mut counts = BTreeMap::new();
+    let mut totals = BTreeMap::new();
     let mut rows = Vec::new();
     for g in &inv.groups {
         *counts.entry(g.status).or_insert(0usize) += 1;
+        for &code in &g.reasons { *totals.entry(code).or_insert(0usize) += 1; }
+        let codes = g.reasons.iter().map(|code| format!(r#""{code}""#)).collect::<Vec<_>>().join(",");
         rows.push(format!(
-            r#"{{"source":{},"line":{},"status":"{}","blocks":{},"matched":{}}}"#,
-            g.source, g.line, g.status, g.blocks, g.matched
+            r#"{{"source":{},"line":{},"status":"{}","blocks":{},"matched":{},"reasons":[{}]}}"#,
+            g.source, g.line, g.status, g.blocks, g.matched, codes
         ));
     }
     Ok(format!(
-        r#"{{"schema":1,"scope":"commands","commands":{},"unique_plans":{},"counts":{{{}}},"rows":[{}]}}"#,
-        rows.len(), inv.plans.len(), object(counts.into_iter()), rows.join(",")
+        r#"{{"schema":1,"scope":"commands","commands":{},"unique_plans":{},"counts":{{{}}},"reasons":{{{}}},"rows":[{}]}}"#,
+        rows.len(), inv.plans.len(), object(counts.into_iter()), object(totals.into_iter()), rows.join(",")
     ))
 }

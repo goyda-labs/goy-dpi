@@ -57,7 +57,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert data["commands"] == 8 and data["unique_plans"] == 2
     assert data["counts"] == dict(single=3, partial=1, multiple=1, malformed=1,
                                 unsupported=1, dialect_mismatch=1)
-    assert data["rows"][2] == dict(source=1, line=3, status="partial", blocks=2, matched=1)
+    assert data["rows"][2] == dict(source=1, line=3, status="partial", blocks=2, matched=1,
+                                   reasons=["multiple_blocks", "unsupported_options"])
     assert data["rows"][-1]["line"] == 8
     assert "private-source" not in str(data) and "secret-value" not in str(data)
     cli("catalog-build-strict", db, path)
@@ -70,3 +71,31 @@ with tempfile.TemporaryDirectory() as tmp:
                               capture_output=True, timeout=15).returncode != 0
         assert cli("catalog-list", db) == before
 print("PASS: whole commands, strict deduplication and preservation on rejection")
+
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)/"inputs.txt"
+    path.write_text(r"""./ciadpi -s1
+/usr/bin/tpws --split-pos=1
+"C:\bin\winws.exe" --dpi-desync=multisplit --dpi-desync-split-pos=1
+.\winws2.exe --lua-desync=multisplit:pos=1
+start ciadpi -s1
+$PRIVATE/ciadpi -s1
+./-s1
+/bin/nfqws -s1
+--filter-tcp=443 --hostlist=PRIVATE --lua-init=PRIVATE --lua-desync=unknown
+--qnum=1 --debug --dpi-desync=unknown
+--auto=unknown --fake 1
+-s0
+""", encoding="utf-8")
+    result = json.loads(cli("strategy-audit", path))
+    assert result["counts"] == dict(single=4, unsupported=7, dialect_mismatch=1)
+    assert result["unique_plans"] == 1
+    assert "PRIVATE" not in str(result)
+    assert result["reasons"] == dict(shell_wrapper=1, unsupported_options=6,
+        dialect_mismatch=1, traffic_selection=1, lua_setup=1, lua_action=1,
+        runtime_options=1, desync_action=1, additional_actions=1, out_of_range=1)
+    for code, count in result["reasons"].items():
+        assert sum(code in r["reasons"] for r in result["rows"]) == count
+    cli("catalog-build-strict", Path(tmp)/"db", path)
+    assert "split:1 refs=4" in cli("catalog-list", Path(tmp)/"db")
+print("PASS: launcher paths, four dialects, diagnostic counts and redaction")
