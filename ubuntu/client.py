@@ -531,18 +531,20 @@ def window(core, testing=False):
             toggle.emit("clicked")
             select_plan("direct")
             test.emit("clicked")
+            GLib.timeout_add(250, verify)
             return False
 
         def verify():
             if checking:
                 return True
-            if running and last_plan == "direct" and "8/8" in note.get_text():
+            if running and last_plan == "direct" and f"{len(SITES)}/{len(SITES)}" in note.get_text():
                 passed.append(True)
+            else:
+                print("GUI failure:", running, last_plan, note.get_text(), flush=True)
             close()
             return False
 
         GLib.idle_add(exercise)
-        GLib.timeout_add(250, verify)
 
     loop.run()
 
