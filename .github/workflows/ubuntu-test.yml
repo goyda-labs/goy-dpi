@@ -1,0 +1,27 @@
+name: Ubuntu GTK client
+on:
+  workflow_dispatch:
+  push:
+    paths: ['ubuntu/**', '.github/workflows/ubuntu-test.yml', 'rust-core/src/**', 'rust-core/ffi/src/**', 'rust-core/Cargo.*']
+  pull_request:
+    paths: ['ubuntu/**', '.github/workflows/ubuntu-test.yml', 'rust-core/src/**', 'rust-core/ffi/src/**', 'rust-core/Cargo.*']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0 xvfb xauth
+      - run: cargo fetch --manifest-path rust-core/Cargo.toml --locked
+      - run: bash ubuntu/build.sh --test-ui
+      - uses: actions/upload-artifact@v6
+        with:
+          name: goydpi-test-ubuntu-amd64
+          path: ubuntu/dist/
+          if-no-files-found: error
