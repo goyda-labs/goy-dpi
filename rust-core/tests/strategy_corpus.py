@@ -73,6 +73,44 @@ def check_ffi(exe, command, rejected):
         raise AssertionError("coverage differs between CLI and ABI")
 
 
+def check_conditions(exe, root, ffi):
+    def run(*args, reject=False):
+        result = subprocess.run([exe, *args], capture_output=True, timeout=15)
+        if reject:
+            if result.returncode != 1 or result.stdout:
+                raise AssertionError(f"unexpected result for {args[0]}")
+        else:
+            result.check_returncode()
+        return result.stdout.strip()
+
+    source = root / "input.txt"
+    db = root / "db"
+    source.write_text("ciadpi -s1\n", encoding="utf-8")
+    run("catalog-build-strict", db, source)
+    initial = run("catalog-list", db)
+    rows = Path(__file__).with_name("conditional.tsv").read_text(encoding="utf-8").splitlines()
+    if len(rows) != 8:
+        raise AssertionError("incomplete conditional corpus")
+    for line in rows:
+        command, port, expected = line.split("\t")
+        rejected = expected == "reject"
+        if ffi:
+            check_ffi(exe, command, rejected)
+        source.write_text(command + "\n", encoding="utf-8")
+        run("catalog-build-strict", db, source, reject=True)
+        if run("catalog-list", db) != initial:
+            raise AssertionError("conditional import changed active plans")
+        before = (db / "preview.v1").read_bytes() if rejected else None
+        run("preview-save", db, command, reject=rejected)
+        report = run("strategy-preview", port, command, reject=rejected)
+        if rejected:
+            if (db / "preview.v1").read_bytes() != before:
+                raise AssertionError("invalid command changed snapshot")
+        elif report != expected.encode() or run("preview-load", db, port) != report:
+            raise AssertionError(f"unexpected selection on port {port}")
+    print("PASS: 8 conditional cases, priority, snapshots and strict catalog isolation")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("exe", type=Path)
@@ -81,6 +119,7 @@ def main():
     args = parser.parse_args()
     corpus = json.loads(Path(__file__).with_name("strategy_cases.json").read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory() as tmp:
+        check_conditions(args.exe.resolve(), Path(tmp), args.ffi)
         for group in (["local", "archive"] if args.archive else ["local"]):
             counts = Counter()
             for source in corpus[group]:

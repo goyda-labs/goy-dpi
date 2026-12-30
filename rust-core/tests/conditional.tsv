@@ -1,0 +1,8 @@
+--filter-tcp=10-20 --lua-desync=multisplit:pos=1 --new --filter-tcp=15-25 --lua-desync=multisplit:pos=2	15	{"schema":1,"scope":"tcp_preview","selected":{"block":1,"plan":"split:1"},"other_matches":[2]}
+--filter-tcp=15-25 --lua-desync=multisplit:pos=2 --new --filter-tcp=10-20 --lua-desync=multisplit:pos=1	15	{"schema":1,"scope":"tcp_preview","selected":{"block":1,"plan":"split:2"},"other_matches":[2]}
+--filter-tcp=10-20 --lua-desync=multisplit:pos=1 --new --filter-tcp=15-25 --lua-desync=multisplit:pos=2	21	{"schema":1,"scope":"tcp_preview","selected":{"block":2,"plan":"split:2"},"other_matches":[]}
+--filter-tcp=10-20 --lua-desync=multisplit:pos=1 --new --filter-tcp=15-25 --lua-desync=multisplit:pos=2	26	{"schema":1,"scope":"tcp_preview","selected":null,"other_matches":[]}
+--filter-tcp=~10-20 --dpi-desync=multisplit --dpi-desync-split-pos=1 --new --filter-tcp=* --dpi-desync=multisplit --dpi-desync-split-pos=2	20	{"schema":1,"scope":"tcp_preview","selected":{"block":2,"plan":"split:2"},"other_matches":[]}
+--filter-tcp=~10-20 --dpi-desync=multisplit --dpi-desync-split-pos=1 --new --filter-tcp=* --dpi-desync=multisplit --dpi-desync-split-pos=2	21	{"schema":1,"scope":"tcp_preview","selected":{"block":1,"plan":"split:1"},"other_matches":[2]}
+--filter-tcp=10-20 --lua-desync=multisplit:pos=1 --new --filter-tcp=15-25 --lua-desync=multisplit:pos=2 --unknown	15	reject
+--filter-tcp=~10-20 --dpi-desync=multisplit --dpi-desync-split-pos=1 --unknown --new --filter-tcp=* --dpi-desync=multisplit --dpi-desync-split-pos=2	20	reject
