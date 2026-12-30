@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-root = Path("target/release").resolve()
+root = Path(sys.argv[1] if len(sys.argv) > 1 else "target/release").resolve()
 name = {"linux":"libgoydpi_ffi.so","darwin":"libgoydpi_ffi.dylib","win32":"goydpi_ffi.dll"}[sys.platform]
 cli = root / ("goydpi-core.exe" if sys.platform=="win32" else "goydpi-core")
 lib = c.CDLL(str(root / name))

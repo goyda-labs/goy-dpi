@@ -38,6 +38,13 @@ jobs:
           persist-credentials: false
       - name: Test Kotlin JNI and build Android AAR
         run: bash rust-core/ffi/kotlin/build.sh
+      - name: Verify packaged Android SDK and native exports
+        run: python3 rust-core/ffi/sdk/package.py --android
+      - uses: actions/upload-artifact@v6
+        with:
+          name: goydpi-sdk-android
+          path: rust-core/target/sdk/android/${{ github.sha }}/*.zip
+          if-no-files-found: error
       - uses: actions/upload-artifact@v6
         with:
           name: goydpi-android-aar
@@ -59,8 +66,10 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v5
         with:
-          name: goydpi-android-aar
-          path: aar
+          name: goydpi-sdk-android
+          path: android-sdk
+      - name: Extract the tested AAR from the SDK
+        run: unzip -q android-sdk/*.zip goydpi-core.aar -d aar
       - name: Run Kotlin smoke test on Android
         run: |
           sudo chgrp "$(id -gn)" /dev/kvm
@@ -86,6 +95,7 @@ jobs:
       - run: cargo fetch --locked
       - run: cargo build --release --offline --locked
       - run: cargo test --offline --locked
+      - run: python ffi/sdk/test_contract.py
       - run: python ffi/tests/abi.py
       - name: Test Swift adapter on Linux
         if: runner.os == 'Linux'
@@ -117,6 +127,13 @@ jobs:
             rust-core/target/csharp-x64/GoyDpi.Native.dll
             rust-core/target/csharp-x64/goydpi_ffi.dll
             rust-core/target/csharp-x64/README.md
+          if-no-files-found: error
+      - name: Build and verify extracted desktop SDK
+        run: python ffi/sdk/package.py
+      - uses: actions/upload-artifact@v6
+        with:
+          name: goydpi-sdk-${{ runner.os }}
+          path: rust-core/target/sdk/*/${{ github.sha }}/*.zip
           if-no-files-found: error
       - name: Compare native catalog with Python
         shell: bash

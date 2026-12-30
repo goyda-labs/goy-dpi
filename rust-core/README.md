@@ -7,6 +7,8 @@ JSON schema=1, scope=fragments. Поле total содержит общую св�
 
 ## Встраивание
 
+[SDK с проверкой ABI v1](ffi/sdk/README.md) собирается после release командой `python3 ffi/sdk/package.py`. Для Windows сначала выполните `./ffi/csharp/build.ps1`. Для Android после `bash ffi/kotlin/build.sh` используйте `python3 ffi/sdk/package.py --android`. Результат в target/sdk, отдельный каталог для платформы и коммита.
+
 [Публичный Rust API и C ABI v1](ffi/README.md) для проверки и горячей замены профилей, диагностики, событий, статистики и управления локальным сервером.
 [Будущий этап AmneziaWG и Xray](../docs/native-tunnels-ru.md) пока не входит в сборку.
 

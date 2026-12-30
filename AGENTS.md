@@ -53,6 +53,7 @@
   Kotlin/JNI в rust-core/ffi/kotlin. Отдельная задача android-adapter проверяет JVM и собирает AAR API 28+ для четырёх ABI. CI 52691961181 прошёл для 650be02, проверены JVM и 4 ABI. Клиенты 1.x не переключены.
   CI 52694192102 для a2e29ef: все 5 задач успешны. Windows, Ubuntu (Swift ABI v1 с .so), сборка AAR и тестовые APK на Android API 35 x86_64 и Android TV API 36 x86_64 (Leanback). Для ТВ запускать ADB до загрузки эмулятора. Физические ARM-устройства, R8 и VpnService не проверены. Для завершения проверки адаптеров нужен локальный запуск bash test-macos.command с dylib на Mac. macOS CI выключен.
 - [ ] Регрессия ABI и упаковка для целевых платформ. macOS в CI по-прежнему выключена.
+  В ffi/sdk добавлены эталон ABI v1, тесты несовместимости, комплекты ZIP с manifest.json и проверкой после распаковки. Локально Linux x86_64 прошёл. В CI эмуляторы берут AAR из Android SDK. Для проверки Mac нужен bash test-macos.command на macOS. До проверки Mac пункт остаётся открытым.
 
 Будущий этап по просьбе владельца: docs/native-tunnels-ru.md. Только план нативных клиентских библиотек AmneziaWG и Xray. Не включать зависимости или реализацию до отдельной задачи.
 

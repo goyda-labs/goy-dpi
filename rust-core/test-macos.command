@@ -9,4 +9,6 @@ export CARGO_TARGET_DIR="$PWD/target"
 cargo build --release --offline
 cargo test --offline
 bash ffi/swift/test.sh
+python3 ffi/sdk/test_contract.py
+python3 ffi/sdk/package.py
 python3 feedback.py --binary "$PWD/target/release/goydpi-core" "$@"
