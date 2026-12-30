@@ -120,7 +120,7 @@ impl Lists {
 impl Policy {
     /// Read all three normalized user files from the Windows lists directory.
     pub fn with_windows_lists(mut self, dir: impl AsRef<Path>) -> io::Result<Self> {
-        self.lists = Some(Lists::load(dir.as_ref())?);
+        self.lists = Some(std::sync::Arc::new(Lists::load(dir.as_ref())?));
         Ok(self)
     }
 

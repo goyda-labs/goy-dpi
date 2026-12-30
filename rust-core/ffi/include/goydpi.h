@@ -16,7 +16,7 @@ enum {
     GOYDPI_UNSUPPORTED_PLATFORM = 5, GOYDPI_ALREADY_STARTED = 6,
     GOYDPI_PORT_BUSY = 7, GOYDPI_UNSUPPORTED_PLAN = 8,
     GOYDPI_IO = 9, GOYDPI_NOT_STARTED = 10, GOYDPI_EMPTY = 11,
-    GOYDPI_BUSY = 12, GOYDPI_INTERNAL = 255
+    GOYDPI_BUSY = 12, GOYDPI_RESTART_REQUIRED = 13, GOYDPI_INTERNAL = 255
 };
 uint32_t GOYDPI_CALL goydpi_abi_version(void);
 /* Borrowed UTF-8 strings until library unload. Never free. NULL on failure. */
@@ -25,6 +25,8 @@ const char *GOYDPI_CALL goydpi_v1_capabilities(void);
 /* Readable, immutable UTF-8 bytes for this call only. Exclude trailing NUL. */
 int32_t GOYDPI_CALL goydpi_v1_validate_profile(const uint8_t *data, size_t len);
 int32_t GOYDPI_CALL goydpi_v1_start(const uint8_t *data, size_t len);
+/* Full profile for future sessions. Port zero retains the current listener. */
+int32_t GOYDPI_CALL goydpi_v1_reload(const uint8_t *data, size_t len);
 /* Blocking, idempotent. Required before unloading the library. */
 int32_t GOYDPI_CALL goydpi_v1_stop(void);
 enum { GOYDPI_STOPPED = 0, GOYDPI_RUNNING = 1, GOYDPI_FAILED = 2 };
@@ -42,7 +44,8 @@ enum {
     GOYDPI_EVENT_STARTED = 1, GOYDPI_EVENT_ADMITTED = 2,
     GOYDPI_EVENT_CLOSED = 3, GOYDPI_EVENT_LIMIT = 4,
     GOYDPI_EVENT_HANDSHAKE_REJECTED = 5, GOYDPI_EVENT_CONNECT_FAILED = 6,
-    GOYDPI_EVENT_SESSION_ERROR = 7, GOYDPI_EVENT_SERVER_ERROR = 8
+    GOYDPI_EVENT_SESSION_ERROR = 7, GOYDPI_EVENT_SERVER_ERROR = 8,
+    GOYDPI_EVENT_RELOADED = 9
 };
 enum {
     GOYDPI_SESSION_INVALID = 1, GOYDPI_SESSION_TIMEOUT = 2,

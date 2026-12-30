@@ -14,6 +14,7 @@ pub enum EventKind {
     ConnectFailed = 6,
     SessionError = 7,
     ServerError = 8,
+    Reloaded = 9,
 }
 
 #[repr(C)]

@@ -215,3 +215,56 @@ try:
 finally:
     assert stop() == 0
 print("PASS: ordered events, limit, negotiation, session and connect errors, restart")
+
+reload_profile = lib.goydpi_v1_reload
+reload_profile.argtypes = check.argtypes
+reload_profile.restype = c.c_int32
+
+def apply_profile(data):
+    return reload_profile(data, len(data))
+
+assert reload_profile(None, 0) == 1
+assert apply_profile(profile) == 10
+assert start(profile, len(profile)) == 0
+try:
+    proxy = (host, port())
+    expanded = profile.replace(b"max_sessions=1", b"max_sessions=2").replace(
+        b"direct", b"split:1").replace(b"false", b"true")
+    with socket.socket() as listener, socket.create_connection(proxy, 3) as first:
+        listener.bind((host, 0))
+        listener.listen()
+        listener.settimeout(3)
+        target = listener.getsockname()[1]
+        request(first, 1, target)
+        with listener.accept()[0] as peer:
+            peer.settimeout(3)
+            first.sendall(b"before")
+            assert receive(peer, 6) == b"before"
+            expect_event(1, 0, 1)
+            expect_event(2, 1, 2)
+            assert apply_profile(expanded + b"\x00") == 4
+            assert apply_profile(expanded.replace(b"port=0", b"port=1")) == 13
+            assert poll(c.byref(sentinel)) == 11
+            with socket.create_connection(proxy, 3):
+                expect_event(3, 0, 4)
+            assert apply_profile(expanded) == 0
+            expect_event(4, 0, 9)
+            assert port() == proxy[1]
+            with socket.create_connection(proxy, 3) as second:
+                request(second, 1, target)
+                with listener.accept()[0] as other:
+                    other.settimeout(3)
+                    expect_event(5, 2, 2)
+                    explicit = profile.replace(b"port=0", f"port={port()}".encode())
+                    assert apply_profile(explicit) == 0
+                    expect_event(6, 0, 9)
+                    with socket.create_connection(proxy, 3):
+                        expect_event(7, 0, 4)
+                    first.sendall(b"after")
+                    assert receive(peer, 5) == b"after"
+                    second.sendall(b"second")
+                    assert receive(other, 6) == b"second"
+                    expect_stats(2, 2, 2, 17, 0, 0, 0)
+finally:
+    assert stop() == 0
+print("PASS: live reload, rejection rollback, port, session limits and continuity")

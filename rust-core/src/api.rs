@@ -26,11 +26,33 @@ pub fn validate_profile(bytes: &[u8]) -> Result<ServeConfig, ProfileError> {
 
 pub use crate::capabilities::report as capabilities;
 
-use crate::{Plan, Policy, Split};
+use crate::{Plan, Policy, Settings, Split};
+use std::sync::{Arc, RwLock};
 use std::{io, net::TcpListener, thread};
+
+impl Settings {
+    fn prepare(base: &Policy, config: ServeConfig) -> io::Result<Self> {
+        if !(1..=ServeConfig::MAX_SESSIONS).contains(&config.max_sessions) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut policy = base.clone();
+        policy.quic_pair |= config.quic_pair;
+        let split = match config.plan {
+            Plan::Auto => {
+                policy = policy.adaptive();
+                Split::default()
+            }
+            Plan::Stream(split) => split,
+            _ => return Err(io::ErrorKind::Unsupported.into()),
+        };
+        Ok(Self { policy: Arc::new(policy), split, limit: config.max_sessions })
+    }
+}
 
 /// Owns the loopback listener and workers. Dropping it stops all sessions.
 pub struct Server {
+    base: Policy,
+    settings: Arc<RwLock<Settings>>,
     counters: std::sync::Arc<crate::stats::Counters>,
     port: u16,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -39,38 +61,45 @@ pub struct Server {
 
 impl Server {
     pub fn start(config: ServeConfig, mut policy: Policy) -> io::Result<Self> {
-        if config.quic_pair {
-            policy = policy.with_quic_pair();
-        }
-        let split = match config.plan {
-            Plan::Auto => {
-                policy = policy.adaptive();
-                Split::default()
-            }
-            Plan::Stream(split) => split,
-            _ => return Err(io::Error::from(io::ErrorKind::Unsupported)),
-        };
+        let counters = Arc::new(crate::stats::Counters::default());
+        policy.counters = Some(counters.clone());
+        let initial = Settings::prepare(&policy, config.clone())?;
+        let settings = Arc::new(RwLock::new(initial.clone()));
+        let shared = settings.clone();
         let listener = TcpListener::bind(("127.0.0.1", config.port))?;
         let port = listener.local_addr()?.port();
         let (ready, started) = std::sync::mpsc::channel();
         let (signal, stop) = tokio::sync::oneshot::channel();
-        let counters = std::sync::Arc::new(crate::stats::Counters::default());
-        policy.counters = Some(counters.clone());
         let monitor = counters.clone();
         let worker = thread::Builder::new().name("goydpi".into()).spawn(move || {
-            let result = crate::run_server(listener, policy, split, config.max_sessions,
-                              Some(crate::Control { ready, stop }));
+            let result = crate::run_server(listener, initial,
+                              Some(crate::Control { ready, stop, settings: shared }));
             if result.is_err() {
                 monitor.events.push(0, EventKind::ServerError, 0);
             }
             result
         })?;
-        let mut server = Self { counters, port, stop: Some(signal), worker: Some(worker) };
+        let mut server = Self { base: policy, settings, counters, port, stop: Some(signal), worker: Some(worker) };
         if started.recv().is_err() {
             server.shutdown()?;
             return Err(io::Error::other("server exited during startup"));
         }
         Ok(server)
+    }
+
+    /// Replace the full profile for future sessions. Zero retains the bound port.
+    pub fn reload(&self, config: ServeConfig) -> io::Result<()> {
+        if !self.is_running() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        if config.port != 0 && config.port != self.port {
+            return Err(io::ErrorKind::AddrNotAvailable.into());
+        }
+        let next = Settings::prepare(&self.base, config)?;
+        let mut current = self.settings.write().unwrap_or_else(|e| e.into_inner());
+        *current = next;
+        self.counters.events.push(0, EventKind::Reloaded, 0);
+        Ok(())
     }
 
     /// Removes the oldest event without waiting for a new one.
@@ -102,5 +131,71 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile() -> ServeConfig {
+        ServeConfig::parse("0", &["direct"]).unwrap()
+    }
+
+    #[test]
+    fn reload_preserves_base_policy_and_prior_snapshot() {
+        let server = Server::start(profile(), Policy::parse("blocked.test").unwrap()).unwrap();
+        let mut next = profile();
+        next.plan = Plan::Auto;
+        next.quic_pair = true;
+        server.reload(next.clone()).unwrap();
+        let previous = server.settings.read().unwrap().clone();
+        assert!(previous.policy.selector.is_some() && previous.policy.quic_pair);
+        next.max_sessions = 0;
+        assert_eq!(server.reload(next).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert!(Arc::ptr_eq(&previous.policy, &server.settings.read().unwrap().policy));
+        server.reload(profile()).unwrap();
+        let current = server.settings.read().unwrap();
+        assert!(current.policy.selector.is_none() && !current.policy.quic_pair);
+        assert!(previous.policy.selector.is_some() && previous.policy.quic_pair);
+        for snapshot in [&previous, &*current] {
+            assert!(snapshot.policy.blocked("sub.blocked.test").unwrap());
+        }
+    }
+
+    #[test]
+    fn concurrent_reloads_publish_complete_profiles() {
+        let server = Server::start(profile(), Policy::default()).unwrap();
+        let split = "split:1".parse::<Split>().unwrap();
+        thread::scope(|scope| {
+            for i in 0..4 {
+                let server = &server;
+                let split = &split;
+                scope.spawn(move || {
+                    for _ in 0..32 {
+                        let mut config = profile();
+                        if i % 2 == 0 {
+                            config.plan = Plan::Stream(split.clone());
+                            config.max_sessions = 2;
+                            config.quic_pair = true;
+                        }
+                        server.reload(config).unwrap();
+                        let snapshot = server.settings.read().unwrap();
+                        if snapshot.policy.quic_pair {
+                            assert_eq!(snapshot.limit, 2);
+                            assert_eq!(&snapshot.split, split);
+                        } else {
+                            assert_eq!(snapshot.limit, 64);
+                            assert_eq!(snapshot.split, Split::default());
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(server.poll_event().unwrap().kind, EventKind::Started);
+        for _ in 0..128 {
+            assert_eq!(server.poll_event().unwrap().kind, EventKind::Reloaded);
+        }
+        assert!(server.poll_event().is_none());
     }
 }

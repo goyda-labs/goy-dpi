@@ -142,3 +142,23 @@ pub unsafe extern "C" fn goydpi_v1_poll_event(out: *mut api::Event) -> i32 {
         0
     }).unwrap_or(255)
 }
+
+/// # Safety
+/// Same buffer contract as goydpi_v1_validate_profile.
+#[no_mangle]
+pub unsafe extern "C" fn goydpi_v1_reload(data: *const u8, len: usize) -> i32 {
+    // SAFETY: caller provides an immutable buffer for this call.
+    unsafe { with_profile(data, len, reload) }
+}
+
+fn reload(config: goydpi_core::ServeConfig) -> i32 {
+    let Ok(slot) = SERVER.lock() else { return 255 };
+    let Some(server) = slot.as_ref() else { return 10 };
+    match server.reload(config) {
+        Ok(()) => 0,
+        Err(e) if e.kind() == ErrorKind::AddrNotAvailable => 13,
+        Err(e) if e.kind() == ErrorKind::Unsupported => 8,
+        Err(e) if e.kind() == ErrorKind::InvalidInput => 4,
+        Err(_) => 9,
+    }
+}

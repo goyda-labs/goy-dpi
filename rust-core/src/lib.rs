@@ -62,14 +62,14 @@ enum Hook {
     Verified(VerifiedPacketHook),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Policy {
     counters: Option<Arc<stats::Counters>>,
-    denied: HashSet<String>,
-    denied_ips: HashSet<IpAddr>,
+    denied: Arc<HashSet<String>>,
+    denied_ips: Arc<HashSet<IpAddr>>,
     quic_pair: bool,
-    lists: Option<lists::Lists>,
-    selector: Option<Selector>,
+    lists: Option<Arc<lists::Lists>>,
+    selector: Option<Arc<Selector>>,
     packet: Option<Hook>,
     sni_hook: Option<VerifiedPacketHook>,
 }
@@ -82,7 +82,7 @@ impl Policy {
     }
 
     pub fn adaptive(mut self) -> Self {
-        self.selector = Some(Selector::default());
+        self.selector = Some(Arc::new(Selector::default()));
         self
     }
 
@@ -110,8 +110,8 @@ impl Policy {
                 let name=normalize(rule).map_err(|_| {
                     io::Error::new(io::ErrorKind::InvalidData, format!("invalid rule at line {}", i+1))
                 })?;
-                if let Ok(ip)=name.parse::<IpAddr>(){policy.denied_ips.insert(ip);}
-                policy.denied.insert(name);
+                if let Ok(ip)=name.parse::<IpAddr>(){Arc::make_mut(&mut policy.denied_ips).insert(ip);}
+                Arc::make_mut(&mut policy.denied).insert(name);
             }
         }
         Ok(policy)
@@ -467,19 +467,27 @@ pub fn serve_limited(
     split: Split,
     limit: usize,
 ) -> io::Result<()> {
-    run_server(listener, policy, split, limit, None)
+    run_server(listener, Settings { policy: Arc::new(policy), split, limit }, None)
+}
+
+#[derive(Clone)]
+struct Settings {
+    policy: Arc<Policy>,
+    split: Split,
+    limit: usize,
 }
 
 struct Control {
+    settings: Arc<std::sync::RwLock<Settings>>,
     ready: std::sync::mpsc::Sender<()>,
     stop: tokio::sync::oneshot::Receiver<()>,
 }
 
 fn run_server(
-    listener: TcpListener, policy: Policy, split: Split, limit: usize,
+    listener: TcpListener, initial: Settings,
     control: Option<Control>,
 ) -> io::Result<()> {
-    if !(1..=ServeConfig::MAX_SESSIONS).contains(&limit) || !listener.local_addr()?.ip().is_loopback() {
+    if !(1..=ServeConfig::MAX_SESSIONS).contains(&initial.limit) || !listener.local_addr()?.ip().is_loopback() {
         return Err(invalid());
     }
     // On Windows and macOS give each worker its own I/O driver. Keep fixed
@@ -504,15 +512,15 @@ fn run_server(
         .collect::<io::Result<Vec<_>>>()?;
     let mut next = 0;
     let mut batch = 0usize;
-    let policy = Arc::new(policy);
+    let settings = control.as_ref().map(|c| c.settings.clone());
     let slots = Arc::new(());
     let mut accept = match control {
-        Some(Control { ready, mut stop }) => {
+        Some(Control { ready, mut stop, .. }) => {
             listener.set_nonblocking(true)?;
             let runtime = &runtimes[0];
             let _guard = runtime.enter();
             let socket = tokio::net::TcpListener::from_std(listener)?;
-            if let Some(c) = &policy.counters { c.events.push(0, EventKind::Started, 0); }
+            if let Some(c) = &initial.policy.counters { c.events.push(0, EventKind::Started, 0); }
             ready.send(()).map_err(|_| invalid())?;
             Box::new(move || runtime.block_on(async {
                 tokio::select! {
@@ -525,15 +533,19 @@ fn run_server(
         None => Box::new(move || Ok(Some(listener.accept()?.0))),
     };
     while let Some(stream) = accept()? {
+        // Keep the read lock through admission so the reload event separates generations.
+        let guard = settings.as_ref().map(|s| s.read().unwrap_or_else(|e| e.into_inner()));
+        let current = guard.as_deref().unwrap_or(&initial);
+        let Settings { policy, split, limit } = current;
         let active = Arc::strong_count(&slots) - 1;
-        if active >= limit {
+        if active >= *limit {
             if let Some(stats) = &policy.counters {
                 stats.events.push(0, EventKind::Limit, 0);
                 stats.rejected_limit.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             continue;
         }
-        let rules = Arc::clone(&policy);
+        let rules = Arc::clone(policy);
         let plan = split.clone();
         stream.set_nonblocking(true)?;
         let slot = Arc::clone(&slots);
@@ -551,6 +563,7 @@ fn run_server(
             }
         }
         let session = policy.counters.as_ref().map(stats::Counters::admit);
+        drop(guard);
         runtime.spawn(async move {
             let result = match AsyncTcp::from_std(stream) {
                 Ok(client) => relay(client, &rules, plan, 443, None, Some(&rules), session.as_ref()).await,

@@ -21,6 +21,9 @@ int main(void) {
     assert(event.kind == GOYDPI_EVENT_STARTED && event.sequence == 1);
     assert(goydpi_v1_poll_event(&event) == GOYDPI_EMPTY);
     assert(event.sequence == 1);
+    assert(goydpi_v1_reload(profile, sizeof profile - 1) == GOYDPI_OK);
+    assert(goydpi_v1_poll_event(&event) == GOYDPI_OK);
+    assert(event.kind == GOYDPI_EVENT_RELOADED && event.sequence == 2);
     goydpi_stats_v1 stats;
     assert(sizeof stats == 7 * sizeof(uint64_t));
     assert(goydpi_v1_stats(&stats) == GOYDPI_OK);
