@@ -67,6 +67,29 @@ pub struct Inventory {
     pub rejected: Vec<(Origin, &'static str)>,
     pub sizes: Vec<usize>,
     count: usize,
+    groups: Vec<Group>,
+}
+
+#[derive(Debug)]
+struct Group {
+    source: usize,
+    line: usize,
+    status: &'static str,
+    blocks: usize,
+    matched: usize,
+}
+
+// A launcher from a different dialect must not silently change semantics.
+fn compatible_launcher(words: &[&str], format: &str) -> bool {
+    let Some(name) = words.first() else { return false };
+    if name.starts_with('-') { return true; }
+    match name.to_ascii_lowercase().as_str() {
+        "ciadpi" | "ciadpi.exe" => format == "byedpi",
+        "tpws" => format == "tpws",
+        "nfqws" | "winws.exe" => format == "zapret",
+        "nfqws2" | "winws2.exe" => format == "zapret2",
+        _ => false,
+    }
 }
 
 fn candidate(s: &str) -> bool {
@@ -76,7 +99,7 @@ fn candidate(s: &str) -> bool {
     })
 }
 
-fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory)
+fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory, strict: bool)
     -> Result<(), &'static str>
 {
     if data.len() > LIMIT { return Err("source too large"); }
@@ -108,6 +131,47 @@ fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory)
         let mut fragment = 0;
         let mut record = |chunk: &str| -> Result<(), &'static str> {
             if chunk.starts_with('#') || chunk.starts_with("::") || chunk.starts_with("rem ") {
+                return Ok(());
+            }
+            if chunk.is_empty() { return Ok(()); }
+            if strict {
+                let tokens: Vec<_> = chunk.split_whitespace().collect();
+                let mut blocks = 0;
+                let mut matched = 0;
+                let mut single = None;
+                let mut malformed = false;
+                let mut mismatch = false;
+                for block in tokens.split(|t| *t == "--new") {
+                    result.count += 1;
+                    if result.count > 20000 { return Err("too many fragments"); }
+                    if block.is_empty() {
+                        malformed = true;
+                        continue;
+                    }
+                    blocks += 1;
+                    if let Ok((kind, plan)) = compile(block) {
+                        if compatible_launcher(block, kind) {
+                            matched += 1;
+                            single = Some((kind, plan));
+                        } else {
+                            mismatch = true;
+                        }
+                    }
+                }
+                let origin = Origin { source, line: start, fragment: 1 };
+                let status = if malformed { "malformed" }
+                    else if mismatch { "dialect_mismatch" }
+                    else if matched == 0 { "unsupported" }
+                    else if matched < blocks { "partial" }
+                    else if blocks > 1 { "multiple" }
+                    else { "single" };
+                if status == "single" {
+                    let (kind, plan) = single.ok_or("missing plan")?;
+                    result.plans.entry(plan).or_default().push((origin, kind));
+                } else {
+                    result.rejected.push((origin, status));
+                }
+                result.groups.push(Group { source, line: start, status, blocks, matched });
                 return Ok(());
             }
             if markdown && !candidate(chunk) { return Ok(()); }
@@ -142,7 +206,7 @@ fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory)
 
 pub fn audit(data: &[u8]) -> Result<Audit, &'static str> {
     let mut inv = Inventory::default();
-    scan(data, false, 1, &mut inv)?;
+    scan(data, false, 1, &mut inv, false)?;
     let mut report = Audit::default();
     for (plan, refs) in inv.plans {
         report.plans.insert(plan, refs.into_iter().map(|(o,k)| (o.line,k)).collect());
@@ -152,6 +216,10 @@ pub fn audit(data: &[u8]) -> Result<Audit, &'static str> {
 }
 
 pub fn inventory(paths: &[&str]) -> Result<Inventory, Box<dyn std::error::Error>> {
+    read_inventory(paths, false)
+}
+
+pub(crate) fn read_inventory(paths: &[&str], strict: bool) -> Result<Inventory, Box<dyn std::error::Error>> {
     if !(1..=64).contains(&paths.len()) { return Err("expected 1..64 files".into()); }
     let mut inv = Inventory::default();
     for (index, name) in paths.iter().enumerate() {
@@ -159,7 +227,8 @@ pub fn inventory(paths: &[&str]) -> Result<Inventory, Box<dyn std::error::Error>
         let mut data = Vec::new();
         File::open(path)?.take(LIMIT as u64 + 1).read_to_end(&mut data)?;
         let md = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
-        scan(&data, md, index+1, &mut inv).map_err(|e| format!("source {}: {e}", index+1))?;
+        if strict && md { return Err("strict mode requires plain command files, not Markdown".into()); }
+        scan(&data, md, index+1, &mut inv, strict).map_err(|e| format!("source {}: {e}", index+1))?;
     }
     Ok(inv)
 }
@@ -260,4 +329,22 @@ pub fn compatibility(paths: &[&str]) -> Result<String, Box<dyn std::error::Error
         format!(r#"{{"source":{},"bytes":{},"counts":{}}}"#,i+1,report.sizes[i],counts.json())
     }).collect::<Vec<_>>().join(",");
     Ok(format!(r#"{{"schema":1,"scope":"fragments","total":{},"sources":[{}]}}"#,total.json(),entries))
+}
+
+/// Logical commands only. Do not equate independent --new blocks with one plan.
+pub fn strategy_audit(paths: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+    let inv = read_inventory(paths, true)?;
+    let mut counts = BTreeMap::new();
+    let mut rows = Vec::new();
+    for g in &inv.groups {
+        *counts.entry(g.status).or_insert(0usize) += 1;
+        rows.push(format!(
+            r#"{{"source":{},"line":{},"status":"{}","blocks":{},"matched":{}}}"#,
+            g.source, g.line, g.status, g.blocks, g.matched
+        ));
+    }
+    Ok(format!(
+        r#"{{"schema":1,"scope":"commands","commands":{},"unique_plans":{},"counts":{{{}}},"rows":[{}]}}"#,
+        rows.len(), inv.plans.len(), object(counts.into_iter()), rows.join(",")
+    ))
 }

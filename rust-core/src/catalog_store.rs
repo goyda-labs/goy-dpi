@@ -102,8 +102,8 @@ fn save(dir: &Path, rows: Option<String>) -> Result<()> {
 
 pub fn run(action: &str, dir: &Path, args: &[&str]) -> Result<()> {
     match (action, args) {
-        ("catalog-build", files) => {
-            let report = catalog::inventory(files)?;
+        ("catalog-build" | "catalog-build-strict", files) => {
+            let report = catalog::read_inventory(files, action == "catalog-build-strict")?;
             let mut rows = String::new();
             for (plan, refs) in report.plans {
                 for (o, kind) in refs {
