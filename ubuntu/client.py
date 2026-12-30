@@ -218,7 +218,7 @@ def window(core, testing=False):
     note.set_line_wrap(True)
     note.set_max_width_chars(55)
     note.set_lines(3)
-    note.set_height_request(48)
+    note.set_size_request(-1, 48)
     running = busy = closing = browser = checking = False
     last_plan = "auto"
     generation = 0

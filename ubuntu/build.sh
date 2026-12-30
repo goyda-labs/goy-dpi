@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 cd "$(dirname "$0")/.."
 [[ $(uname -sm) == 'Linux x86_64' ]] || { echo "Ubuntu amd64 required"; exit 1; }
 cargo build --manifest-path rust-core/Cargo.toml -p goydpi-ffi --locked --release --offline
