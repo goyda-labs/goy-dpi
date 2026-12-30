@@ -28,6 +28,23 @@ class Checks(unittest.TestCase):
         client.compare_site("url", 1, True, True, threading.Event(), request)
         self.assertEqual([x.args[1] for x in request.call_args_list], [0, 1, 1, 1, 1])
 
+    def test_coverage(self):
+        release = Path(__file__).resolve().parents[1] / "rust-core/target/release"
+        with patch.object(client, "HERE", release):
+            core = client.Core()
+        action = "--lua-desync=multisplit:pos=1"
+        command = f"{action} --new {action} --new --filter-tcp=~1-65535 {action}"
+        report = core.coverage(command + "\n")
+        rows = [client.describe_block(item) for item in report["blocks"]]
+        self.assertIn("Без перекрытий", rows[0][0])
+        self.assertIn("Полностью перекрыт", rows[1][0])
+        self.assertIn("Тот же план: 65535", rows[1][1])
+        self.assertIn("исключает все порты", rows[2][0])
+        for bad in ["", "invalid", "а"*8200, command + "\n" + command]:
+            with self.assertRaises(ValueError):
+                core.coverage(bad)
+        self.assertEqual(core.status(), 0)
+
     def test_https(self):
         client.HERE = Path(__file__).resolve().parents[1] / "rust-core/target/release"
         core = client.Core()

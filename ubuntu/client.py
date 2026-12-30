@@ -59,6 +59,28 @@ class Core:
         self._set = bind("v1_check_sites_set", args=(c.c_char_p, c.c_size_t))
         self._reset = bind("v1_check_sites_reset")
 
+        self._coverage = bind("v1_preview_coverage", c.c_size_t,
+                              (c.c_char_p, c.c_size_t, c.c_void_p, c.c_size_t))
+
+    def coverage(self, command):
+        data = command.strip(" \t\r\n").encode()
+        if len(data) > 16384:
+            raise ValueError("Команда превышает 16 КиБ.")
+        if not data or b"\n" in data or b"\r" in data:
+            raise ValueError("Введите одну непустую строку.")
+        size = self._coverage(data, len(data), None, 0)
+        if not size:
+            raise ValueError("Не удалось разобрать команду. Проверьте формат блоков и фильтры TCP.")
+        if size > 1024 * 1024:
+            raise RuntimeError("Отчёт ядра слишком большой.")
+        out = c.create_string_buffer(size)
+        if self._coverage(data, len(data), out, size) != size:
+            raise RuntimeError("Не удалось прочитать отчёт ядра.")
+        report = json.loads(out.raw)
+        if report.get("schema") != 1 or report.get("scope") != "tcp_coverage":
+            raise RuntimeError("Неизвестный формат отчёта ядра.")
+        return report
+
     def services(self):
         buf = c.create_string_buffer(16384)
         size = self._get(buf, len(buf))
@@ -114,7 +136,27 @@ def probe(port):
                         raise RuntimeError("Ошибка ответа")
 
 
+DEMO_COMMAND = ("--filter-tcp=10-20 --lua-desync=multisplit:pos=1 "
+                "--new --filter-tcp=15-25 --lua-desync=multisplit:pos=2")
+
+
+def describe_block(item):
+    names = {"clear": "Без перекрытий", "partial": "Частично перекрыт",
+             "unreachable": "Полностью перекрыт", "empty": "Фильтр исключает все порты"}
+    title = f"Блок {item['block']} · {names[item['status']]}"
+    details = f"Портов выбрано: {item['selected']}"
+    if item["blocked_by"]:
+        earlier = ", ".join(map(str, item["blocked_by"]))
+        details += (f"\nПриоритет у блоков: {earlier}\n"
+                    f"Тот же план: {item['same_plan']} · Другой план: {item['different_plan']}")
+    return title, details
+
+
 def self_test(core):
+    report = core.coverage(DEMO_COMMAND)
+    assert report["unmatched"] == 65519
+    assert report["blocks"][1]["different_plan"] == 6
+    assert core.status() == 0
     with socket.socket() as busy:
         busy.bind(("127.0.0.1", 0))
         busy.listen()
@@ -395,7 +437,76 @@ def window(core, testing=False):
         button(buttons, "Сохранить", lambda _: save(False), True)
         dialog.present()
 
-    editor = button(page, "Сервисы", edit_sites)
+    def inspect_strategy(_):
+        dialog = Gtk.Window(title="Разбор стратегии", transient_for=win, modal=True)
+        dialog.set_default_size(700, 510)
+        content = box(True, 12)
+        for edge in ("top", "bottom", "start", "end"):
+            getattr(content, "set_margin_" + edge)(18)
+        dialog.set_child(content)
+        add(content, label("TCP · zapret / zapret2 · числовой multisplit", "metric"))
+        hint = add(content, label("Вставьте одну команду до 16 КиБ. Разбор выполняется локально. "
+                                  "Команда не запускается и не меняет настройки прокси."))
+        hint.set_wrap(True)
+        scroll = add(content, Gtk.ScrolledWindow())
+        scroll.set_min_content_height(100)
+        view = Gtk.TextView(monospace=True, wrap_mode=Gtk.WrapMode.CHAR)
+        scroll.set_child(view)
+        buf = view.get_buffer()
+        actions = add(content, box())
+        summary = add(content, label(""))
+        summary.set_wrap(True)
+        results = add(content, Gtk.ScrolledWindow(), True)
+        results.set_min_content_height(150)
+        rows = box(True, 8)
+        results.set_child(rows)
+
+        def clear(*_):
+            while rows.get_first_child() is not None:
+                rows.remove(rows.get_first_child())
+            summary.set_text("")
+            analyze.set_sensitive(buf.get_char_count() > 0)
+
+        def inspect(*_):
+            clear()
+            try:
+                report = core.coverage(buf.get_text(*buf.get_bounds(), True))
+            except (ValueError, RuntimeError) as exc:
+                summary.set_name("error")
+                summary.set_text(str(exc))
+                return
+            summary.set_name("metric")
+            summary.set_text(f"Блоков: {len(report['blocks'])}   ·   Портов без правила: {report['unmatched']}")
+            for item in report["blocks"]:
+                card = add(rows, box(True, 4))
+                card.set_name("card")
+                title, details = describe_block(item)
+                add(card, label(title, "live" if item["status"] == "clear" else "heading"))
+                text = add(card, label(details))
+                text.set_wrap(True)
+                text.set_selectable(True)
+
+        button(actions, "Пример", lambda _: buf.set_text(DEMO_COMMAND))
+        button(actions, "Очистить", lambda _: buf.set_text(""))
+        analyze = button(actions, "Разобрать", inspect, True)
+        analyze.add_css_class("suggested-action")
+        buf.connect("changed", clear)
+        clear()
+        dialog.present()
+        if testing:
+            buf.set_text(DEMO_COMMAND)
+            analyze.emit("clicked")
+            assert rows.get_first_child().get_next_sibling() is not None
+            buf.set_text("invalid")
+            assert not summary.get_text() and rows.get_first_child() is None
+            analyze.emit("clicked")
+            assert summary.get_name() == "error" and summary.get_text()
+            dialog.destroy()
+            passed.append("coverage")
+
+    tools = add(page, box())
+    editor = button(tools, "Сервисы", edit_sites, True)
+    diagnostics = button(tools, "Разбор стратегии", inspect_strategy, True)
 
     running = busy = closing = browser = checking = False
     last_plan = "auto"
@@ -605,6 +716,7 @@ def window(core, testing=False):
     passed = []
     if testing:
         def exercise():
+            diagnostics.emit("clicked")
             core.set_services("Тест https://example.org/")
             redraw()
             assert len(sites) == 1
@@ -632,7 +744,7 @@ def window(core, testing=False):
     loop.run()
 
     if testing:
-        if not passed or core.status() != 0:
+        if passed != ["coverage", True] or core.status() != 0:
             raise RuntimeError("GUI smoke test failed")
         print("PASS GTK start, reload, SOCKS5 test and shutdown")
 

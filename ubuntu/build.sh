@@ -27,22 +27,22 @@ Categories=Network;Utility;
 DESKTOP
 cat > "$base/DEBIAN/control" <<'CONTROL'
 Package: goydpi-test
-Version: 0.2.0-1
+Version: 0.2.1-1
 Architecture: amd64
 Maintainer: GoyDPI <goydpi@users.noreply.github.com>
 Depends: python3 (>= 3.9), python3-gi, gir1.2-gtk-4.0, curl, libc6 (>= 2.34), libgcc-s1
 Description: GoyDPI GTK test console with embedded Rust SOCKS5 library
 CONTROL
 "$base/usr/bin/goydpi-test" --self-test
-dpkg-deb --root-owner-group -Zxz --build "$base" "$out/goydpi-test_0.2.0-1_amd64.deb"
+dpkg-deb --root-owner-group -Zxz --build "$base" "$out/goydpi-test_0.2.1-1_amd64.deb"
 tar -C "$base/usr/lib" -czf "$out/goydpi-test-linux-amd64.tar.gz" goydpi-test
 mkdir "$stage/portable"
 tar xzf "$out/goydpi-test-linux-amd64.tar.gz" -C "$stage/portable"
-dpkg-deb -x "$out/goydpi-test_0.2.0-1_amd64.deb" "$stage/deb"
+dpkg-deb -x "$out/goydpi-test_0.2.1-1_amd64.deb" "$stage/deb"
 for bin in "$stage/portable/goydpi-test/goydpi-test" "$stage/deb/usr/bin/goydpi-test"; do
     "$bin" --self-test
     if [[ ${1:-} == --test-ui ]]; then
         timeout 25 xvfb-run -a "$bin" --test-ui
     fi
 done
-(cd "$out" && sha256sum goydpi-test_0.2.0-1_amd64.deb goydpi-test-linux-amd64.tar.gz > SHA256SUMS)
+(cd "$out" && sha256sum goydpi-test_0.2.1-1_amd64.deb goydpi-test-linux-amd64.tar.gz > SHA256SUMS)
