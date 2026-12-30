@@ -70,6 +70,7 @@ jobs:
           path: android-sdk
       - name: Build standard and Rust-enabled Android clients
         run: |
+          mkdir -p rust-core/target/kotlin
           unzip -q android-sdk/*.zip goydpi-core.aar -d rust-core/target/kotlin
           cd android
           bash gradlew --no-configuration-cache :app:compileDebugKotlin
