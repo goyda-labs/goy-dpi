@@ -296,3 +296,28 @@ assert set_sites(b"bad", 3) == 14 and sites_text() == custom
 assert set_sites(None, 0) == 1 and set_sites(b"\xff", 1) == 3
 assert reset_sites() == 0 and sites_text() == defaults
 print("PASS: check sites default, override, rollback, reset")
+
+coverage = lib.goydpi_v1_preview_coverage
+coverage.argtypes = [c.c_char_p, c.c_size_t, c.c_void_p, c.c_size_t]
+coverage.restype = c.c_size_t
+commands = [
+    b"--filter-tcp=~1-65535 --lua-desync=multisplit:pos=1",
+    b"--lua-desync=multisplit:pos=1 --new --lua-desync=multisplit:pos=2",
+    b"--filter-tcp=1-3 --dpi-desync=multisplit --dpi-desync-split-pos=1 "
+    b"--new --filter-tcp=2-4 --dpi-desync=multisplit --dpi-desync-split-pos=2",
+]
+reports = [subprocess.check_output([cli, "preview-coverage", cmd.decode()]).rstrip(b"\r\n")
+           for cmd in commands]
+def verify_coverage(i):
+    data, expected_json = commands[i % len(commands)], reports[i % len(commands)]
+    n = coverage(data, len(data), None, 0)
+    assert n == len(expected_json)
+    buf = c.create_string_buffer(b"!" * (n + 1), n + 1)
+    assert coverage(data, len(data), buf, n-1) == n and buf.raw == b"!" * (n+1)
+    assert coverage(data, len(data), buf, n) == n and buf.raw == expected_json + b"!"
+with ThreadPoolExecutor(8) as pool:
+    list(pool.map(verify_coverage, range(96)))
+for data in (None, b"", b"\xff", b" " * 16385, commands[0] + b" --new", commands[0]+b"\0"):
+    buf = c.create_string_buffer(b"sentinel")
+    assert coverage(data, len(data or b""), buf, len(buf)) == 0 and buf.value == b"sentinel"
+print("PASS: preview coverage, exact CLI JSON, concurrent calls and untouched buffers")

@@ -5,6 +5,12 @@
 
 int main(void) {
     const uint8_t profile[] = "version=1\nport=0\nplan=direct";
+    const uint8_t command[] = "--filter-tcp=~1-65535 --lua-desync=multisplit:pos=1";
+    uint8_t json[512] = {0};
+    size_t n = goydpi_v1_preview_coverage(command, sizeof command - 1, NULL, 0);
+    assert(n > 0 && n < sizeof json);
+    assert(goydpi_v1_preview_coverage(command, sizeof command - 1, json, n) == n);
+    assert(strstr((const char *)json, "\"status\":\"empty\"") != NULL);
     assert(goydpi_abi_version() == 1);
     assert(goydpi_v1_version() != NULL);
     const char *report = goydpi_v1_capabilities();

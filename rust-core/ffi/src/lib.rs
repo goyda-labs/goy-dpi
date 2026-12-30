@@ -207,3 +207,24 @@ pub extern "C" fn goydpi_v1_check_sites_reset() -> i32 {
         0
     }).unwrap_or(255)
 }
+
+/// Returns required UTF-8 bytes without NUL, or zero on error.
+/// # Safety
+/// Non-null data must be readable for len bytes and unchanged during this call.
+/// Non-null out must be writable for capacity bytes and disjoint from data.
+#[no_mangle]
+pub unsafe extern "C" fn goydpi_v1_preview_coverage(
+    data: *const u8, len: usize, out: *mut u8, capacity: usize,
+) -> usize {
+    if data.is_null() || len > api::MAX_PROFILE_BYTES { return 0; }
+    catch_unwind(|| {
+        // SAFETY: caller provides readable bytes for the duration of this call.
+        let input = unsafe { std::slice::from_raw_parts(data, len) };
+        let Ok(report) = api::preview_coverage(input) else { return 0 };
+        if !out.is_null() && capacity >= report.len() {
+            // SAFETY: the owned report is separate from the caller's output.
+            unsafe { ptr::copy_nonoverlapping(report.as_ptr(), out, report.len()) };
+        }
+        report.len()
+    }).unwrap_or(0)
+}

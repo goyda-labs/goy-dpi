@@ -62,6 +62,9 @@ int32_t GOYDPI_CALL goydpi_v1_poll_event(goydpi_event_v1 *out);
 size_t GOYDPI_CALL goydpi_v1_check_sites_get(uint8_t *out, size_t capacity);
 int32_t GOYDPI_CALL goydpi_v1_check_sites_set(const uint8_t *data, size_t len);
 int32_t GOYDPI_CALL goydpi_v1_check_sites_reset(void);
+/* One UTF-8 command, max 16384 bytes. Returns JSON byte count without NUL,
+   0 on error. NULL or short out: no write. Buffers must not overlap. */
+size_t GOYDPI_CALL goydpi_v1_preview_coverage(const uint8_t *data, size_t len, uint8_t *out, size_t capacity);
 #ifdef __cplusplus
 }
 #endif

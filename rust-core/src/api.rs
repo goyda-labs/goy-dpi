@@ -200,3 +200,23 @@ mod tests {
         assert!(server.poll_event().is_none());
     }
 }
+
+/// Offline coverage JSON for one UTF-8 preview command. No server state is accessed.
+pub fn preview_coverage(data: &[u8]) -> Result<String, ProfileError> {
+    if data.len() > MAX_PROFILE_BYTES {
+        return Err(ProfileError::TooLarge);
+    }
+    let text = std::str::from_utf8(data).map_err(|_| ProfileError::Encoding)?;
+    let preview = crate::catalog::Preview::parse(text).map_err(ProfileError::Invalid)?;
+    Ok(preview.coverage_report())
+}
+
+#[test]
+fn preview_api_contract() {
+    assert_eq!(preview_coverage(&[255]), Err(ProfileError::Encoding));
+    assert_eq!(preview_coverage(&[0; MAX_PROFILE_BYTES + 1]), Err(ProfileError::TooLarge));
+    assert!(matches!(preview_coverage(b""), Err(ProfileError::Invalid(_))));
+    let command = b"--filter-tcp=~1-65535 --lua-desync=multisplit:pos=1";
+    assert_eq!(preview_coverage(command).unwrap(),
+        r#"{"schema":1,"scope":"tcp_coverage","unmatched":65535,"blocks":[{"block":1,"status":"empty","selected":0,"same_plan":0,"different_plan":0,"blocked_by":[]}]}"#);
+}

@@ -148,3 +148,15 @@ Rust — api::CheckSites::default(), get(), replace(text), reset(). Встрое
 не должны повторяться. Передавайте доверенные адреса. API не делает запросов
 и не пишет файлы. Сохранение и транспорт реализует клиент. Для старых
 библиотек v1 проверяйте наличие трёх новых символов.
+
+### Offline TCP coverage
+
+Rust callers can use `api::preview_coverage(&[u8])`. In C, call
+`goydpi_v1_preview_coverage(data, len, NULL, 0)` to get the required size,
+then repeat with the same input and a caller-owned output buffer.
+Input is one UTF-8 preview command up to 16384 bytes without a terminating NUL.
+The result is the same JSON as CLI preview-coverage, without newline or NUL.
+A zero return indicates invalid input or an internal error. Null or undersized
+output leaves the buffer untouched and returns the full required byte count.
+Keep input and output disjoint. No pointers are retained. The call is independent
+of server state and does not start a listener or install rules.
