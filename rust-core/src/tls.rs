@@ -111,7 +111,14 @@ pub(crate) const MAX_WIRE: usize = 16384 + 16 * 5;
 pub(crate) enum Scan {
     More,
     Skip,
-    Name { start: usize, mid: usize },
+    Name { start: usize, mid: usize, mid_sld: Option<usize> },
+}
+
+// Literal penultimate DNS label, independent of public suffix databases.
+fn mid_sld(host: &[u8]) -> Option<usize> {
+    let last = host.iter().rposition(|&b| b == b'.')?;
+    let start = host[..last].iter().rposition(|&b| b == b'.').map_or(0, |i| i + 1);
+    (last - start >= 2).then_some(start + (last - start) / 2)
 }
 
 // Translate positions in the concatenated handshake to original TCP offsets.
@@ -173,6 +180,7 @@ pub(crate) fn scan(data: &[u8]) -> Scan {
             return Scan::Name {
                 start: wire(name.start),
                 mid: wire(name.start + name.len() / 2),
+                mid_sld: mid_sld(&candidate[name.clone()]).map(|n| wire(name.start + n)),
             };
         }
         if payload >= 4 {
@@ -219,11 +227,20 @@ mod tests {
                 scan(&wire),
                 Scan::Name {
                     start: mapped(67),
-                    mid: mapped(72)
+                    mid: mapped(72),
+                    mid_sld: Some(mapped(70)),
                 },
                 "boundary {boundary}"
             );
         }
+    }
+
+    #[test]
+    fn penultimate_label_boundaries() {
+        assert_eq!(mid_sld(b"www.example.org"), Some(7));
+        assert_eq!(mid_sld(b"example.co.uk"), Some(9));
+        assert_eq!(mid_sld(b"x.org"), None);
+        assert_eq!(mid_sld(b"localhost"), None);
     }
 
     #[test]

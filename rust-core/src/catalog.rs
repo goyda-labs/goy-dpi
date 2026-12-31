@@ -16,7 +16,7 @@ fn number(s: &str) -> bool {
     (1..=5).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn compile(words: &[&str]) -> Result<(&'static str, String), &'static str> {
+fn compile(words: &[&str], allow_marker: bool) -> Result<(&'static str, String), &'static str> {
     let mut args = words;
     if let Some(first) = args.first() {
         if matches!(first.to_ascii_lowercase().as_str(),
@@ -49,6 +49,13 @@ fn compile(words: &[&str]) -> Result<(&'static str, String), &'static str> {
             ("byedpi", offsets.join(","))
         }
     };
+    if allow_marker && matches!(kind, "zapret" | "zapret2") {
+        match positions.as_str() {
+            "midsld" => return Ok((kind, "split:mid-sld".to_owned())),
+            "1,midsld" => return Ok((kind, "split:1,mid-sld".to_owned())),
+            _ => {}
+        }
+    }
     if !positions.split(',').all(number) {
         return Err("invalid numeric positions");
     }
@@ -185,7 +192,7 @@ fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory, stri
                     }
                     blocks += 1;
                     block[0] = launcher_path(block[0]);
-                    match compile(block) {
+                    match compile(block, strict) {
                         Ok((kind, plan)) if compatible_launcher(block, kind) => {
                             matched += 1;
                             single = Some((kind, plan));
@@ -221,7 +228,7 @@ fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory, stri
                 if result.count > 20000 { return Err("too many fragments"); }
                 fragment += 1;
                 let origin = Origin { source, line: start, fragment };
-                match compile(block) {
+                match compile(block, strict) {
                     Ok((kind, plan)) => result.plans.entry(plan).or_default().push((origin, kind)),
                     Err(reason) => result.rejected.push((origin, reason)),
                 }

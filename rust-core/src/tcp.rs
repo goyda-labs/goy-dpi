@@ -102,12 +102,17 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 prefix.record(&buf[n..n + size], &mut scan);
             }
             n += size;
-            if let Ok(point) = split.offset(&buf[..n]) {
+            if let Ok((point, distinct_sld)) = split.offset(&buf[..n]) {
                 if let Some(at) = point {
-                    timeout(idle, dst.write_all(&buf[..at])).await??;
+                    let mut start = 0;
+                    for end in split.cuts(at) {
+                        timeout(idle, dst.write_all(&buf[start..end])).await??;
+                        start = end;
+                    }
                     timeout(idle, dst.write_all(&buf[at..n])).await??;
                     if let Some(prefix) = observe.as_deref_mut() {
                         prefix.sni = true;
+                        prefix.distinct_sld = distinct_sld;
                     }
                     n = 0;
                 }
@@ -309,6 +314,8 @@ mod tests {
             "split:tls",
             "split:sni",
             "split:mid-sni",
+            "split:mid-sld",
+            "split:1,mid-sld",
         ] {
             let split: Split = plan.parse().unwrap();
             let mut expected = Capture::default();
@@ -327,6 +334,7 @@ mod tests {
             .unwrap();
             assert_eq!(actual.0, expected.0, "{plan}");
             assert_eq!(prefix.bytes(), &data[..6]);
+            assert_eq!(prefix.distinct_sld, plan == "split:mid-sni");
             assert_eq!(prefix.sni, split.dynamic() || !split.enabled());
         }
     }

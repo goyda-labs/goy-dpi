@@ -35,7 +35,7 @@ fn parse_without_driver() {
                         ("auto-packet",Plan::AutoPacket)] {
         assert_eq!(ServeConfig::parse("65535",&[name]).unwrap().plan,mode);
     }
-    for raw in ["direct","split:1,2","split:tls","split:sni","split:mid-sni"] {
+    for raw in ["direct","split:1,2","split:tls","split:sni","split:mid-sni","split:mid-sld","split:1,mid-sld"] {
         assert_eq!(ServeConfig::parse("0",&[raw]).unwrap().plan,Plan::Stream(raw.parse().unwrap()));
     }
 }

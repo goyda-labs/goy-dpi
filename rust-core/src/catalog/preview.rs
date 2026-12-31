@@ -76,7 +76,7 @@ impl Preview {
                     args.push(word);
                 }
             }
-            let (kind, plan) = compile(&args).map_err(error)?;
+            let (kind, plan) = compile(&args, true).map_err(error)?;
             if !matches!(kind, "zapret" | "zapret2") || !compatible_launcher(&args, kind)
                 || dialect.is_some_and(|d| d != kind)
             {

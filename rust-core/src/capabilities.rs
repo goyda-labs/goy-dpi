@@ -7,6 +7,8 @@ const MODES: &[(&str, &str)] = &[
     ("split:tls", "split:tls"),
     ("split:sni", "split:sni"),
     ("split:mid-sni", "split:mid-sni"),
+    ("split:mid-sld", "split:mid-sld"),
+    ("split:1,mid-sld", "split:1,mid-sld"),
     ("auto", "auto"),
     ("packet", "packet"),
     ("packet-sni", "packet-sni"),

@@ -10,22 +10,29 @@ enum Marker {
     Tls,
     Sni,
     MidSni,
+    MidSld,
+    FirstMidSld,
 }
 
 impl Marker {
-    fn offset(self, bytes: &[u8]) -> Result<Option<usize>, ()> {
+    fn offset(self, bytes: &[u8]) -> Result<(Option<usize>, bool), ()> {
         use crate::tls::{scan, Scan};
         if self == Self::Tls {
             return if bytes.len() < 6 && bytes.first() == Some(&22) {
                 Err(())
             } else {
-                Ok(crate::auto::hello(bytes, 1).then_some(5))
+                Ok((crate::auto::hello(bytes, 1).then_some(5), false))
             };
         }
         match scan(bytes) {
-            Scan::Name { start, mid } => Ok(Some(if self == Self::Sni { start } else { mid })),
+            Scan::Name { start, mid, mid_sld } => Ok(match self {
+                Self::Sni => (Some(start), false),
+                Self::MidSni => (Some(mid), mid_sld.is_some_and(|at| at != mid)),
+                Self::MidSld | Self::FirstMidSld => (mid_sld, false),
+                Self::Tls => unreachable!(),
+            }),
             Scan::More => Err(()),
-            Scan::Skip => Ok(None),
+            Scan::Skip => Ok((None, false)),
         }
     }
 }
@@ -40,6 +47,8 @@ impl FromStr for Split {
         let marker = match raw {
             "split:tls" => Some(Marker::Tls),
             "split:sni" => Some(Marker::Sni),
+            "split:1,mid-sld" => Some(Marker::FirstMidSld),
+            "split:mid-sld" => Some(Marker::MidSld),
             "split:mid-sni" => Some(Marker::MidSni),
             _ => None,
         };
@@ -84,10 +93,15 @@ fn copy_stream(src: &mut impl Read, dst: &mut impl Write) -> io::Result<u64> {
 }
 
 impl Split {
+    // A dynamic plan applies atomically. Never emit a lone first-byte cut
+    // when the second boundary could not be resolved.
+    pub(super) fn cuts(&self, at: usize) -> impl Iterator<Item = usize> {
+        (self.1 == Some(Marker::FirstMidSld)).then_some(1).into_iter().chain([at])
+    }
     pub(super) fn dynamic(&self) -> bool { self.1.is_some() }
     pub(super) fn points(&self) -> &[usize] { &self.0 }
-    pub(super) fn offset(&self, bytes: &[u8]) -> Result<Option<usize>, ()> {
-        self.1.map_or(Ok(None), |m| m.offset(bytes))
+    pub(super) fn offset(&self, bytes: &[u8]) -> Result<(Option<usize>, bool), ()> {
+        self.1.map_or(Ok((None, false)), |m| m.offset(bytes))
     }
 
     pub fn enabled(&self) -> bool {
@@ -144,7 +158,7 @@ impl Split {
                     Err(e) => return Err(e),
                 }
                 match marker.offset(&first[..n]) {
-                    Ok(pos) => {
+                    Ok((pos, _)) => {
                         at = pos;
                         break;
                     }
@@ -161,8 +175,12 @@ impl Split {
             }
             let data = &first[..n];
             if let Some(at) = at {
-                dst.write_all(&data[..at])?;
-                dst.flush()?;
+                let mut start = 0;
+                for end in self.cuts(at) {
+                    dst.write_all(&data[start..end])?;
+                    dst.flush()?;
+                    start = end;
+                }
                 dst.write_all(&data[at..])?;
                 *applied = true;
             } else {
@@ -258,7 +276,7 @@ mod tests {
     #[test]
     fn dynamic_writes_and_passthrough() {
         let hello = crate::tls::fixture();
-        for (plan, pos) in [("split:tls", 5), ("split:sni", 67), ("split:mid-sni", 72)] {
+        for (plan, pos) in [("split:tls", 5), ("split:sni", 67), ("split:mid-sni", 72), ("split:mid-sld", 70)] {
             let s: Split = plan.parse().unwrap();
             assert_eq!(s.to_string(), plan);
             let mut dst = Sink::default();
@@ -270,6 +288,21 @@ mod tests {
             assert_eq!(plain.1, [7]);
         }
     }
+    #[test]
+    fn combined_sld_cuts_are_atomic() {
+        let plan: Split = "split:1,mid-sld".parse().unwrap();
+        let mut hello = crate::tls::fixture();
+        let mut dst = Sink::default();
+        plan.forward(&mut hello.as_slice(), &mut dst).unwrap();
+        assert_eq!(dst.1, [1, 70, hello.len()]);
+        assert_eq!(dst.0, hello);
+        hello[67..].copy_from_slice(b"x.localhost");
+        let mut dst = Sink::default();
+        plan.forward(&mut hello.as_slice(), &mut dst).unwrap();
+        assert_eq!(dst.1, [hello.len()]);
+        assert_eq!(dst.0, hello);
+    }
+
     #[test]
     fn incomplete_first_read_is_lossless() {
         let hello = crate::tls::fixture();
@@ -328,6 +361,8 @@ impl std::fmt::Display for Split {
             return f.write_str(match marker {
                 Marker::Tls => "split:tls",
                 Marker::Sni => "split:sni",
+                Marker::FirstMidSld => "split:1,mid-sld",
+                Marker::MidSld => "split:mid-sld",
                 Marker::MidSni => "split:mid-sni",
             });
         }

@@ -349,6 +349,8 @@ async fn relay(
             None => Mode::Direct,
         };
         let split = match mode {
+            Mode::FirstMidSld => "split:1,mid-sld".parse().unwrap(),
+            Mode::MidSld => "split:mid-sld".parse().unwrap(),
             Mode::Sni => "split:mid-sni".parse().unwrap(),
             Mode::Split1 => "split:1".parse().unwrap(),
             Mode::Split2 => "split:2".parse().unwrap(),
@@ -393,6 +395,8 @@ async fn relay(
         if let Some(test) = &mut probe {
             test.strategy = match mode {
                 Mode::Direct => "direct",
+                Mode::FirstMidSld => "split:1,mid-sld",
+                Mode::MidSld => "split:mid-sld",
                 Mode::Sni => "split:mid-sni",
                 Mode::Split1 => "split:1",
                 Mode::Split2 => "split:2",
@@ -426,7 +430,7 @@ async fn relay(
         let confirmed = receipt.map(|rx| rx.try_recv().is_ok());
         if let Some(test) = probe {
             test.packet_sent = confirmed == Some(true);
-            if mode == Mode::Sni && !sent.sni {
+            if matches!(mode, Mode::Sni | Mode::MidSld | Mode::FirstMidSld) && !sent.sni {
                 test.strategy = "fallback-direct";
             }
         }
@@ -441,7 +445,13 @@ async fn relay(
                     packet.is_some(),
                     sent.bytes(),
                     received.bytes(),
-                    sni,
+                    if !sni {
+                        auto::Name::Missing
+                    } else if sent.distinct_sld {
+                        auto::Name::DistinctSld
+                    } else {
+                        auto::Name::Present
+                    },
                 );
             }
         }

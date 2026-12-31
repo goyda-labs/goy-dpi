@@ -208,3 +208,26 @@ with tempfile.TemporaryDirectory() as tmp:
     (Path(tmp)/"preview.v1").write_bytes(b"invalid")
     refuse("preview-coverage-load", tmp)
 print("PASS: interval coverage, shadowing, conflicts and saved snapshots in both dialects")
+
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "commands.txt"
+    db = Path(tmp) / "db"
+    commands = ["nfqws --dpi-desync=multisplit --dpi-desync-split-pos=midsld",
+                "nfqws2 --lua-desync=multisplit:pos=midsld"]
+    for positions, native in [("midsld", "split:mid-sld"), ("1,midsld", "split:1,mid-sld")]:
+        variants = [cmd.replace("midsld", positions) for cmd in commands]
+        path.write_text("\n".join(variants), encoding="utf-8")
+        assert report(path)["total"]["accepted"] == 0
+        assert json.loads(cli("strategy-audit", path))["counts"]["single"] == 2
+        cli("catalog-build-strict", db, path)
+        before = cli("catalog-list", db)
+        assert before.strip() == native + " refs=2"
+        for cmd in variants:
+            filtered = cmd + " --filter-tcp=443"
+            assert json.loads(cli("strategy-preview", "443", filtered))["selected"]["plan"] == native
+            assert json.loads(cli("strategy-preview", "80", filtered))["selected"] is None
+            for invalid in [filtered, cmd + " --unknown", cmd + ",1"]:
+                path.write_text(invalid, encoding="utf-8")
+                refuse("catalog-build-strict", db, path)
+                assert cli("catalog-list", db) == before
+print("PASS: standalone midsld, both dialects, filtered preview and strict isolation")

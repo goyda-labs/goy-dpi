@@ -8,10 +8,19 @@ use std::{
 pub(crate) enum Mode {
     Direct,
     Sni,
+    MidSld,
+    FirstMidSld,
     Split1,
     Split2,
     Packet,
     PacketSni,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Name {
+    Missing,
+    Present,
+    DistinctSld,
 }
 
 struct Entry {
@@ -46,7 +55,7 @@ impl Selector {
 
     #[cfg(test)]
     fn observe(&self, host: &str, mode: Mode, packet: bool, sent: &[u8], received: &[u8]) {
-        self.update(host, mode, packet, sent, received, false);
+        self.update(host, mode, packet, sent, received, Name::Missing);
     }
 
     pub fn update(
@@ -56,15 +65,16 @@ impl Selector {
         packet: bool,
         sent: &[u8],
         received: &[u8],
-        sni: bool,
+        name: Name,
     ) {
+        let sni = name != Name::Missing;
         // Learn only from TLS handshakes, never from arbitrary application data.
         if !hello(sent, 1) && !(sni && sent.starts_with(&[22, 3])) {
             return;
         }
         let success = hello(received, 2);
         let alert = matches!(received, [21, 3, 0..=3, 0, 2, 2, ..]);
-        let missed = mode == Mode::Sni && !sni;
+        let missed = matches!(mode, Mode::Sni | Mode::MidSld | Mode::FirstMidSld) && !sni;
         if !missed && !success && !received.is_empty() && !alert {
             return;
         }
@@ -93,7 +103,9 @@ impl Selector {
         } else {
             match mode {
                 Mode::Direct if sni => Mode::Sni,
-                Mode::Direct | Mode::Sni => Mode::Split1,
+                Mode::Sni if name == Name::DistinctSld => Mode::MidSld,
+                Mode::MidSld => Mode::FirstMidSld,
+                Mode::Direct | Mode::Sni | Mode::FirstMidSld => Mode::Split1,
                 Mode::Split1 => Mode::Split2,
                 Mode::Split2 if packet => Mode::Packet,
                 Mode::Packet if sni => Mode::PacketSni,
@@ -138,6 +150,7 @@ pub(crate) struct Prefix {
     bytes: [u8; 6],
     len: usize,
     pub sni: bool,
+    pub distinct_sld: bool,
     pending: Vec<u8>,
     reads: u8,
 }
@@ -215,11 +228,11 @@ mod tests {
             false,
             &hello,
             &[22, 3, 3, 0, 9, 2],
-            true,
+            Name::Present,
         );
-        s.update(host, Mode::Direct, false, &hello, &[], true);
+        s.update(host, Mode::Direct, false, &hello, &[], Name::Present);
         assert_eq!(s.choose(host), Mode::Direct);
-        s.update(host, Mode::Direct, false, &hello, &[], true);
+        s.update(host, Mode::Direct, false, &hello, &[], Name::Present);
         assert_eq!(s.choose(host), Mode::Sni);
     }
     #[test]
@@ -235,29 +248,55 @@ mod tests {
             Mode::Packet,
         ] {
             assert_eq!(s.choose(h), mode);
-            s.update(h, mode, true, &data, &[], true);
+            s.update(h, mode, true, &data, &[], Name::Present);
         }
         assert_eq!(s.choose(h), Mode::PacketSni);
         s.reset_packet(h);
         assert_eq!(s.choose(h), Mode::Direct);
     }
     #[test]
+    fn distinct_sld_is_tried_once_and_only_confirmed_when_applied() {
+        let data = crate::tls::fixture();
+        let host = "example.org";
+        let ok = [22, 3, 3, 0, 9, 2];
+        for applied in [true, false] {
+            let selector = Selector::default();
+            selector.update(host, Mode::Direct, false, &data, &[], Name::Present);
+            selector.update(host, Mode::Sni, false, &data, &[], Name::DistinctSld);
+            assert_eq!(selector.choose(host), Mode::MidSld);
+            let name = if applied { Name::Present } else { Name::Missing };
+            selector.update(host, Mode::MidSld, false, &data, &ok, name);
+            if !applied {
+                assert_eq!(selector.choose(host), Mode::Direct);
+                continue;
+            }
+            assert_eq!(selector.choose(host), Mode::MidSld);
+            selector.update(host, Mode::MidSld, false, &data, &[], name);
+            assert_eq!(selector.choose(host), Mode::MidSld);
+            selector.update(host, Mode::MidSld, false, &data, &[], name);
+            assert_eq!(selector.choose(host), Mode::FirstMidSld);
+            selector.update(host, Mode::FirstMidSld, false, &data, &[], name);
+            assert_eq!(selector.choose(host), Mode::Split1);
+        }
+    }
+
+    #[test]
     fn prefer_sni_only_when_observed_and_applied() {
         let s = Selector::default();
         let data = crate::tls::fixture();
         let h = "example.org";
         let ok = [22, 3, 3, 0, 9, 2];
-        s.update(h, Mode::Direct, true, &data, &[], true);
+        s.update(h, Mode::Direct, true, &data, &[], Name::Present);
         assert_eq!(s.choose(h), Mode::Sni);
-        s.update(h, Mode::Sni, true, &data, &ok, true);
+        s.update(h, Mode::Sni, true, &data, &ok, Name::Present);
         assert_eq!(s.choose(h), Mode::Sni);
-        s.update(h, Mode::Sni, true, &data, &ok, false);
+        s.update(h, Mode::Sni, true, &data, &ok, Name::Missing);
         assert_eq!(s.choose(h), Mode::Direct);
-        s.update(h, Mode::Direct, true, &data, &[], true);
+        s.update(h, Mode::Direct, true, &data, &[], Name::Present);
         assert_eq!(s.choose(h), Mode::Direct);
-        s.update(h, Mode::Direct, true, &data, &[], true);
+        s.update(h, Mode::Direct, true, &data, &[], Name::Present);
         assert_eq!(s.choose(h), Mode::Sni);
-        s.update(h, Mode::Sni, true, &data, &[], false);
+        s.update(h, Mode::Sni, true, &data, &[], Name::Missing);
         assert_eq!(s.choose(h), Mode::Split1);
     }
     #[test]
@@ -324,6 +363,46 @@ mod loopback {
         sync::atomic::{AtomicUsize, Ordering},
         thread,
     };
+
+    #[test]
+    fn auto_sld_loopback_preserves_bytes_and_learns_after_server_hello() {
+        use super::Mode;
+        let policy = Policy::default().adaptive();
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let selector = policy.selector.as_ref().unwrap();
+        for (attempt, expected) in [
+            Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld, Mode::FirstMidSld,
+        ].into_iter().enumerate() {
+            assert_eq!(selector.choose("4:127.0.0.1"), expected);
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    session(proxy.accept().unwrap().0, &policy, Split::default(), port).unwrap()
+                });
+                let mut client = TcpStream::connect(proxy.local_addr().unwrap()).unwrap();
+                client
+                    .write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1])
+                    .unwrap();
+                client.write_all(&port.to_be_bytes()).unwrap();
+                let mut reply = [0; 12];
+                client.read_exact(&mut reply).unwrap();
+                assert_eq!(&reply[..4], &[5, 0, 5, 0]);
+                let mut peer = server.accept().unwrap().0;
+                let data = crate::tls::fixture();
+                client.write_all(&data).unwrap();
+                client.shutdown(Shutdown::Write).unwrap();
+                let mut actual = Vec::new();
+                peer.read_to_end(&mut actual).unwrap();
+                assert_eq!(actual, data);
+                if attempt >= 3 {
+                    peer.write_all(&[22, 3, 3, 0, 4, 2, 0, 0, 0]).unwrap();
+                }
+                peer.shutdown(Shutdown::Write).unwrap();
+                client.read_to_end(&mut Vec::new()).unwrap();
+            });
+        }
+    }
 
     #[test]
     fn rejected_hellos_reach_packet_hook_only_on_next_connection() {
