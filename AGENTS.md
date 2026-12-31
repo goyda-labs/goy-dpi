@@ -6,6 +6,8 @@
 
 ## Продолжение стратегий после 433562d
 
+38a16f9 — CI 52913800553 прошёл 6/6. В логах Windows и Ubuntu подтверждены все 4 прогона tests/tls_records.py на каждой ОС. В Ubuntu staged_diagnostics=1, single=0 из 21. На macOS повторно проверены SDK этого коммита, Universal и все четыре обмена. Строгий Clippy прошёл и для Windows MSVC.
+
 Только ядро. Новые tlsrec:1+s и tlsrec:3+s для одиночной записи ClientHello в Rust, auto и auto-packet. В compare теперь 10 раундов. В строгом каталоге принимаются отдельные tlsrec. Для строки 6 ByeDPI strategy-audit выводит stages. Условие torst и disorder не реализованы, не считать автоматический резервный вариант полным импортом. Архив — разбор цепочки 1/21, исполняемых целиком 0/21. Следующий шаг — проверить классификацию отказов автовыбора с явным разделением таймаута, сброса и штатного закрытия. Клиенты и многочасовой тест отложены.
 
 На macOS arm64 прошли 85 Rust (1 пропущен), 19 feedback, Clippy, Universal, compatibility.py, strategy_corpus.py --archive --ffi и python3 tests/tls_records.py target/release/goydpi-core. Последний требует OpenSSL, проверяет две записи и четыре TLS-обмена через локальный SOCKS5. Сеть провайдера не проверена.
