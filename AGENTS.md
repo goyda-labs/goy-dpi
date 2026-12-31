@@ -60,7 +60,7 @@ tests/strategy_corpus.py проверяет отдельно 8 синтетич�
 
 ## Настройка CI по просьбе пользователя
 
-Пока не запускать сборки macOS в GitHub Actions из-за очередей. Проверять macOS локально из rust-core/ командами bash test-macos.command и bash package-macos.sh. В core.yml по умолчанию только Windows и Ubuntu. Ручной параметр include_macos оставлять выключенным до отдельной просьбы пользователя. Не перезапускать старые workflow с macOS.
+До завершения desync-ядра по просьбе пользователя не запускать GitHub Actions ни для одной ОС. Для push в v2-rust добавлять [skip ci] в сообщение последнего коммита, не запускать workflow вручную и не перезапускать старые. Проверять локально на Mac из rust-core/ командами bash test-macos.command и bash package-macos.sh и на физической Windows через SSH. После завершения ядра вернуться к CI, include_macos оставлять false до отдельного указания.
 
 ## Прогресс после 28596cf
 
