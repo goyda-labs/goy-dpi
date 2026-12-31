@@ -11,7 +11,7 @@ use std::{
 
 const SITES: [&str; 3] = ["example.org", "www.youtube.com", "discord.com"];
 const MODES: [&str; 3] = ["direct", "packet", "auto-packet"];
-const ROUNDS: usize = 10;
+const STRATEGIES: [&str; 4] = ["direct", "auto", "auto-packet", "disorder-torst-tlsrec"];
 
 #[derive(Default)]
 struct Sample {
@@ -28,7 +28,17 @@ impl Sample {
             "error"
         } else if self.strategy == "fallback-direct" || self.strategy == "none" {
             "fallback"
-        } else if matches!(self.strategy, "packet" | "packet-sni") && !self.sent {
+        } else if matches!(
+            self.strategy,
+            "packet"
+                | "packet-sni"
+                | "disorder:1"
+                | "torst-reset"
+                | "torst-timeout"
+                | "reset/tlsrec:1+s"
+                | "timeout/tlsrec:1+s"
+        ) && !self.sent
+        {
             "unconfirmed"
         } else if (200..400).contains(&self.code) {
             "ok"
@@ -57,7 +67,7 @@ fn curl() -> Command {
     Command::new(path)
 }
 
-fn request(host: &str, address: Ipv4Addr, policy: &Policy) -> io::Result<Sample> {
+fn request(host: &str, address: Ipv4Addr, policy: &Policy, strategies: bool) -> io::Result<Sample> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let proxy = format!("socks5h://{}", listener.local_addr()?);
@@ -72,9 +82,9 @@ fn request(host: &str, address: Ipv4Addr, policy: &Policy) -> io::Result<Sample>
             "--noproxy",
             "",
             "--connect-timeout",
-            "7",
+            if strategies { "20" } else { "7" },
             "--max-time",
-            "10",
+            if strategies { "25" } else { "10" },
             "--output",
             if cfg!(windows) { "NUL" } else { "/dev/null" },
             "--write-out",
@@ -160,7 +170,12 @@ fn address(host: &str) -> Option<Ipv4Addr> {
         })
 }
 
-pub fn run(install: bool) -> io::Result<()> {
+pub fn run(install: bool, strategies: bool) -> io::Result<()> {
+    let (modes, rounds): (&[&str], usize) = if strategies {
+        (&STRATEGIES, 4)
+    } else {
+        (&MODES, 10)
+    };
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -170,7 +185,7 @@ pub fn run(install: bool) -> io::Result<()> {
     let mut summary = File::create_new(format!("comparison-{stamp}.txt"))?;
     writeln!(
         summary,
-        "GoyDPI {} - HTTPS HEAD, {ROUNDS} rounds, first byte in ms",
+        "GoyDPI {} - HTTPS HEAD, {rounds} rounds, first byte in ms",
         env!("CARGO_PKG_VERSION")
     )?;
     println!("Report: {name}");
@@ -215,6 +230,9 @@ pub fn run(install: bool) -> io::Result<()> {
         "loopback,0,packet-check,,,,,,,{}",
         if ready { "ok" } else { "unavailable" }
     )?;
+    if strategies && !ready {
+        return Err(io::Error::other("four-mode comparison requires WinDivert"));
+    }
     if !curl()
         .args(["-q", "--version"])
         .stdout(Stdio::null())
@@ -229,26 +247,37 @@ pub fn run(install: bool) -> io::Result<()> {
         let Some(ip) = address(host) else {
             println!("No public IPv4 address");
             writeln!(summary, "No public IPv4 address")?;
-            for mode in MODES {
+            for mode in modes {
                 writeln!(report, "{host},0,{mode},,,,,,,dns-error")?;
             }
             continue;
         };
         let mut policies = vec![Policy::default()];
-        if ready {
+        if strategies {
+            policies.push(Policy::default().adaptive());
+            policies.push(crate::packet_policy(Policy::default())?.adaptive());
+            policies.push(crate::packet_policy(Policy::default())?.disorder(true)?);
+        } else if ready {
             policies.push(crate::packet_policy(Policy::default())?);
             policies.push(crate::packet_policy(Policy::default())?.adaptive());
         } else {
-            for mode in &MODES[1..] {
+            for mode in &modes[1..] {
                 writeln!(report, "{host},0,{mode},,,,,,,unavailable")?;
             }
         }
-        let mut times: [Vec<u64>; 3] = Default::default();
-        for r in 0..ROUNDS {
+        let mut times = vec![Vec::new(); policies.len()];
+        // Preserve the four balanced samples. Only continue an unsuccessful
+        // adaptive ladder, and report those attempts separately.
+        let mut done = vec![false; policies.len()];
+        for r in 0..10 {
+            let extra = r >= rounds;
             for i in 0..policies.len() {
                 let idx = (i + r) % policies.len();
-                let mode = MODES[idx];
-                let s = request(host, ip, &policies[idx])?;
+                let mode = modes[idx];
+                if extra && (!matches!(mode, "auto" | "auto-packet") || done[idx]) {
+                    continue;
+                }
+                let s = request(host, ip, &policies[idx], strategies)?;
                 let status = s.status();
                 println!(
                     "{} {mode:<12} {:<15} HTTP {}  {} ms  {status}",
@@ -268,15 +297,30 @@ pub fn run(install: bool) -> io::Result<()> {
                     s.total,
                     s.exit
                 )?;
+                if extra {
+                    writeln!(
+                        summary,
+                        "extra {} {mode} {} HTTP {} {status}",
+                        r + 1,
+                        s.strategy,
+                        s.code
+                    )?;
+                }
                 if status == "ok" {
-                    times[idx].push(s.first);
+                    done[idx] = true;
+                    if !extra {
+                        times[idx].push(s.first);
+                    }
+                } else if s.strategy == "none" || (r > 0 && s.strategy == "direct") {
+                    // No usable connection or the selector has cycled back.
+                    done[idx] = true;
                 }
             }
         }
         for i in 0..policies.len() {
             let count = times[i].len();
             let med = median(&mut times[i]).map_or("n/a".into(), |v| format!("{v} ms"));
-            let line = format!("{}: {count}/{ROUNDS} OK, median first byte {med}", MODES[i]);
+            let line = format!("{}: {count}/{rounds} OK, median first byte {med}", modes[i]);
             println!("{line}");
             writeln!(summary, "{line}")?;
         }
@@ -298,6 +342,21 @@ mod tests {
         assert_eq!(median(&mut [80, 10, 20, 40]), Some(30));
         assert_eq!(median(&mut []), None);
     }
+    #[test]
+    fn learned_tls_does_not_claim_a_new_packet_pair() {
+        let mut sample = Sample {
+            strategy: "timeout/tlsrec:1+s",
+            code: 200,
+            ..Default::default()
+        };
+        assert_eq!(sample.status(), "unconfirmed");
+        sample.sent = true;
+        assert_eq!(sample.status(), "ok");
+        sample.strategy = "cached/tlsrec:1+s";
+        sample.sent = false;
+        assert_eq!(sample.status(), "ok");
+    }
+
     #[test]
     fn packet_success_requires_receipt() {
         let mut sample = Sample {

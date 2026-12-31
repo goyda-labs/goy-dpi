@@ -17,6 +17,45 @@ pub(super) enum Strategy {
     Retry,
 }
 
+// Per policy, never shared across proxy instances. A learned fallback expires
+// even under continuous use so the first stage is eventually retried.
+#[derive(Default)]
+pub(super) struct Cache(std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>);
+
+impl Cache {
+    pub(super) fn lookup(&self, key: &str) -> Option<std::time::Instant> {
+        let mut entries = self.0.lock().unwrap();
+        let stamp = *entries.get(key)?;
+        if stamp.elapsed() < Duration::from_secs(900) {
+            Some(stamp)
+        } else {
+            entries.remove(key);
+            None
+        }
+    }
+
+    pub(super) fn finish(&self, key: &str, previous: Option<std::time::Instant>, response: &[u8]) {
+        let success = crate::auto::hello(response, 2);
+        let mut entries = self.0.lock().unwrap();
+        if previous.is_some() {
+            if !success && entries.get(key).copied() == previous {
+                entries.remove(key);
+            }
+        } else if success && !entries.contains_key(key) {
+            if entries.len() >= 1024 {
+                if let Some(old) = entries
+                    .iter()
+                    .min_by_key(|(_, t)| **t)
+                    .map(|(k, _)| k.clone())
+                {
+                    entries.remove(&old);
+                }
+            }
+            entries.insert(key.to_owned(), std::time::Instant::now());
+        }
+    }
+}
+
 async fn send(stream: &mut TcpStream, data: &[u8], counters: Option<&Counters>) -> io::Result<()> {
     timeout(Duration::from_secs(10), stream.write_all(data)).await??;
     if let Some(stats) = counters {
@@ -35,16 +74,17 @@ pub(super) async fn first_exchange(
     receipt: &mut Receiver<()>,
     counters: Option<&Counters>,
     wait: Duration,
-) -> io::Result<()> {
+    mut probe: Option<&mut crate::Probe<'_>>,
+) -> io::Result<bool> {
     let mut first = vec![0; 16389];
     let mut byte = [0];
     let mut n = tokio::select! {
-        result = upstream.peek(&mut byte) => { result?; return Ok(()); }
+        result = upstream.peek(&mut byte) => { result?; return Ok(false); }
         result = client.read(&mut first) => result?,
         _ = tokio::time::sleep(Duration::from_secs(300)) => return Err(io::ErrorKind::TimedOut.into()),
     };
     if n == 0 {
-        return Ok(());
+        return Ok(false);
     }
     let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
     for _ in 1..64 {
@@ -60,20 +100,20 @@ pub(super) async fn first_exchange(
     let addr = upstream.peer_addr()?;
     send(upstream, &first, counters).await?;
     let Ok(Some(at)) = tls::record_boundary(&first, 1) else {
-        return Ok(());
+        return Ok(false);
     };
     if n != 5 + usize::from(u16::from_be_bytes([first[3], first[4]])) {
-        return Ok(());
+        return Ok(false);
     }
     let mut other = [0];
     let response = tokio::select! {
         biased;
-        result = client.peek(&mut other) => { result?; return Ok(()); }
+        result = client.peek(&mut other) => { result?; return Ok(false); }
         result = upstream.peek(&mut byte) => result,
         _ = tokio::time::sleep(wait) => Err(io::ErrorKind::TimedOut.into()),
     };
     let error = match response {
-        Ok(_) => return Ok(()),
+        Ok(_) => return Ok(false),
         Err(e)
             if matches!(
                 e.kind(),
@@ -91,6 +131,15 @@ pub(super) async fn first_exchange(
     if receipt.try_recv().is_err() {
         return Err(error);
     }
+    let reset = error.kind() == io::ErrorKind::ConnectionReset;
+    if let Some(test) = &mut probe {
+        test.packet_sent = true;
+        test.strategy = if reset {
+            "torst-reset"
+        } else {
+            "torst-timeout"
+        };
+    }
     let fallback: Split = "tlsrec:1+s".parse().expect("fixed TLS plan");
     let records = fallback
         .records(&first, at)
@@ -102,14 +151,43 @@ pub(super) async fn first_exchange(
     };
     next.set_nodelay(true)?;
     send(&mut next, &records, counters).await?;
+    if let Some(test) = probe {
+        test.strategy = if reset {
+            "reset/tlsrec:1+s"
+        } else {
+            "timeout/tlsrec:1+s"
+        };
+    }
     *upstream = next;
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::{net::TcpListener, time::sleep};
+
+    #[test]
+    fn fallback_requires_server_hello_and_expires() {
+        let cache = Cache::default();
+        let key = "test.example:127.0.0.1:443";
+        let ok = [22, 3, 3, 0, 9, 2];
+        cache.finish(key, None, &[21, 3, 3, 0, 2, 2]);
+        assert!(cache.lookup(key).is_none());
+        cache.finish(key, None, &ok);
+        let first = cache.lookup(key);
+        assert!(first.is_some());
+        assert!(cache.lookup("test.example:127.0.0.1:8443").is_none());
+        cache.finish(key, first, &ok);
+        assert_eq!(cache.lookup(key), first);
+        cache.finish(key, first, &[]);
+        assert!(cache.lookup(key).is_none());
+        cache.0.lock().unwrap().insert(
+            key.into(),
+            std::time::Instant::now() - Duration::from_secs(901),
+        );
+        assert!(cache.lookup(key).is_none());
+    }
 
     #[derive(Debug, Clone, Copy)]
     enum Event {
@@ -150,6 +228,12 @@ mod tests {
         client.write_all(&data).await.unwrap();
         let mut guard: Option<Box<dyn Send>> = Some(Box::new(()));
         let counters = Counters::default();
+        let mut probe = crate::Probe {
+            host: "example.org",
+            address: std::net::Ipv4Addr::LOCALHOST,
+            strategy: "disorder:1",
+            packet_sent: false,
+        };
         let exchange = first_exchange(
             &mut proxy,
             &mut upstream,
@@ -157,6 +241,7 @@ mod tests {
             &mut rx,
             Some(&counters),
             Duration::from_millis(100),
+            Some(&mut probe),
         );
         let remote = async {
             let mut observed = vec![0; data.len()];
@@ -178,10 +263,25 @@ mod tests {
             }
         };
         let (result, _) = tokio::join!(exchange, remote);
+        assert_eq!(
+            probe.strategy,
+            match event {
+                Event::Reset => "reset/tlsrec:1+s",
+                Event::Timeout => "timeout/tlsrec:1+s",
+                _ => "disorder:1",
+            }
+        );
+        assert_eq!(
+            probe.packet_sent,
+            matches!(event, Event::Reset | Event::Timeout)
+        );
         if matches!(event, Event::MissingReceipt) {
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
         } else {
-            result.unwrap();
+            assert_eq!(
+                result.unwrap(),
+                matches!(event, Event::Reset | Event::Timeout)
+            );
         }
         if matches!(event, Event::Reset | Event::Timeout) {
             let mut retry = server.accept().await.unwrap().0;

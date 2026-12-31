@@ -110,8 +110,21 @@ def trial(port, cert, server, version, event):
                     tls.sendall(receive(tls, 8192))
                     negotiated = result.result(timeout=6)
                     check(negotiated == tls.version(), "TLS version mismatch")
+            # The proxy records ServerHello when both halves of the tunnel close.
+            time.sleep(0.1)
+            warm = pool.submit(client, port, listener.getsockname()[1], cert, version)
+            with listener.accept()[0] as cached:
+                cached.settimeout(5)
+                header = peek_exact(cached, 5)
+                cut = 5 + int.from_bytes(header[3:], "big")
+                data = peek_exact(cached, cut + 5)
+                check(data[:3] == data[cut:cut+3], "missing cached second TLS record")
+                check(data[cut-1:cut] == HOST[:1].encode(), "unexpected cached record cut")
+                with server.wrap_socket(cached, server_side=True) as tls:
+                    tls.sendall(receive(tls, 8192))
+                    check(warm.result(timeout=6) == tls.version(), "cached TLS version mismatch")
             print(f"PASS {event} {negotiated} retry_ms={elapsed * 1000:.3f} "
-                  f"records=2 certificate=verified echo=8192", flush=True)
+                  f"records=2 certificate=verified echo=8192 cached_tlsrec=verified", flush=True)
 
 
 def main():

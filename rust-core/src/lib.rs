@@ -73,6 +73,7 @@ pub struct Policy {
     lists: Option<Arc<lists::Lists>>,
     selector: Option<Arc<Selector>>,
     disorder: Option<torst::Strategy>,
+    fallback: Option<Arc<torst::Cache>>,
     packet: Option<Hook>,
     sni_hook: Option<VerifiedPacketHook>,
 }
@@ -105,6 +106,7 @@ impl Policy {
         if !matches!(self.packet, Some(Hook::Verified(_))) || self.selector.is_some() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        self.fallback = torst.then(|| Arc::new(torst::Cache::default()));
         self.disorder = Some(if torst { torst::Strategy::Retry } else { torst::Strategy::Once });
         Ok(self)
     }
@@ -356,12 +358,17 @@ async fn relay(
         let packet = policy
             .packet
             .filter(|_| selected && (port == tls_port || disorder.is_some()) && ip.is_ipv4());
-        let key = if adaptive.is_some() {
+        let fallback = policy.fallback.as_ref().filter(|_| disorder == Some(torst::Strategy::Retry));
+        let key = if fallback.is_some() {
+            format!("{host}:{addr}")
+        } else if adaptive.is_some() {
             format!("{}:{host}", if ip.is_ipv4() { 4 } else { 6 })
         } else {
             String::new()
         };
+        let cached = fallback.and_then(|cache| cache.lookup(&key));
         let mode = match adaptive {
+            None if cached.is_some() => Mode::RecordOne,
             Some(selector) => selector.choose(&key),
             None if packet.is_some() => Mode::Packet,
             None => Mode::Direct,
@@ -415,6 +422,7 @@ async fn relay(
         if let Some(test) = &mut probe {
             test.strategy = match mode {
                 Mode::Direct => "direct",
+                Mode::RecordOne if cached.is_some() => "cached/tlsrec:1+s",
                 Mode::RecordOne => "tlsrec:1+s",
                 Mode::RecordThree => "tlsrec:3+s",
                 Mode::FirstMidSld => "split:1,mid-sld",
@@ -422,6 +430,7 @@ async fn relay(
                 Mode::Sni => "split:mid-sni",
                 Mode::Split1 => "split:1",
                 Mode::Split2 => "split:2",
+                Mode::Packet if guard.is_some() && disorder.is_some() => "disorder:1",
                 Mode::Packet if guard.is_some() => "packet",
                 Mode::PacketSni if guard.is_some() => "packet-sni",
                 Mode::Packet | Mode::PacketSni => "fallback-direct",
@@ -430,12 +439,13 @@ async fn relay(
         if split.enabled() {
             upstream.set_nodelay(true)?;
         }
+        let mut retried = false;
         let result = async {
             reply(&mut client, 0, Some(upstream.local_addr()?)).await?;
-            if disorder == Some(torst::Strategy::Retry) {
-                torst::first_exchange(
+            if fallback.is_some() && cached.is_none() {
+                retried = torst::first_exchange(
                     &mut client, &mut upstream, &mut guard, receipt.as_mut().ok_or_else(invalid)?,
-                    policy.counters.as_deref(), Duration::from_secs(10),
+                    policy.counters.as_deref(), Duration::from_secs(10), probe.as_deref_mut(),
                 ).await?;
             }
             Ok::<_, io::Error>(
@@ -443,7 +453,7 @@ async fn relay(
                     &mut client,
                     &mut upstream,
                     &split,
-                    adaptive.is_some(),
+                    adaptive.is_some() || retried || cached.is_some(),
                     probe.is_some(),
                     policy.counters.as_deref(),
                 )
@@ -454,10 +464,17 @@ async fn relay(
         if let Some(active) = guard {
             tokio::task::spawn_blocking(move || drop(active)).await?;
         }
-        let (sent, received) = result?;
         let confirmed = receipt.map(|rx| rx.try_recv().is_ok());
+        if let Some(test) = &mut probe {
+            test.packet_sent |= confirmed == Some(true);
+        }
+        let (sent, received) = result?;
+        if let Some(cache) = fallback {
+            if retried || (cached.is_some() && sent.sni) {
+                cache.finish(&key, cached, received.bytes());
+            }
+        }
         if let Some(test) = probe {
-            test.packet_sent = confirmed == Some(true);
             if mode.needs_name() && !sent.sni {
                 test.strategy = "fallback-direct";
             }
