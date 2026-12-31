@@ -48,15 +48,21 @@ impl Selector {
         Self { early_sni: true, ..Self::default() }
     }
 
+    #[cfg(test)]
     pub fn choose(&self, host: &str) -> Mode {
+        self.selection(host).0
+    }
+
+    // Decide under the same lock whether this is an uncached fast attempt.
+    pub fn selection(&self, host: &str) -> (Mode, bool) {
         let mut table = self.entries.lock().unwrap();
         if let Some(entry) = table.get(host) {
             if entry.when.elapsed() < Duration::from_secs(900) {
-                return entry.mode;
+                return (entry.mode, false);
             }
             table.remove(host);
         }
-        Mode::Direct
+        (Mode::Direct, self.early_sni)
     }
     pub fn reset_packet(&self, host: &str) {
         let mut table = self.entries.lock().unwrap();
@@ -184,6 +190,7 @@ pub(crate) struct Prefix {
     len: usize,
     pub sni: bool,
     pub distinct_sld: bool,
+    pub cold_timeout: bool,
     pending: Vec<u8>,
     reads: u8,
 }
@@ -268,6 +275,18 @@ mod tests {
         s.update(host, Mode::Direct, false, &hello, &[], Name::Present);
         assert_eq!(s.choose(host), Mode::Sni);
     }
+    #[test]
+    fn cold_timer_is_not_rearmed_on_confirmed_direct_or_transient_loss() {
+        let s = Selector::early_packet_sni();
+        assert_eq!(s.selection("h"), (Mode::Direct, true));
+        let data = crate::tls::fixture();
+        for response in [&[22, 3, 3, 0, 4, 2][..], &[]] {
+            s.update("h", Mode::Direct, true, &data, response, Name::Present);
+            assert_eq!(s.selection("h"), (Mode::Direct, false));
+        }
+        assert_eq!(Selector::default().selection("h"), (Mode::Direct, false));
+    }
+
     #[test]
     fn early_packet_is_tried_once_and_only_with_name_and_driver() {
         let data = crate::tls::fixture();

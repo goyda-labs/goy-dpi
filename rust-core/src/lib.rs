@@ -377,11 +377,11 @@ async fn relay(
             String::new()
         };
         let cached = fallback.and_then(|cache| cache.lookup(&key));
-        let mode = match adaptive {
-            None if cached.is_some() => Mode::RecordOne,
-            Some(selector) => selector.choose(&key),
-            None if packet.is_some() => Mode::Packet,
-            None => Mode::Direct,
+        let (mode, cold) = match adaptive {
+            None if cached.is_some() => (Mode::RecordOne, false),
+            Some(selector) => selector.selection(&key),
+            None if packet.is_some() => (Mode::Packet, false),
+            None => (Mode::Direct, false),
         };
         let split = match mode {
             Mode::RecordOne => "tlsrec:1+s".parse().unwrap(),
@@ -465,6 +465,7 @@ async fn relay(
                     &split,
                     adaptive.is_some() || retried || cached.is_some(),
                     probe.is_some(),
+                    cold && packet.is_some() && !split.enabled(),
                     policy.counters.as_deref(),
                 )
                 .await,
@@ -485,7 +486,9 @@ async fn relay(
             }
         }
         if let Some(test) = probe {
-            if mode.needs_name() && !sent.sni {
+            if received.cold_timeout {
+                test.strategy = "direct-timeout";
+            } else if mode.needs_name() && !sent.sni {
                 test.strategy = "fallback-direct";
             }
         }

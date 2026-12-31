@@ -12,9 +12,9 @@ enum Marker {
     Sni,
     MidSni,
     MidSld,
-    FirstMidSld,
-    FirstSni,
-    FirstMidSni,
+    FirstMidSld(usize),
+    FirstSni(usize),
+    FirstMidSni(usize),
     Record(Boundary),
 }
 
@@ -33,9 +33,9 @@ impl Marker {
         }
         match scan(bytes) {
             Scan::Name { start, mid, mid_sld } => Ok(match self {
-                Self::Sni | Self::FirstSni => (Some(start), false),
-                Self::MidSni | Self::FirstMidSni => (Some(mid), mid_sld.is_some_and(|at| at != mid)),
-                Self::MidSld | Self::FirstMidSld => (mid_sld, false),
+                Self::Sni | Self::FirstSni(_) => (Some(start), false),
+                Self::MidSni | Self::FirstMidSni(_) => (Some(mid), mid_sld.is_some_and(|at| at != mid)),
+                Self::MidSld | Self::FirstMidSld(_) => (mid_sld, false),
                 Self::Tls | Self::Record(_) => unreachable!(),
             }),
             Scan::More => Err(()),
@@ -58,9 +58,12 @@ impl FromStr for Split {
             "tlsrec:mid-sld" => Some(Marker::Record(Boundary::MidSld)),
             "split:tls" => Some(Marker::Tls),
             "split:sni" => Some(Marker::Sni),
-            "split:1,sni" => Some(Marker::FirstSni),
-            "split:1,mid-sni" => Some(Marker::FirstMidSni),
-            "split:1,mid-sld" => Some(Marker::FirstMidSld),
+            "split:1,sni" => Some(Marker::FirstSni(1)),
+            "split:5,sni" => Some(Marker::FirstSni(5)),
+            "split:1,mid-sni" => Some(Marker::FirstMidSni(1)),
+            "split:5,mid-sni" => Some(Marker::FirstMidSni(5)),
+            "split:1,mid-sld" => Some(Marker::FirstMidSld(1)),
+            "split:5,mid-sld" => Some(Marker::FirstMidSld(5)),
             "split:mid-sld" => Some(Marker::MidSld),
             "split:mid-sni" => Some(Marker::MidSni),
             _ => None,
@@ -124,10 +127,14 @@ impl Split {
         Some(out)
     }
 
-    // A dynamic plan applies atomically. Never emit a lone first-byte cut
+    // A dynamic plan applies atomically. Never emit a lone fixed cut
     // when the second boundary could not be resolved.
     pub(super) fn cuts(&self, at: usize) -> impl Iterator<Item = usize> {
-        matches!(self.1, Some(Marker::FirstMidSld | Marker::FirstSni | Marker::FirstMidSni)).then_some(1).into_iter().chain([at])
+        let first = match self.1 {
+            Some(Marker::FirstMidSld(n) | Marker::FirstSni(n) | Marker::FirstMidSni(n)) => Some(n),
+            _ => None,
+        };
+        first.into_iter().chain([at])
     }
     pub(super) fn dynamic(&self) -> bool { self.1.is_some() }
     pub(super) fn points(&self) -> &[usize] { &self.0 }
@@ -361,14 +368,17 @@ mod tests {
     #[test]
     fn combined_name_cuts_are_atomic() {
         let hello = crate::tls::fixture();
-        for (plan, at) in [("split:1,sni", 67), ("split:1,mid-sni", 72)] {
+        for (plan, first, at) in [
+            ("split:1,sni", 1, 67), ("split:1,mid-sni", 1, 72),
+            ("split:5,sni", 5, 67), ("split:5,mid-sni", 5, 72), ("split:5,mid-sld", 5, 70),
+        ] {
             let rule = plan.parse::<Split>().unwrap();
             assert_eq!(rule.to_string(), plan);
             for n in 1..hello.len() {
                 let mut dst = Sink::default();
                 rule.forward(&mut hello[..n].chain(&hello[n..]), &mut dst).unwrap();
                 assert_eq!(dst.0, hello);
-                assert!(dst.1.starts_with(&[1, at]));
+                assert!(dst.1.starts_with(&[first, at]));
             }
             let mut plain = Sink::default();
             rule.forward(&mut &b"plain"[..], &mut plain).unwrap();
@@ -452,9 +462,9 @@ impl std::fmt::Display for Split {
                 Marker::Record(Boundary::MidSld) => "tlsrec:mid-sld",
                 Marker::Tls => "split:tls",
                 Marker::Sni => "split:sni",
-                Marker::FirstSni => "split:1,sni",
-                Marker::FirstMidSni => "split:1,mid-sni",
-                Marker::FirstMidSld => "split:1,mid-sld",
+                Marker::FirstSni(n) => return write!(f, "split:{n},sni"),
+                Marker::FirstMidSni(n) => return write!(f, "split:{n},mid-sni"),
+                Marker::FirstMidSld(n) => return write!(f, "split:{n},mid-sld"),
                 Marker::MidSld => "split:mid-sld",
                 Marker::MidSni => "split:mid-sni",
             });

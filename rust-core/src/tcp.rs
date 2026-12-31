@@ -67,11 +67,25 @@ async fn with_idle<T>(
     .await
 }
 
+// Only the first full, unfragmented ClientHello is eligible. If the first read
+// has an incomplete record or contains extra bytes, keep the normal timeout.
+fn complete_hello(data: &[u8]) -> bool {
+    data.len() >= 9
+        && data.len() == 5 + usize::from(u16::from_be_bytes([data[3], data[4]]))
+        && matches!(crate::tls::record_boundary(data, crate::tls::Boundary::Offset(1)), Ok(Some(_)))
+}
+
+enum First<'a> {
+    Upload(&'a tokio::sync::Notify),
+    Download(&'a tokio::sync::Notify, Duration),
+}
+
 async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     mut src: R,
     mut dst: W,
     split: &Split,
     mut observe: Option<&mut Prefix>,
+    mut first: Option<First<'_>>,
     idle: Duration,
     grow: impl FnOnce(&R, &W) -> usize,
 ) -> io::Result<()> {
@@ -142,7 +156,25 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         let size = next.map_or(buf.len(), |at| (at - offset).min(buf.len()));
         #[cfg(feature = "tcp-profile")]
         let started = std::time::Instant::now();
-        let n = with_idle(alarm.as_mut(), idle, src.read(&mut buf[..size])).await?;
+        let read = with_idle(alarm.as_mut(), idle, src.read(&mut buf[..size]));
+        let n = if let Some(First::Download(ready, limit)) = first {
+            first = None;
+            tokio::select! {
+                biased;
+                result = read => result?,
+                _ = async {
+                    ready.notified().await;
+                    tokio::time::sleep(limit).await;
+                } => {
+                    if let Some(prefix) = observe.as_deref_mut() {
+                        prefix.cold_timeout = true;
+                    }
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+            }
+        } else {
+            read.await?
+        };
         #[cfg(feature = "tcp-profile")]
         stats.read(started, n);
         if n == 0 {
@@ -156,6 +188,11 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         with_idle(alarm.as_mut(), idle, dst.write_all(&buf[..n])).await?;
         #[cfg(feature = "tcp-profile")]
         stats.write(started);
+        if let Some(First::Upload(ready)) = first.take() {
+            if complete_hello(&buf[..n]) {
+                ready.notify_one();
+            }
+        }
         if let Some(at) = next {
             offset += n;
             if offset == at {
@@ -198,6 +235,7 @@ pub(super) async fn transfer(
     split: &Split,
     observe: bool,
     probe: bool,
+    cold: bool,
     counters: Option<&crate::stats::Counters>,
 ) -> (Prefix, Prefix) {
     let idle = Duration::from_secs(if probe { 12 } else { 300 });
@@ -223,7 +261,9 @@ pub(super) async fn transfer(
         let direct = Split::default();
         let uw = Meter(uw, counters.map(|c| &c.tcp_up));
         let cw = Meter(cw, counters.map(|c| &c.tcp_down));
-        let upload = pump(cr, uw, split, observe.then_some(&mut sent), idle, |r, w| {
+        let ready = tokio::sync::Notify::new();
+        let upload = pump(cr, uw, split, observe.then_some(&mut sent),
+            cold.then_some(First::Upload(&ready)), idle, |r, w| {
             capacity(r, &w.0, &mut up)
         });
         let download = pump(
@@ -231,6 +271,7 @@ pub(super) async fn transfer(
             cw,
             &direct,
             observe.then_some(&mut received),
+            cold.then_some(First::Download(&ready, Duration::from_millis(2500))),
             idle,
             |r, w| capacity(r, &w.0, &mut down),
         );
@@ -252,6 +293,55 @@ mod tests {
         pin::Pin,
         task::{Context, Poll},
     };
+
+    #[test]
+    fn timer_requires_exactly_one_complete_named_hello() {
+        let mut data = crate::tls::fixture();
+        for n in 0..data.len() {
+            assert!(!complete_hello(&data[..n]));
+        }
+        assert!(complete_hello(&data));
+        data.push(23);
+        assert!(!complete_hello(&data));
+    }
+
+    #[tokio::test]
+    async fn first_response_disarms_deadline_and_silence_is_reported() {
+        for respond in [true, false] {
+            let ready = tokio::sync::Notify::new();
+            let (mut peer, reader) = tokio::io::duplex(16);
+            let mut prefix = Prefix::default();
+            let mut output = Vec::new();
+            let plan = Split::default();
+            let limit = Duration::from_millis(10);
+            if respond {
+                peer.write_all(&[22]).await.unwrap();
+            }
+            ready.notify_one();
+            let ((), result) = tokio::join!(
+                async {
+                    tokio::time::sleep(limit * 3).await;
+                    if respond {
+                        peer.write_all(&[3]).await.unwrap();
+                        peer.shutdown().await.unwrap();
+                    }
+                },
+                async {
+                    // A clean EOF after the second byte completes the relay.
+                    pump(reader, &mut output, &plan, Some(&mut prefix),
+                         Some(First::Download(&ready, limit)), Duration::from_secs(2),
+                         |_, _| 4096).await
+                }
+            );
+            assert_eq!(prefix.cold_timeout, !respond);
+            if respond {
+                result.unwrap();
+                assert_eq!(output, [22, 3]);
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            }
+        }
+    }
 
     #[tokio::test]
     async fn stale_alarm_does_not_expire_a_new_read() {
@@ -319,6 +409,9 @@ mod tests {
             "split:sni",
             "split:mid-sni",
             "split:mid-sld",
+            "split:5,sni",
+            "split:5,mid-sni",
+            "split:5,mid-sld",
             "split:1,sni",
             "split:1,mid-sni",
             "split:1,mid-sld",
@@ -335,6 +428,7 @@ mod tests {
                 &mut actual,
                 &split,
                 Some(&mut prefix),
+                None,
                 Duration::from_secs(2),
                 |_, _| 65536,
             )
@@ -342,7 +436,7 @@ mod tests {
             .unwrap();
             assert_eq!(actual.0, expected.0, "{plan}");
             assert_eq!(prefix.bytes(), &data[..6]);
-            assert_eq!(prefix.distinct_sld, matches!(plan, "split:mid-sni" | "split:1,mid-sni"));
+            assert_eq!(prefix.distinct_sld, matches!(plan, "split:mid-sni" | "split:1,mid-sni" | "split:5,mid-sni"));
             assert_eq!(prefix.sni, split.dynamic() || !split.enabled());
         }
     }
@@ -365,6 +459,7 @@ mod tests {
                 &mut actual,
                 &split,
                 Some(&mut prefix),
+                None,
                 idle,
                 |_, _| 65536
             )
@@ -386,7 +481,7 @@ mod tests {
                 assert_eq!(bytes, data[..3]);
                 writer.shutdown().await.unwrap();
             },
-            pump(reader, dst, &split, None, idle, |_, _| 65536)
+            pump(reader, dst, &split, None, None, idle, |_, _| 65536)
         );
         result.unwrap();
     }
