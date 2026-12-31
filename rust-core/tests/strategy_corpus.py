@@ -48,7 +48,7 @@ def measure(exe, path, command):
     else:
         raise AssertionError(f"unexpected preview failure {preview.returncode}")
     return dict(fragments=fragments, status=row["status"], reasons=row["reasons"],
-                preview443=selected)
+                preview443=selected, **({"stages": row["stages"]} if "stages" in row else {}))
 
 
 def check_ffi(exe, command, rejected):
@@ -132,6 +132,7 @@ def main():
                         check_ffi(args.exe.resolve(), command, actual["preview443"] == "rejected")
                     counts["commands"] += 1
                     counts["with_fragments"] += int(actual["fragments"] > 0)
+                    counts["staged_diagnostics"] += int("stages" in actual)
                     counts["single"] += int(actual["status"] == "single")
                     counts["preview"] += int(actual["preview443"] != "rejected")
             if counts["commands"] != {"archive": 21, "local": 8}[group]:

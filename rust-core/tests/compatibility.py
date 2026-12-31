@@ -231,3 +231,21 @@ with tempfile.TemporaryDirectory() as tmp:
                 refuse("catalog-build-strict", db, path)
                 assert cli("catalog-list", db) == before
 print("PASS: standalone midsld, both dialects, filtered preview and strict isolation")
+
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "records.txt"
+    db = Path(tmp) / "db"
+    path.write_text("ciadpi --tlsrec 1+s\nciadpi.exe --tlsrec=3+s\n-r 1+s\n", encoding="utf-8")
+    cli("catalog-build-strict", db, path)
+    before = cli("catalog-list", db)
+    assert before.splitlines() == ["tlsrec:1+s refs=2", "tlsrec:3+s refs=1"]
+    for invalid in ["nfqws --tlsrec 1+s", "--tlsrec 0+s", "--tlsrec 1+s --unknown",
+                    "ciadpi --disorder 1 --auto=torst --tlsrec 1+s",
+                    "ciadpi --disorder 1 --auto=torst --tlsrec 1+s --private",
+                    "ciadpi --auto=torst --tlsrec 1+s"]:
+        path.write_text(invalid, encoding="utf-8")
+        refuse("catalog-build-strict", db, path)
+        assert cli("catalog-list", db) == before
+        row, = json.loads(cli("strategy-audit", path))["rows"]
+        assert ("stages" in row) == (invalid == "ciadpi --disorder 1 --auto=torst --tlsrec 1+s")
+print("PASS: TLS record plans and rejection of incomplete stage imports")

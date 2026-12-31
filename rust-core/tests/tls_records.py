@@ -1,0 +1,77 @@
+"""Loopback only. Check both record framing and real certificate-verified TLS."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+
+from throughput import LOCAL, hello, proxy, receive
+
+
+@contextmanager
+def pair(port):
+    with socket.socket() as listener:
+        listener.bind((LOCAL, 0))
+        listener.listen()
+        listener.settimeout(8)
+        with socket.create_connection((LOCAL, port), timeout=8) as client:
+            target = listener.getsockname()[1]
+            client.sendall(bytes([5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1]) + target.to_bytes(2, "big"))
+            assert receive(client, 12)[:4] == bytes([5, 0, 5, 0])
+            with listener.accept()[0] as peer:
+                peer.settimeout(8)
+                yield client, peer
+
+
+def check_wire(port, delta):
+    data = hello()
+    boundary = data.index(b"test.example.org") + delta
+    with pair(port) as (client, peer):
+        client.sendall(data)
+        client.shutdown(socket.SHUT_WR)
+        first = receive(peer, 5)
+        assert first[:3] == data[:3] and int.from_bytes(first[3:], "big") == boundary - 5
+        assert receive(peer, boundary - 5) == data[5:boundary]
+        second = receive(peer, 5)
+        assert second[:3] == data[:3]
+        assert int.from_bytes(second[3:], "big") == len(data) - boundary
+        assert receive(peer, len(data) - boundary) == data[boundary:]
+        assert peer.recv(1) == b""
+
+
+def echo(ctx, peer):
+    with ctx.wrap_socket(peer, server_side=True) as tls:
+        tls.sendall(receive(tls, 8192))
+
+
+def main(exe):
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(1) as pool:
+        cert, key = Path(tmp)/"cert.pem", Path(tmp)/"key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=test.example.org",
+                        "-addext", "subjectAltName=DNS:test.example.org"],
+                       check=True, timeout=20, stderr=subprocess.PIPE)
+        server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.load_cert_chain(cert, key)
+        for delta in (1, 3):
+            mode = f"tlsrec:{delta}+s"
+            with proxy(exe, mode) as port:
+                check_wire(port, delta)
+                for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+                    ctx = ssl.create_default_context(cafile=str(cert))
+                    ctx.minimum_version = ctx.maximum_version = version
+                    with pair(port) as (client, peer):
+                        future = pool.submit(echo, server, peer)
+                        with ctx.wrap_socket(client, server_hostname="test.example.org") as tls:
+                            payload = bytes(range(256)) * 32
+                            tls.sendall(payload)
+                            assert receive(tls, len(payload)) == payload
+                        future.result(timeout=10)
+                        print("PASS", mode, version.name, "verified TLS echo")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

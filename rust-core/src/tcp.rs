@@ -104,12 +104,16 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             n += size;
             if let Ok((point, distinct_sld)) = split.offset(&buf[..n]) {
                 if let Some(at) = point {
-                    let mut start = 0;
-                    for end in split.cuts(at) {
-                        timeout(idle, dst.write_all(&buf[start..end])).await??;
-                        start = end;
+                    if let Some(records) = split.records(&buf[..n], at) {
+                        timeout(idle, dst.write_all(&records)).await??;
+                    } else {
+                        let mut start = 0;
+                        for end in split.cuts(at) {
+                            timeout(idle, dst.write_all(&buf[start..end])).await??;
+                            start = end;
+                        }
+                        timeout(idle, dst.write_all(&buf[at..n])).await??;
                     }
-                    timeout(idle, dst.write_all(&buf[at..n])).await??;
                     if let Some(prefix) = observe.as_deref_mut() {
                         prefix.sni = true;
                         prefix.distinct_sld = distinct_sld;
@@ -316,6 +320,8 @@ mod tests {
             "split:mid-sni",
             "split:mid-sld",
             "split:1,mid-sld",
+            "tlsrec:1+s",
+            "tlsrec:3+s",
         ] {
             let split: Split = plan.parse().unwrap();
             let mut expected = Capture::default();

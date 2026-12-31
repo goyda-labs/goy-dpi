@@ -349,6 +349,8 @@ async fn relay(
             None => Mode::Direct,
         };
         let split = match mode {
+            Mode::RecordOne => "tlsrec:1+s".parse().unwrap(),
+            Mode::RecordThree => "tlsrec:3+s".parse().unwrap(),
             Mode::FirstMidSld => "split:1,mid-sld".parse().unwrap(),
             Mode::MidSld => "split:mid-sld".parse().unwrap(),
             Mode::Sni => "split:mid-sni".parse().unwrap(),
@@ -395,6 +397,8 @@ async fn relay(
         if let Some(test) = &mut probe {
             test.strategy = match mode {
                 Mode::Direct => "direct",
+                Mode::RecordOne => "tlsrec:1+s",
+                Mode::RecordThree => "tlsrec:3+s",
                 Mode::FirstMidSld => "split:1,mid-sld",
                 Mode::MidSld => "split:mid-sld",
                 Mode::Sni => "split:mid-sni",
@@ -430,7 +434,7 @@ async fn relay(
         let confirmed = receipt.map(|rx| rx.try_recv().is_ok());
         if let Some(test) = probe {
             test.packet_sent = confirmed == Some(true);
-            if matches!(mode, Mode::Sni | Mode::MidSld | Mode::FirstMidSld) && !sent.sni {
+            if mode.needs_name() && !sent.sni {
                 test.strategy = "fallback-direct";
             }
         }

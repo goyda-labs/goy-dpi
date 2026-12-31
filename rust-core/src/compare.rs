@@ -11,7 +11,7 @@ use std::{
 
 const SITES: [&str; 3] = ["example.org", "www.youtube.com", "discord.com"];
 const MODES: [&str; 3] = ["direct", "packet", "auto-packet"];
-const ROUNDS: usize = 8;
+const ROUNDS: usize = 10;
 
 #[derive(Default)]
 struct Sample {

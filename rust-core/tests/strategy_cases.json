@@ -319,7 +319,19 @@
             "additional_actions",
             "unsupported_options"
           ],
-          "preview443": "rejected"
+          "preview443": "rejected",
+          "stages": {
+            "initial": {
+              "action": "disorder",
+              "native": false
+            },
+            "trigger": "torst",
+            "trigger_native": false,
+            "fallback": {
+              "action": "tlsrec:1+s",
+              "native": true
+            }
+          }
         },
         {
           "fragments": 0,

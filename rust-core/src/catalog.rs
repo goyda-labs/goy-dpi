@@ -1,5 +1,6 @@
 //! Offline audit of numeric split fragments. Never run or install input.
 mod preview;
+mod stages;
 pub use preview::{preview, Preview};
 use crate::Split;
 use std::{collections::{BTreeMap, BTreeSet}, fs::File, io::Read, path::Path};
@@ -22,6 +23,16 @@ fn compile(words: &[&str], allow_marker: bool) -> Result<(&'static str, String),
         if matches!(first.to_ascii_lowercase().as_str(),
             "winws.exe" | "winws2.exe" | "nfqws" | "nfqws2" | "tpws" | "ciadpi" | "ciadpi.exe") {
             args = &args[1..];
+        }
+    }
+    if allow_marker {
+        let marker = match args {
+            ["--tlsrec" | "-r", position] => Some(*position),
+            [flag] => flag.strip_prefix("--tlsrec="),
+            _ => None,
+        };
+        if let Some(pos @ ("1+s" | "3+s")) = marker {
+            return Ok(("byedpi", format!("tlsrec:{pos}")));
         }
     }
     let (kind, positions) = match args {
@@ -87,6 +98,7 @@ struct Group {
     blocks: usize,
     matched: usize,
     reasons: BTreeSet<&'static str>,
+    stages: Option<stages::Stages>,
 }
 
 // Normalize only literal executable paths. Never evaluate shell syntax.
@@ -218,7 +230,8 @@ fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory, stri
                 } else {
                     result.rejected.push((origin, status));
                 }
-                result.groups.push(Group { source, line: start, status, blocks, matched, reasons });
+                let stages = stages::Stages::parse(&tokens);
+                result.groups.push(Group { source, line: start, status, blocks, matched, reasons, stages });
                 return Ok(());
             }
             if markdown && !candidate(chunk) { return Ok(()); }
@@ -389,8 +402,9 @@ pub fn strategy_audit(paths: &[&str]) -> Result<String, Box<dyn std::error::Erro
         for &code in &g.reasons { *totals.entry(code).or_insert(0usize) += 1; }
         let codes = g.reasons.iter().map(|code| format!(r#""{code}""#)).collect::<Vec<_>>().join(",");
         rows.push(format!(
-            r#"{{"source":{},"line":{},"status":"{}","blocks":{},"matched":{},"reasons":[{}]}}"#,
-            g.source, g.line, g.status, g.blocks, g.matched, codes
+            r#"{{"source":{},"line":{},"status":"{}","blocks":{},"matched":{},"reasons":[{}]{}}}"#,
+            g.source, g.line, g.status, g.blocks, g.matched, codes,
+            g.stages.as_ref().map(stages::Stages::field).unwrap_or_default()
         ));
     }
     Ok(format!(

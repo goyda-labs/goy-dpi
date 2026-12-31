@@ -10,6 +10,8 @@ pub(crate) enum Mode {
     Sni,
     MidSld,
     FirstMidSld,
+    RecordOne,
+    RecordThree,
     Split1,
     Split2,
     Packet,
@@ -21,6 +23,12 @@ pub(crate) enum Name {
     Missing,
     Present,
     DistinctSld,
+}
+
+impl Mode {
+    pub(crate) fn needs_name(self) -> bool {
+        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree)
+    }
 }
 
 struct Entry {
@@ -74,7 +82,7 @@ impl Selector {
         }
         let success = hello(received, 2);
         let alert = matches!(received, [21, 3, 0..=3, 0, 2, 2, ..]);
-        let missed = matches!(mode, Mode::Sni | Mode::MidSld | Mode::FirstMidSld) && !sni;
+        let missed = mode.needs_name() && !sni;
         if !missed && !success && !received.is_empty() && !alert {
             return;
         }
@@ -105,7 +113,9 @@ impl Selector {
                 Mode::Direct if sni => Mode::Sni,
                 Mode::Sni if name == Name::DistinctSld => Mode::MidSld,
                 Mode::MidSld => Mode::FirstMidSld,
-                Mode::Direct | Mode::Sni | Mode::FirstMidSld => Mode::Split1,
+                Mode::Sni | Mode::FirstMidSld => Mode::RecordOne,
+                Mode::RecordOne => Mode::RecordThree,
+                Mode::Direct | Mode::RecordThree => Mode::Split1,
                 Mode::Split1 => Mode::Split2,
                 Mode::Split2 if packet => Mode::Packet,
                 Mode::Packet if sni => Mode::PacketSni,
@@ -243,6 +253,8 @@ mod tests {
         for mode in [
             Mode::Direct,
             Mode::Sni,
+            Mode::RecordOne,
+            Mode::RecordThree,
             Mode::Split1,
             Mode::Split2,
             Mode::Packet,
@@ -276,6 +288,10 @@ mod tests {
             selector.update(host, Mode::MidSld, false, &data, &[], name);
             assert_eq!(selector.choose(host), Mode::FirstMidSld);
             selector.update(host, Mode::FirstMidSld, false, &data, &[], name);
+            assert_eq!(selector.choose(host), Mode::RecordOne);
+            selector.update(host, Mode::RecordOne, false, &data, &[], name);
+            assert_eq!(selector.choose(host), Mode::RecordThree);
+            selector.update(host, Mode::RecordThree, false, &data, &[], name);
             assert_eq!(selector.choose(host), Mode::Split1);
         }
     }
@@ -373,7 +389,8 @@ mod loopback {
         let port = server.local_addr().unwrap().port();
         let selector = policy.selector.as_ref().unwrap();
         for (attempt, expected) in [
-            Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld, Mode::FirstMidSld,
+            Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld,
+            Mode::RecordOne, Mode::RecordThree, Mode::RecordThree,
         ].into_iter().enumerate() {
             assert_eq!(selector.choose("4:127.0.0.1"), expected);
             thread::scope(|scope| {
@@ -394,8 +411,15 @@ mod loopback {
                 client.shutdown(Shutdown::Write).unwrap();
                 let mut actual = Vec::new();
                 peer.read_to_end(&mut actual).unwrap();
-                assert_eq!(actual, data);
-                if attempt >= 3 {
+                if matches!(expected, Mode::RecordOne | Mode::RecordThree) {
+                    let at = if expected == Mode::RecordOne { 68 } else { 70 };
+                    assert_eq!(actual.len(), data.len() + 5);
+                    assert_eq!(&actual[5..at], &data[5..at]);
+                    assert_eq!(&actual[at + 5..], &data[at..]);
+                } else {
+                    assert_eq!(actual, data);
+                }
+                if attempt >= 5 {
                     peer.write_all(&[22, 3, 3, 0, 4, 2, 0, 0, 0]).unwrap();
                 }
                 peer.shutdown(Shutdown::Write).unwrap();

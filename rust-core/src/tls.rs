@@ -105,6 +105,29 @@ pub fn sni(data: &[u8]) -> Option<Range<usize>> {
     found
 }
 
+// Only reframe a complete, unencrypted, single-message first record.
+// A following record in the same TCP read is opaque and must remain intact.
+pub(crate) fn record_boundary(data: &[u8], delta: usize) -> Result<Option<usize>, ()> {
+    if data.first() != Some(&22) {
+        return Ok(None);
+    }
+    if data.len() < 6 {
+        return Err(());
+    }
+    if !crate::auto::hello(data, 1) || data[2] == 0 {
+        return Ok(None);
+    }
+    let end = 5 + usize::from(u16::from_be_bytes([data[3], data[4]]));
+    if data.len() < end {
+        return Err(());
+    }
+    let size = u32::from_be_bytes([0, data[6], data[7], data[8]]) as usize;
+    if size + 9 != end {
+        return Ok(None);
+    }
+    Ok(sni(&data[..end]).filter(|name| name.len() > delta).map(|name| name.start + delta))
+}
+
 pub(crate) const MAX_WIRE: usize = 16384 + 16 * 5;
 
 #[derive(Debug, PartialEq)]

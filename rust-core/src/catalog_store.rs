@@ -38,6 +38,7 @@ fn validate(rows: &str) -> Result<BTreeMap<&str, usize>> {
             || line.parse::<u32>()? == 0 || part.parse::<u32>()? == 0
             || source.is_empty() || source.len() > 4096 || source.chars().any(char::is_control)
             || !(plan.strip_prefix("split:").is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit() || b == b','))
+                || (matches!(*plan, "tlsrec:1+s" | "tlsrec:3+s") && *kind == "byedpi")
                 || (matches!(*plan, "split:mid-sld" | "split:1,mid-sld") && matches!(*kind, "zapret" | "zapret2")))
             || plan.parse::<Split>()?.to_string() != *plan {
             return Err("invalid plan or provenance".into());

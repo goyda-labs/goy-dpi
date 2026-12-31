@@ -178,6 +178,7 @@ jobs:
           python tests/catalog_parity.py "$exe"
           "$exe" compatibility examples.txt tests/catalog_fixture.md > compatibility.json
           python tests/compatibility.py "$exe"
+          python tests/tls_records.py "$exe"
           if [[ "$RUNNER_OS" == Linux ]]; then
             python tests/strategy_corpus.py --ffi "$exe" --archive
           else
