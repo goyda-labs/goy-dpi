@@ -104,6 +104,17 @@ impl Selector {
         }
     }
 
+    pub fn remember_race(&self, host: &str) {
+        let mut table = self.entries.lock().unwrap();
+        if !table.contains_key(host) {
+            Self::insert(&mut table, host, Entry {
+                mode: Mode::PacketSni,
+                when: Instant::now(),
+                confirmed: true,
+            });
+        }
+    }
+
     pub fn reset_packet(&self, host: &str) {
         let mut table = self.entries.lock().unwrap();
         if self.early_sni {

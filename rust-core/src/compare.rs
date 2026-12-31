@@ -345,13 +345,14 @@ pub fn cold() -> io::Result<()> {
             continue;
         };
         for (mode, policy) in [
+            ("auto-packet-race", packet.clone().adaptive_race()),
             ("auto-packet-fast", packet.clone().adaptive_early_packet()),
             ("auto-packet", packet.clone().adaptive()),
             ("auto", Policy::default().adaptive()),
         ] {
             let start = Instant::now();
             let mut seen = Vec::new();
-            let fast = mode == "auto-packet-fast";
+            let fast = matches!(mode, "auto-packet-fast" | "auto-packet-race");
             for attempt in 1..=if fast { 11 } else { 10 } {
                 let extended = fast && (attempt == 1 || seen.last() == Some(&"direct-timeout"));
                 let sample = request(host, ip, &policy, extended)?;

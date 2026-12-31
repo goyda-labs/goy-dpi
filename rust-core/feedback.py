@@ -82,9 +82,9 @@ def main():
         arch = info.get("arch")
         if not isinstance(arch,str) or not re.fullmatch("[a-z0-9_]{1,24}",arch):
             raise CheckError("capability_arch")
-        modes = dict.fromkeys(("direct","split:numeric","split:tls","split:sni","split:mid-sni","split:mid-sld","split:5,sni","split:5,mid-sni","split:5,mid-sld","split:1,sni","split:1,mid-sni","split:1,mid-sld","tlsrec:numeric+s","tlsrec:1+s","tlsrec:3+s","tlsrec:mid-sni","tlsrec:mid-sld","auto"),"compiled")
+        modes = dict.fromkeys(("direct","split:numeric","split:tls","split:sni","split:mid-sni","split:mid-sld","split:1,5,sni","split:5,sni","split:1,5,mid-sni","split:5,mid-sni","split:1,5,mid-sld","split:5,mid-sld","split:1,sni","split:1,mid-sni","split:1,mid-sld","tlsrec:numeric+s","tlsrec:1+s","tlsrec:3+s","tlsrec:mid-sni","tlsrec:mid-sld","auto"),"compiled")
         driver = "driver_unverified" if (system, arch)==("windows","x86_64") else "platform_limited"
-        modes.update(dict.fromkeys(("packet","packet-sni","auto-packet","auto-packet-fast","disorder:1","disorder:1/torst/tlsrec:1+s"),driver))
+        modes.update(dict.fromkeys(("packet","packet-sni","auto-packet","auto-packet-fast","auto-packet-race","disorder:1","disorder:1/torst/tlsrec:1+s"),driver))
         expected = dict(schema=1,version=VERSION,os=system,arch=arch,plans=modes,
                         max_sessions=128,quic_pair="experimental")
         if info != expected:

@@ -58,7 +58,7 @@ def main(exe):
         server.load_cert_chain(cert, key)
         modes = [("tlsrec:1+s", 1), ("tlsrec:2+s", 2), ("tlsrec:8+s", 8), ("tlsrec:3+s", 3), ("tlsrec:mid-sni", 6),
                  ("tlsrec:mid-sld", 5), ("split:1,sni", None), ("split:1,mid-sni", None),
-                 ("split:5,sni", None), ("split:5,mid-sni", None), ("split:5,mid-sld", None)]
+                 ("split:1,5,sni", None), ("split:5,sni", None), ("split:1,5,mid-sni", None), ("split:5,mid-sni", None), ("split:1,5,mid-sld", None), ("split:5,mid-sld", None)]
         for mode, delta in modes:
             with proxy(exe, mode) as port:
                 if delta is not None:

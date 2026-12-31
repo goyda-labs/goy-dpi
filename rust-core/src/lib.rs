@@ -15,6 +15,7 @@ use events::EventKind;
 mod stats;
 mod tcp;
 mod torst;
+mod race;
 mod udp;
 mod quic;
 use auto::{Mode, Selector};
@@ -70,6 +71,7 @@ pub struct Policy {
     denied: Arc<HashSet<String>>,
     denied_ips: Arc<HashSet<IpAddr>>,
     quic_pair: bool,
+    race: bool,
     lists: Option<Arc<lists::Lists>>,
     selector: Option<Arc<Selector>>,
     disorder: Option<torst::Strategy>,
@@ -86,17 +88,26 @@ impl Policy {
     }
 
     pub fn adaptive(mut self) -> Self {
+        self.race = false;
         self.selector = Some(Arc::new(Selector::default()));
         self
     }
 
     /// Opt in only when the verified SNI hook is available.
     pub fn adaptive_early_packet(mut self) -> Self {
+        self.race = false;
         self.selector = Some(Arc::new(if self.sni_hook.is_some() && matches!(self.packet, Some(Hook::Verified(_))) {
             Selector::early_packet_sni()
         } else {
             Selector::default()
         }));
+        self
+    }
+
+    /// Allow a second connection to the same endpoint for a fresh TLS handshake.
+    pub fn adaptive_race(mut self) -> Self {
+        self = self.adaptive_early_packet();
+        self.race = true;
         self
     }
 
@@ -453,6 +464,7 @@ async fn relay(
             upstream.set_nodelay(true)?;
         }
         let mut retried = false;
+        let mut packet_won = false;
         let result = async {
             reply(&mut client, 0, Some(upstream.local_addr()?)).await?;
             if fallback.is_some() && cached.is_none() {
@@ -461,23 +473,46 @@ async fn relay(
                     policy.counters.as_deref(), Duration::from_secs(10), probe.as_deref_mut(),
                 ).await?;
             }
-            Ok::<_, io::Error>(
-                tcp::transfer(
+            let limit = adaptive.filter(|_| cold && packet.is_some() && !split.enabled())
+                .map(|selector| if mode == Mode::DirectRetry {
+                    Duration::from_secs(12)
+                } else {
+                    selector.cold_limit(connect_time)
+                });
+            let start = match (policy.race, mode, limit, policy.sni_hook) {
+                (true, Mode::Direct, Some(wait), Some(hook)) => {
+                    let delay = (wait / 4).max(connect_time.saturating_mul(4)).min(wait);
+                    race::start(&mut client, &mut upstream, hook, policy.counters.as_deref(), delay).await?
+                }
+                _ => None,
+            };
+            if let Some(race::Start { expired: true, sent, .. }) = start {
+                let mut received = auto::Prefix::default();
+                received.cold_timeout = true;
+                return Ok((sent, received));
+            }
+            packet_won = start.as_ref().is_some_and(|first| first.packet);
+            if packet_won {
+                if let Some(test) = &mut probe {
+                    test.packet_sent = true;
+                    test.strategy = "packet-sni";
+                }
+            }
+            let (sent, mut received) = tcp::transfer(
                     &mut client,
                     &mut upstream,
                     &split,
                     adaptive.is_some() || retried || cached.is_some(),
                     probe.is_some(),
-                    adaptive.filter(|_| cold && packet.is_some() && !split.enabled())
-                        .map(|selector| if mode == Mode::DirectRetry {
-                            Duration::from_secs(12)
-                        } else {
-                            selector.cold_limit(connect_time)
-                        }),
+                    if start.is_some() { None } else { limit },
                     policy.counters.as_deref(),
-                )
-                .await,
-            )
+                ).await;
+            if let Some(first) = start {
+                received.first_at = first.response;
+                Ok::<_, io::Error>((first.sent, received))
+            } else {
+                Ok((sent, received))
+            }
         }
         .await;
         if let Some(active) = guard {
@@ -505,6 +540,12 @@ async fn relay(
             }
         }
         if let Some(selector) = adaptive {
+            if packet_won {
+                if auto::hello(received.bytes(), 2) {
+                    selector.remember_race(&key);
+                }
+                return Ok(());
+            }
             if cold {
                 selector.learn_latency(&sent, &received);
             }

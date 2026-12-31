@@ -420,8 +420,11 @@ mod tests {
             "split:sni",
             "split:mid-sni",
             "split:mid-sld",
+            "split:1,5,sni",
             "split:5,sni",
+            "split:1,5,mid-sni",
             "split:5,mid-sni",
+            "split:1,5,mid-sld",
             "split:5,mid-sld",
             "split:1,sni",
             "split:1,mid-sni",
@@ -447,7 +450,7 @@ mod tests {
             .unwrap();
             assert_eq!(actual.0, expected.0, "{plan}");
             assert_eq!(prefix.bytes(), &data[..6]);
-            assert_eq!(prefix.distinct_sld, matches!(plan, "split:mid-sni" | "split:1,mid-sni" | "split:5,mid-sni"));
+            assert_eq!(prefix.distinct_sld, matches!(plan, "split:mid-sni" | "split:1,mid-sni" | "split:5,mid-sni" | "split:1,5,mid-sni"));
             assert_eq!(prefix.sni, split.dynamic() || !split.enabled());
         }
     }

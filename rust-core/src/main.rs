@@ -122,6 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Plan::PacketSni => (packet_mode(policy, true)?, Split::default()),
                 Plan::Packet => (packet_policy(policy)?, Split::default()),
+                Plan::AutoPacketRace => (packet_policy(policy)?.adaptive_race(), Split::default()),
                 Plan::AutoPacketFast => (packet_policy(policy)?.adaptive_early_packet(), Split::default()),
                 Plan::AutoPacket => (packet_policy(policy)?.adaptive(), Split::default()),
                 Plan::Stream(plan) => (policy, plan),
@@ -130,7 +131,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("SOCKS5 {}", socket.local_addr()?);
             serve_limited(socket, policy, split, config.max_sessions)?;
         }
-        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | capabilities | compare [--install-driver|--strategies|--cold] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | catalog-build DIR FILE... | catalog-build-strict DIR FILE... | strategy-preview PORT COMMAND | preview-coverage COMMAND | preview-coverage-load DIR | preview-save DIR COMMAND | preview-load DIR PORT | preview-rollback DIR | strategy-audit FILE... | catalog-import DIR | catalog-status DIR | catalog-list DIR | catalog-rollback DIR | compatibility FILE... | audit FILE... | check-profile PROFILE | apply-profile PROFILE DIR | rollback-profile DIR | serve FILE --profile PROFILE | serve FILE PORT --catalog DIR KEY [--max-sessions N] | serve FILE PORT [direct|split:N,N|split:tls|split:sni|split:mid-sni|split:mid-sld|split:5,sni|split:5,mid-sni|split:5,mid-sld|split:1,sni|split:1,mid-sni|split:1,mid-sld|tlsrec:N+s|tlsrec:mid-sni|tlsrec:mid-sld|disorder:1|disorder:1/torst/tlsrec:1+s|auto|packet|packet-sni|auto-packet|auto-packet-fast] [--quic-pair] [--max-sessions N]"),
+        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | capabilities | compare [--install-driver|--strategies|--cold] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | catalog-build DIR FILE... | catalog-build-strict DIR FILE... | strategy-preview PORT COMMAND | preview-coverage COMMAND | preview-coverage-load DIR | preview-save DIR COMMAND | preview-load DIR PORT | preview-rollback DIR | strategy-audit FILE... | catalog-import DIR | catalog-status DIR | catalog-list DIR | catalog-rollback DIR | compatibility FILE... | audit FILE... | check-profile PROFILE | apply-profile PROFILE DIR | rollback-profile DIR | serve FILE --profile PROFILE | serve FILE PORT --catalog DIR KEY [--max-sessions N] | serve FILE PORT [direct|split:N,N|split:tls|split:sni|split:mid-sni|split:mid-sld|split:1,5,sni|split:5,sni|split:1,5,mid-sni|split:5,mid-sni|split:1,5,mid-sld|split:5,mid-sld|split:1,sni|split:1,mid-sni|split:1,mid-sld|tlsrec:N+s|tlsrec:mid-sni|tlsrec:mid-sld|disorder:1|disorder:1/torst/tlsrec:1+s|auto|packet|packet-sni|auto-packet|auto-packet-fast|auto-packet-race] [--quic-pair] [--max-sessions N]"),
         _ => return Err("invalid arguments, see --help".into()),
     }
     Ok(())

@@ -19,6 +19,14 @@ fn vector<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 /// Byte range of the plaintext host_name, relative to the TLS record header.
 /// Fragmented, encrypted, ambiguous or malformed names have no usable position.
 pub fn sni(data: &[u8]) -> Option<Range<usize>> {
+    parse_name(data, false)
+}
+
+pub(crate) fn fresh_name(data: &[u8]) -> Option<Range<usize>> {
+    parse_name(data, true)
+}
+
+fn parse_name(data: &[u8], fresh: bool) -> Option<Range<usize>> {
     if !crate::auto::hello(data, 1) {
         return None;
     }
@@ -67,6 +75,10 @@ pub fn sni(data: &[u8]) -> Option<Range<usize>> {
         }
         let kind = word(&mut extensions)?;
         let size = word(&mut extensions)?;
+        // Exclude nonempty tickets, PSK, early data and ECH.
+        if fresh && (matches!(kind, 41 | 42 | 0xfe0d) || (kind == 35 && size != 0)) {
+            return None;
+        }
         if size > extensions.len() + missing {
             return None;
         }

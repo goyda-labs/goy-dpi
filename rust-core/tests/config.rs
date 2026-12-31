@@ -32,10 +32,10 @@ fn invalid_options() {
 #[test]
 fn parse_without_driver() {
     for (name,mode) in [("packet", Plan::Packet),("packet-sni",Plan::PacketSni),
-                        ("auto-packet",Plan::AutoPacket), ("auto-packet-fast",Plan::AutoPacketFast)] {
+                        ("auto-packet",Plan::AutoPacket), ("auto-packet-fast",Plan::AutoPacketFast), ("auto-packet-race",Plan::AutoPacketRace)] {
         assert_eq!(ServeConfig::parse("65535",&[name]).unwrap().plan,mode);
     }
-    for raw in ["direct","split:1,2","split:tls","split:sni","split:mid-sni","split:mid-sld","split:1,mid-sld","split:5,sni","split:5,mid-sni","split:5,mid-sld","split:1,sni","split:1,mid-sni"] {
+    for raw in ["direct","split:1,2","split:tls","split:sni","split:mid-sni","split:mid-sld","split:1,mid-sld","split:1,5,sni","split:5,sni","split:1,5,mid-sni","split:5,mid-sni","split:1,5,mid-sld","split:5,mid-sld","split:1,sni","split:1,mid-sni"] {
         assert_eq!(ServeConfig::parse("0",&[raw]).unwrap().plan,Plan::Stream(raw.parse().unwrap()));
     }
 }
