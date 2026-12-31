@@ -87,13 +87,14 @@ impl Selector {
             return;
         }
         let mut table = self.0.lock().unwrap();
-        if table.get(host).map_or(Mode::Direct, |v| v.mode) != mode {
+        let mut existing = table.get_mut(host);
+        if existing.as_ref().map_or(Mode::Direct, |v| v.mode) != mode {
             return;
         }
         // One silent disconnect can be a transient network failure.
         // A fatal TLS alert, however, advances immediately.
         if !missed && received.is_empty() {
-            if let Some(entry) = table.get_mut(host) {
+            if let Some(entry) = existing.as_mut() {
                 if entry.confirmed {
                     entry.confirmed = false;
                     return;
@@ -126,7 +127,16 @@ impl Selector {
             table.remove(host);
             return;
         }
-        if table.len() >= 1024 && !table.contains_key(host) {
+        let entry = Entry {
+            mode: next,
+            when: Instant::now(),
+            confirmed: success,
+        };
+        if let Some(slot) = existing {
+            *slot = entry;
+            return;
+        }
+        if table.len() >= 1024 {
             if let Some(old) = table
                 .iter()
                 .min_by_key(|(_, v)| v.when)
@@ -135,14 +145,7 @@ impl Selector {
                 table.remove(&old);
             }
         }
-        table.insert(
-            host.into(),
-            Entry {
-                mode: next,
-                when: Instant::now(),
-                confirmed: success,
-            },
-        );
+        table.insert(host.into(), entry);
     }
 }
 
@@ -263,6 +266,12 @@ mod tests {
             s.update(h, mode, true, &data, &[], Name::Present);
         }
         assert_eq!(s.choose(h), Mode::PacketSni);
+        let reply = [22, 3, 3, 0, 4, 2];
+        for _ in 0..128 {
+            s.update(h, Mode::PacketSni, true, &data, &reply, Name::Present);
+            assert_eq!(s.choose(h), Mode::PacketSni);
+            assert_eq!(s.choose("other.example"), Mode::Direct);
+        }
         s.reset_packet(h);
         assert_eq!(s.choose(h), Mode::Direct);
     }

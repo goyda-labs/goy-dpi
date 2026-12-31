@@ -27,8 +27,8 @@ def pair(port):
 
 
 def check_wire(port, delta):
-    data = hello()
-    boundary = data.index(b"test.example.org") + delta
+    data = hello("a.example.org")
+    boundary = data.index(b"a.example.org") + delta
     with pair(port) as (client, peer):
         client.sendall(data)
         client.shutdown(socket.SHUT_WR)
@@ -56,8 +56,8 @@ def main(exe):
                        check=True, timeout=20, stderr=subprocess.PIPE)
         server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server.load_cert_chain(cert, key)
-        for delta in (1, 3):
-            mode = f"tlsrec:{delta}+s"
+        for position, delta in [("1+s", 1), ("3+s", 3), ("mid-sni", 6), ("mid-sld", 5)]:
+            mode = f"tlsrec:{position}"
             with proxy(exe, mode) as port:
                 check_wire(port, delta)
                 for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):

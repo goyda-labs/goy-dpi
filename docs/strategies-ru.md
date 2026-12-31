@@ -11,7 +11,7 @@
 | Обычное проксирование | Есть | SOCKS5 TCP CONNECT и UDP ASSOCIATE, IPv4 и IPv6 при наличии стека. |
 | Разделение потока в заданных местах | Есть | `split:N,N`, до 16 позиций в первых 16 КиБ. Отдельные записи в сокет не гарантируют отдельных TCP-сегментов на линии. |
 | Выбор позиции по TLS | Есть | `split:tls`, `split:sni`, `split:mid-sni`, `split:mid-sld`, `split:1,mid-sld`. Разбор ClientHello может охватывать несколько чтений и TLS-записей. |
-| Изменение границ TLS-записей | Частично | `tlsrec:1+s` и `tlsrec:3+s` делят один открытый ClientHello на две записи. Доступны в auto и auto-packet. См. [zapret](https://github.com/bol-van/zapret) и [ByeDPI](https://github.com/hufrea/byedpi). |
+| Изменение границ TLS-записей | Частично | `tlsrec:1+s` и `tlsrec:3+s` делят один открытый ClientHello на две записи. Доступны в auto и auto-packet. Вручную также доступны середины имени и предпоследней метки в `tlsrec:mid-sni` и `tlsrec:mid-sld`. См. [zapret](https://github.com/bol-van/zapret) и [ByeDPI](https://github.com/hufrea/byedpi). |
 | Пакетное разделение и изменение порядка | Частично | `packet` и `packet-sni` через WinDivert на Windows x64. Поддержан также disorder:1 и переход torst на tlsrec:1+s. Только первый IPv4/TCP-сегмент проксируемого потока, две части и две позиции. Системного перехвата всех приложений нет. |
 | Перестановка UDP/QUIC | Эксперимент | `--quic-pair` обрабатывает первую подходящую пару соседних Initial v1/v2 с совпадающими идентификаторами. Нет автовыбора UDP, анализа внутреннего имени или изменения содержимого. |
 | Изменение HTTP-заголовков и формата запроса | Нет | Отдельное семейство в [GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI) и [ByeDPI](https://github.com/hufrea/byedpi). |

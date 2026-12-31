@@ -107,7 +107,14 @@ pub fn sni(data: &[u8]) -> Option<Range<usize>> {
 
 // Only reframe a complete, unencrypted, single-message first record.
 // A following record in the same TCP read is opaque and must remain intact.
-pub(crate) fn record_boundary(data: &[u8], delta: usize) -> Result<Option<usize>, ()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Boundary {
+    Offset(usize),
+    MidSni,
+    MidSld,
+}
+
+pub(crate) fn record_boundary(data: &[u8], position: Boundary) -> Result<Option<usize>, ()> {
     if data.first() != Some(&22) {
         return Ok(None);
     }
@@ -125,7 +132,14 @@ pub(crate) fn record_boundary(data: &[u8], delta: usize) -> Result<Option<usize>
     if size + 9 != end {
         return Ok(None);
     }
-    Ok(sni(&data[..end]).filter(|name| name.len() > delta).map(|name| name.start + delta))
+    Ok(sni(&data[..end]).and_then(|name| {
+        let delta = match position {
+            Boundary::Offset(n) => n,
+            Boundary::MidSni => name.len() / 2,
+            Boundary::MidSld => mid_sld(&data[name.clone()])?,
+        };
+        (delta > 0 && delta < name.len()).then(|| name.start + delta)
+    }))
 }
 
 pub(crate) const MAX_WIRE: usize = 16384 + 16 * 5;

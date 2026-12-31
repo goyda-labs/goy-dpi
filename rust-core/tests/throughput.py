@@ -13,11 +13,11 @@ MODES = ("baseline", "direct", "split:3,7", "split:mid-sni")
 BLOCK = bytes(range(256))*1024
 
 
-def hello():
+def hello(host="test.example.org"):
     # Use a realistic first write, then raw bytes. This is not a TLS bandwidth test.
     ctx = ssl.create_default_context()
     out = ssl.MemoryBIO()
-    tls = ctx.wrap_bio(ssl.MemoryBIO(), out, server_hostname="test.example.org")
+    tls = ctx.wrap_bio(ssl.MemoryBIO(), out, server_hostname=host)
     try:
         tls.do_handshake()
     except ssl.SSLWantReadError:

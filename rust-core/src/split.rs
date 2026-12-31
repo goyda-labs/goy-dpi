@@ -1,6 +1,7 @@
 //! Absolute byte boundaries in the outgoing stream, independent of read chunk sizes.
 use std::io::{self, Read, Write};
 use std::str::FromStr;
+use crate::tls::Boundary;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Split(Vec<usize>, Option<Marker>);
@@ -12,15 +13,13 @@ enum Marker {
     MidSni,
     MidSld,
     FirstMidSld,
-    RecordOne,
-    RecordThree,
+    Record(Boundary),
 }
 
 impl Marker {
     fn offset(self, bytes: &[u8]) -> Result<(Option<usize>, bool), ()> {
         use crate::tls::{scan, Scan};
-        if matches!(self, Self::RecordOne | Self::RecordThree) {
-            let delta = if self == Self::RecordOne { 1 } else { 3 };
+        if let Self::Record(delta) = self {
             return crate::tls::record_boundary(bytes, delta).map(|at| (at, false));
         }
         if self == Self::Tls {
@@ -35,7 +34,7 @@ impl Marker {
                 Self::Sni => (Some(start), false),
                 Self::MidSni => (Some(mid), mid_sld.is_some_and(|at| at != mid)),
                 Self::MidSld | Self::FirstMidSld => (mid_sld, false),
-                Self::Tls | Self::RecordOne | Self::RecordThree => unreachable!(),
+                Self::Tls | Self::Record(_) => unreachable!(),
             }),
             Scan::More => Err(()),
             Scan::Skip => Ok((None, false)),
@@ -51,8 +50,10 @@ impl FromStr for Split {
             return Ok(Self::default());
         }
         let marker = match raw {
-            "tlsrec:1+s" => Some(Marker::RecordOne),
-            "tlsrec:3+s" => Some(Marker::RecordThree),
+            "tlsrec:1+s" => Some(Marker::Record(Boundary::Offset(1))),
+            "tlsrec:3+s" => Some(Marker::Record(Boundary::Offset(3))),
+            "tlsrec:mid-sni" => Some(Marker::Record(Boundary::MidSni)),
+            "tlsrec:mid-sld" => Some(Marker::Record(Boundary::MidSld)),
             "split:tls" => Some(Marker::Tls),
             "split:sni" => Some(Marker::Sni),
             "split:1,mid-sld" => Some(Marker::FirstMidSld),
@@ -104,7 +105,7 @@ impl Split {
     // Called only after record_boundary validates both non-empty parts.
     // Allocate on the first rewritten record only, never on a plain TCP split.
     pub(super) fn records(&self, data: &[u8], at: usize) -> Option<Vec<u8>> {
-        if !matches!(self.1, Some(Marker::RecordOne | Marker::RecordThree)) {
+        if !matches!(self.1, Some(Marker::Record(_))) {
             return None;
         }
         let left = (at - 5) as u16;
@@ -322,7 +323,7 @@ mod tests {
     fn tls_records_preserve_handshake_and_opaque_tail() {
         let hello = crate::tls::fixture();
         let tail = [23, 3, 3, 0, 2, 42, 43];
-        for (plan, at) in [("tlsrec:1+s", 68), ("tlsrec:3+s", 70)] {
+        for (plan, at) in [("tlsrec:1+s", 68), ("tlsrec:3+s", 70), ("tlsrec:mid-sni", 72), ("tlsrec:mid-sld", 70)] {
             let rule = plan.parse::<Split>().unwrap();
             assert_eq!(rule.to_string(), plan);
             let input = [hello.as_slice(), &tail].concat();
@@ -424,8 +425,9 @@ impl std::fmt::Display for Split {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(marker) = self.1 {
             return f.write_str(match marker {
-                Marker::RecordOne => "tlsrec:1+s",
-                Marker::RecordThree => "tlsrec:3+s",
+                Marker::Record(Boundary::Offset(n)) => return write!(f, "tlsrec:{n}+s"),
+                Marker::Record(Boundary::MidSni) => "tlsrec:mid-sni",
+                Marker::Record(Boundary::MidSld) => "tlsrec:mid-sld",
                 Marker::Tls => "split:tls",
                 Marker::Sni => "split:sni",
                 Marker::FirstMidSld => "split:1,mid-sld",

@@ -36,6 +36,10 @@ impl Cache {
 
     pub(super) fn finish(&self, key: &str, previous: Option<std::time::Instant>, response: &[u8]) {
         let success = crate::auto::hello(response, 2);
+        // A successful cache hit must not refresh the fixed TTL.
+        if previous.is_some() == success {
+            return;
+        }
         let mut entries = self.0.lock().unwrap();
         if previous.is_some() {
             if !success && entries.get(key).copied() == previous {
@@ -88,7 +92,7 @@ pub(super) async fn first_exchange(
     }
     let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
     for _ in 1..64 {
-        if tls::record_boundary(&first[..n], 1).is_ok() || n == first.len() {
+        if tls::record_boundary(&first[..n], tls::Boundary::Offset(1)).is_ok() || n == first.len() {
             break;
         }
         match tokio::time::timeout_at(deadline, client.read(&mut first[n..])).await {
@@ -99,7 +103,7 @@ pub(super) async fn first_exchange(
     first.truncate(n);
     let addr = upstream.peer_addr()?;
     send(upstream, &first, counters).await?;
-    let Ok(Some(at)) = tls::record_boundary(&first, 1) else {
+    let Ok(Some(at)) = tls::record_boundary(&first, tls::Boundary::Offset(1)) else {
         return Ok(false);
     };
     if n != 5 + usize::from(u16::from_be_bytes([first[3], first[4]])) {
