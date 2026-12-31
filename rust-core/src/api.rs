@@ -43,6 +43,10 @@ impl Settings {
                 policy = policy.adaptive();
                 Split::default()
             }
+            Plan::Disorder | Plan::DisorderTorst => {
+                policy = policy.disorder(config.plan == Plan::DisorderTorst)?;
+                Split::default()
+            }
             Plan::Stream(split) => split,
             _ => return Err(io::ErrorKind::Unsupported.into()),
         };

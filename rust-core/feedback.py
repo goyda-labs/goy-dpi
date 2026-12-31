@@ -84,7 +84,7 @@ def main():
             raise CheckError("capability_arch")
         modes = dict.fromkeys(("direct","split:numeric","split:tls","split:sni","split:mid-sni","split:mid-sld","split:1,mid-sld","tlsrec:1+s","tlsrec:3+s","auto"),"compiled")
         driver = "driver_unverified" if (system, arch)==("windows","x86_64") else "platform_limited"
-        modes.update(dict.fromkeys(("packet","packet-sni","auto-packet"),driver))
+        modes.update(dict.fromkeys(("packet","packet-sni","auto-packet","disorder:1","disorder:1/torst/tlsrec:1+s"),driver))
         expected = dict(schema=1,version=VERSION,os=system,arch=arch,plans=modes,
                         max_sessions=128,quic_pair="experimental")
         if info != expected:

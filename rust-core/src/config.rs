@@ -9,11 +9,13 @@ pub enum Plan {
     Packet,
     PacketSni,
     AutoPacket,
+    Disorder,
+    DisorderTorst,
 }
 
 impl Plan {
     pub fn requires_driver(&self) -> bool {
-        matches!(self, Self::Packet | Self::PacketSni | Self::AutoPacket)
+        matches!(self, Self::Packet | Self::PacketSni | Self::AutoPacket | Self::Disorder | Self::DisorderTorst)
     }
 }
 
@@ -22,6 +24,8 @@ impl FromStr for Plan {
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
         Ok(match raw {
+            "disorder:1" => Self::Disorder,
+            "disorder:1/torst/tlsrec:1+s" => Self::DisorderTorst,
             "auto" => Self::Auto,
             "packet" => Self::Packet,
             "packet-sni" => Self::PacketSni,

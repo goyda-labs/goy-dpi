@@ -11,6 +11,8 @@ const MODES: &[(&str, &str)] = &[
     ("split:1,mid-sld", "split:1,mid-sld"),
     ("tlsrec:1+s", "tlsrec:1+s"),
     ("tlsrec:3+s", "tlsrec:3+s"),
+    ("disorder:1", "disorder:1"),
+    ("disorder:1/torst/tlsrec:1+s", "disorder:1/torst/tlsrec:1+s"),
     ("auto", "auto"),
     ("packet", "packet"),
     ("packet-sni", "packet-sni"),

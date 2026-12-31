@@ -14,6 +14,7 @@ mod events;
 use events::EventKind;
 mod stats;
 mod tcp;
+mod torst;
 mod udp;
 mod quic;
 use auto::{Mode, Selector};
@@ -71,6 +72,7 @@ pub struct Policy {
     quic_pair: bool,
     lists: Option<Arc<lists::Lists>>,
     selector: Option<Arc<Selector>>,
+    disorder: Option<torst::Strategy>,
     packet: Option<Hook>,
     sni_hook: Option<VerifiedPacketHook>,
 }
@@ -96,6 +98,15 @@ impl Policy {
     pub fn with_verified_packet_hook(mut self, hook: VerifiedPacketHook) -> Self {
         self.packet = Some(Hook::Verified(hook));
         self
+    }
+
+    /// Use the verified first-byte hook independently of the general auto ladder.
+    pub fn disorder(mut self, torst: bool) -> io::Result<Self> {
+        if !matches!(self.packet, Some(Hook::Verified(_))) || self.selector.is_some() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.disorder = Some(if torst { torst::Strategy::Retry } else { torst::Strategy::Once });
+        Ok(self)
     }
 
     pub fn with_sni_packet_hook(mut self, hook: VerifiedPacketHook) -> Self {
@@ -316,6 +327,12 @@ async fn relay(
             status = 2;
             continue;
         }
+        if policy.disorder.is_some() && ip.is_ipv6()
+            && policy.lists.as_ref().map_or(true, |l| l.applies(&host, Some(ip)))
+        {
+            status = 8;
+            continue;
+        }
         let mut upstream = match timeout(Duration::from_secs(4), AsyncTcp::connect(addr)).await {
             Ok(Ok(s)) => s,
             Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => {
@@ -331,13 +348,14 @@ async fn relay(
             .lists
             .as_ref()
             .map_or(true, |l| l.applies(&host, Some(ip)));
+        let disorder = policy.disorder.filter(|_| selected);
         let adaptive = policy
             .selector
             .as_ref()
-            .filter(|_| selected && port == tls_port);
+            .filter(|_| selected && disorder.is_none() && port == tls_port);
         let packet = policy
             .packet
-            .filter(|_| selected && port == tls_port && ip.is_ipv4());
+            .filter(|_| selected && (port == tls_port || disorder.is_some()) && ip.is_ipv4());
         let key = if adaptive.is_some() {
             format!("{}:{host}", if ip.is_ipv4() { 4 } else { 6 })
         } else {
@@ -414,6 +432,12 @@ async fn relay(
         }
         let result = async {
             reply(&mut client, 0, Some(upstream.local_addr()?)).await?;
+            if disorder == Some(torst::Strategy::Retry) {
+                torst::first_exchange(
+                    &mut client, &mut upstream, &mut guard, receipt.as_mut().ok_or_else(invalid)?,
+                    policy.counters.as_deref(), Duration::from_secs(10),
+                ).await?;
+            }
             Ok::<_, io::Error>(
                 tcp::transfer(
                     &mut client,

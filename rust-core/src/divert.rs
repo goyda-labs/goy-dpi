@@ -254,15 +254,7 @@ pub fn selftest(install: bool) -> io::Result<Driver> {
         let (tx, rx) = mpsc::channel();
         let _guard = attach_at(&sender, tx, position)?;
         println!("PASS loopback filter");
-        // TLS-shaped synthetic record. No actual TLS session or credentials.
-        let mut data = [0u8; 128];
-        data[..9].copy_from_slice(&[22, 3, 1, 0, 123, 1, 0, 0, 119]);
-        data[9..11].copy_from_slice(&[3, 3]);
-        // Cipher suites, null compression, SNI and padding to 128 bytes.
-        data[43..61]
-            .copy_from_slice(&[0, 0, 2, 0x13, 1, 1, 0, 0, 76, 0, 0, 0, 16, 0, 14, 0, 0, 11]);
-        data[61..72].copy_from_slice(b"example.org");
-        data[72..76].copy_from_slice(&[0, 21, 0, 52]);
+        let data = fixture();
         sender.write_all(&data)?;
         rx.recv_timeout(timeout)
             .map_err(|_| io::Error::other("no confirmed packet pair on loopback"))?;
@@ -275,4 +267,89 @@ pub fn selftest(install: bool) -> io::Result<Driver> {
         println!("PASS TCP reassembly (128 bytes)");
     }
     Ok(driver)
+}
+
+fn fixture() -> [u8; 128] {
+    // TLS-shaped synthetic record. No actual TLS session or credentials.
+    let mut data = [0u8; 128];
+    data[..9].copy_from_slice(&[22, 3, 1, 0, 123, 1, 0, 0, 119]);
+    data[9..11].copy_from_slice(&[3, 3]);
+    // Cipher suites, null compression, SNI and padding to 128 bytes.
+    data[43..61].copy_from_slice(&[0, 0, 2, 0x13, 1, 1, 0, 0, 76, 0, 0, 0, 16, 0, 14, 0, 0, 11]);
+    data[61..72].copy_from_slice(b"example.org");
+    data[72..76].copy_from_slice(&[0, 21, 0, 52]);
+    data
+}
+
+/// Exercise the complete two-stage path while the diagnostic driver is open.
+/// Both origin connections and the SOCKS client are restricted to loopback.
+pub fn check_torst() -> io::Result<()> {
+    use goydpi_core::{api::Server, Policy, ServeConfig};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+
+    let config =
+        ServeConfig::parse("0", &["disorder:1/torst/tlsrec:1+s"]).map_err(io::Error::other)?;
+    let server = Server::start(config, Policy::default().with_verified_packet_hook(attach))?;
+    let origin = TcpListener::bind("127.0.0.1:0")?;
+    origin.set_nonblocking(true)?;
+    let wait = Duration::from_secs(5);
+    let accept = || -> io::Result<TcpStream> {
+        let start = Instant::now();
+        loop {
+            match origin.accept() {
+                Ok((s, _)) => {
+                    s.set_nonblocking(false)?;
+                    s.set_read_timeout(Some(wait))?;
+                    s.set_write_timeout(Some(wait))?;
+                    return Ok(s);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && start.elapsed() < wait => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    };
+    let mut client = TcpStream::connect(("127.0.0.1", server.port()))?;
+    client.set_read_timeout(Some(wait))?;
+    client.set_write_timeout(Some(wait))?;
+    client.write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1])?;
+    client.write_all(&origin.local_addr()?.port().to_be_bytes())?;
+    let mut reply = [0; 12];
+    client.read_exact(&mut reply)?;
+    if reply[..4] != [5, 0, 5, 0] {
+        return Err(io::Error::other("SOCKS negotiation failed"));
+    }
+    let data = fixture();
+    client.write_all(&data)?;
+    let mut first = accept()?;
+    let mut got = [0; 128];
+    first.read_exact(&mut got)?;
+    if data != got {
+        return Err(io::Error::other("initial handshake mismatch"));
+    }
+    socket2::SockRef::from(&first).set_linger(Some(Duration::ZERO))?;
+    drop(first);
+    let mut second = accept()?;
+    let mut records = [0; 133];
+    second.read_exact(&mut records)?;
+    if records[..5] != [22, 3, 1, 0, 57]
+        || records[5..62] != data[5..62]
+        || records[62..67] != [22, 3, 1, 0, 66]
+        || records[67..] != data[62..]
+    {
+        return Err(io::Error::other("fallback record mismatch"));
+    }
+    second.write_all(b"ok")?;
+    let mut response = [0; 2];
+    client.read_exact(&mut response)?;
+    if response != *b"ok" {
+        return Err(io::Error::other("fallback response mismatch"));
+    }
+    println!("PASS disorder:1 + torst reset + tlsrec:1+s (same SOCKS tunnel)");
+    Ok(())
 }

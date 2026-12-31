@@ -34,13 +34,14 @@ fn validate(rows: &str) -> Result<BTreeMap<&str, usize>> {
         let [plan, kind, line, part, source] = fields.as_slice() else {
             return Err("invalid record".into());
         };
+        let packet = *kind == "byedpi" && matches!(*plan, "disorder:1" | "disorder:1/torst/tlsrec:1+s");
         if !matches!(*kind, "zapret" | "zapret2" | "tpws" | "byedpi")
             || line.parse::<u32>()? == 0 || part.parse::<u32>()? == 0
             || source.is_empty() || source.len() > 4096 || source.chars().any(char::is_control)
-            || !(plan.strip_prefix("split:").is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit() || b == b','))
+            || !(packet || plan.strip_prefix("split:").is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit() || b == b','))
                 || (matches!(*plan, "tlsrec:1+s" | "tlsrec:3+s") && *kind == "byedpi")
                 || (matches!(*plan, "split:mid-sld" | "split:1,mid-sld") && matches!(*kind, "zapret" | "zapret2")))
-            || plan.parse::<Split>()?.to_string() != *plan {
+            || (!packet && plan.parse::<Split>()?.to_string() != *plan) {
             return Err("invalid plan or provenance".into());
         }
         *counts.entry(*plan).or_default() += 1;
@@ -66,6 +67,13 @@ fn read(path: &Path) -> Result<String> {
 
 /// Resolve the exact canonical key once, before the listener is opened.
 pub fn select(dir: &Path, key: &str) -> Result<Split> {
+    match select_plan(dir, key)? {
+        crate::Plan::Stream(split) => Ok(split),
+        _ => Err("expected stream plan".into()),
+    }
+}
+
+pub fn select_plan(dir: &Path, key: &str) -> Result<crate::Plan> {
     let (_, plans) = snapshot(&dir.join(ACTIVE))?;
     if !plans.contains_key(key) {
         return Err("plan not in active catalog".into());

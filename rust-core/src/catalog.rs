@@ -26,6 +26,9 @@ fn compile(words: &[&str], allow_marker: bool) -> Result<(&'static str, String),
         }
     }
     if allow_marker {
+        if matches!(args, ["--disorder", "1"]) {
+            return Ok(("byedpi", "disorder:1".to_owned()));
+        }
         let marker = match args {
             ["--tlsrec" | "-r", position] => Some(*position),
             [flag] => flag.strip_prefix("--tlsrec="),
@@ -194,6 +197,7 @@ fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory, stri
                 let mut single = None;
                 let mut malformed = false;
                 let mut mismatch = false;
+                let mut stages = None;
                 for block in tokens.split_mut(|t| *t == "--new") {
                     result.count += 1;
                     if result.count > 20000 { return Err("too many fragments"); }
@@ -204,7 +208,13 @@ fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory, stri
                     }
                     blocks += 1;
                     block[0] = launcher_path(block[0]);
-                    match compile(block, strict) {
+                    let staged = stages::Stages::parse(block);
+                    let compiled = match staged.as_ref().and_then(stages::Stages::plan) {
+                        Some(plan) => Ok(("byedpi", plan.to_owned())),
+                        None => compile(block, strict),
+                    };
+                    if blocks == 1 { stages = staged; }
+                    match compiled {
                         Ok((kind, plan)) if compatible_launcher(block, kind) => {
                             matched += 1;
                             single = Some((kind, plan));
@@ -230,7 +240,7 @@ fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory, stri
                 } else {
                     result.rejected.push((origin, status));
                 }
-                let stages = stages::Stages::parse(&tokens);
+                if blocks != 1 || malformed { stages = None; }
                 result.groups.push(Group { source, line: start, status, blocks, matched, reasons, stages });
                 return Ok(());
             }

@@ -314,19 +314,16 @@
       "expected": [
         {
           "fragments": 0,
-          "status": "unsupported",
-          "reasons": [
-            "additional_actions",
-            "unsupported_options"
-          ],
+          "status": "single",
+          "reasons": [],
           "preview443": "rejected",
           "stages": {
             "initial": {
-              "action": "disorder",
-              "native": false
+              "action": "disorder:1",
+              "native": true
             },
             "trigger": "torst",
-            "trigger_native": false,
+            "trigger_native": true,
             "fallback": {
               "action": "tlsrec:1+s",
               "native": true

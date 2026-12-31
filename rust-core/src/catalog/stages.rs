@@ -1,17 +1,18 @@
-//! Offline diagnosis only. A conditional chain must never become one catalog entry.
+//! Preserve both stages. Only import chains with a dedicated runtime plan.
 use super::compile;
 
 #[derive(Debug)]
 enum Action {
-    Disorder,
+    Disorder(usize),
     Native(String),
 }
 
 impl Action {
     fn parse(args: &[&str]) -> Option<Self> {
         if let ["--disorder", value] = args {
-            return (super::number(value) && (1..=16384).contains(&value.parse::<usize>().ok()?))
-                .then_some(Self::Disorder);
+            let position = value.parse::<usize>().ok()?;
+            return (super::number(value) && (1..=16384).contains(&position))
+                .then_some(Self::Disorder(position));
         }
         // Each action must consume all arguments and belong to this dialect.
         if !args.first()?.starts_with('-') {
@@ -23,7 +24,8 @@ impl Action {
 
     fn json(&self) -> String {
         match self {
-            Self::Disorder => r#"{"action":"disorder","native":false}"#.into(),
+            Self::Disorder(1) => r#"{"action":"disorder:1","native":true}"#.into(),
+            Self::Disorder(_) => r#"{"action":"disorder","native":false}"#.into(),
             Self::Native(plan) => format!(r#"{{"action":"{plan}","native":true}}"#),
         }
     }
@@ -35,17 +37,32 @@ pub(super) struct Stages(Action, Action);
 impl Stages {
     pub(super) fn parse(words: &[&str]) -> Option<Self> {
         let (launcher, args) = words.split_first()?;
-        if !launcher.eq_ignore_ascii_case("ciadpi") && !launcher.eq_ignore_ascii_case("ciadpi.exe") {
+        if !launcher.eq_ignore_ascii_case("ciadpi") && !launcher.eq_ignore_ascii_case("ciadpi.exe")
+        {
             return None;
         }
         let i = args.iter().position(|&s| s == "--auto=torst")?;
-        Some(Self(Action::parse(&args[..i])?, Action::parse(&args[i + 1..])?))
+        Some(Self(
+            Action::parse(&args[..i])?,
+            Action::parse(&args[i + 1..])?,
+        ))
+    }
+
+    pub(super) fn plan(&self) -> Option<&'static str> {
+        match (&self.0, &self.1) {
+            (Action::Disorder(1), Action::Native(plan)) if plan == "tlsrec:1+s" => {
+                Some("disorder:1/torst/tlsrec:1+s")
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn field(&self) -> String {
         format!(
-            r#","stages":{{"initial":{},"trigger":"torst","trigger_native":false,"fallback":{}}}"#,
-            self.0.json(), self.1.json()
+            r#","stages":{{"initial":{},"trigger":"torst","trigger_native":{},"fallback":{}}}"#,
+            self.0.json(),
+            self.plan().is_some(),
+            self.1.json()
         )
     }
 }
