@@ -7,6 +7,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Mode {
     Direct,
+    DirectRetry,
     Sni,
     MidSld,
     FirstMidSld,
@@ -41,9 +42,35 @@ struct Entry {
 pub(crate) struct Selector {
     entries: Mutex<HashMap<String, Entry>>,
     early_sni: bool,
+    // Per policy, no destination identifiers. Keep the slowest recent sample
+    // so one fast local endpoint cannot immediately shrink the next budget.
+    latency: Mutex<std::collections::VecDeque<(Instant, Duration)>>,
 }
 
 impl Selector {
+    pub fn cold_limit(&self, connect: Duration) -> Duration {
+        let recent = self.latency.lock().unwrap();
+        let peak = recent.iter()
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(300))
+            .map(|(_, elapsed)| *elapsed)
+            .max();
+        let budget = peak.map_or(Duration::from_secs(6), |t| t.saturating_mul(2));
+        connect.saturating_mul(6).max(budget)
+            .clamp(Duration::from_secs(4), Duration::from_secs(12))
+    }
+
+    pub fn learn_latency(&self, sent: &Prefix, received: &Prefix) {
+        if let (Some(start), Some(end)) = (sent.first_at, received.first_at) {
+            if hello(received.bytes(), 2) && end >= start {
+                let mut recent = self.latency.lock().unwrap();
+                if recent.len() == 8 {
+                    recent.pop_front();
+                }
+                recent.push_back((end, end - start));
+            }
+        }
+    }
+
     pub fn early_packet_sni() -> Self {
         Self { early_sni: true, ..Self::default() }
     }
@@ -58,12 +85,25 @@ impl Selector {
         let mut table = self.entries.lock().unwrap();
         if let Some(entry) = table.get(host) {
             if entry.when.elapsed() < Duration::from_secs(900) {
-                return (entry.mode, false);
+                return (entry.mode, entry.mode == Mode::DirectRetry);
             }
             table.remove(host);
         }
         (Mode::Direct, self.early_sni)
     }
+    // Only the first outstanding cold attempt may request a recheck. Never
+    // overwrite a success or promote a second concurrent timeout to a failure.
+    pub fn recheck_direct(&self, host: &str) {
+        let mut table = self.entries.lock().unwrap();
+        if self.early_sni && !table.contains_key(host) {
+            Self::insert(&mut table, host, Entry {
+                mode: Mode::DirectRetry,
+                when: Instant::now(),
+                confirmed: false,
+            });
+        }
+    }
+
     pub fn reset_packet(&self, host: &str) {
         let mut table = self.entries.lock().unwrap();
         if self.early_sni {
@@ -124,6 +164,7 @@ impl Selector {
                 }
             }
         }
+        let mode = if mode == Mode::DirectRetry { Mode::Direct } else { mode };
         let next = if missed {
             if success {
                 Mode::Direct
@@ -162,6 +203,10 @@ impl Selector {
             *slot = entry;
             return;
         }
+        Self::insert(&mut table, host, entry);
+    }
+
+    fn insert(table: &mut HashMap<String, Entry>, host: &str, entry: Entry) {
         if table.len() >= 1024 {
             if let Some(old) = table
                 .iter()
@@ -191,6 +236,7 @@ pub(crate) struct Prefix {
     pub sni: bool,
     pub distinct_sld: bool,
     pub cold_timeout: bool,
+    pub first_at: Option<Instant>,
     pending: Vec<u8>,
     reads: u8,
 }
@@ -275,6 +321,50 @@ mod tests {
         s.update(host, Mode::Direct, false, &hello, &[], Name::Present);
         assert_eq!(s.choose(host), Mode::Sni);
     }
+    #[test]
+    fn cold_limit_tracks_successful_samples_only_and_forgets_old_ones() {
+        let s = Selector::early_packet_sni();
+        let secs = Duration::from_secs;
+        assert_eq!(s.cold_limit(secs(0)), secs(6));
+        assert_eq!(s.cold_limit(Duration::from_millis(1500)), secs(9));
+        assert_eq!(s.cold_limit(secs(4)), secs(12));
+        let now = Instant::now();
+        let mut sent = Prefix { first_at: Some(now - secs(3)), ..Prefix::default() };
+        let mut reply = Prefix { first_at: Some(now), ..Prefix::default() };
+        s.learn_latency(&sent, &reply);
+        assert_eq!(s.cold_limit(secs(0)), secs(6));
+        reply.record(&[22, 3, 3, 0, 4, 2], &mut false);
+        s.learn_latency(&sent, &reply);
+        assert_eq!(s.cold_limit(secs(0)), secs(6));
+        assert_eq!(Selector::default().cold_limit(secs(0)), secs(6));
+        sent.first_at = Some(now);
+        for _ in 0..8 {
+            s.learn_latency(&sent, &reply);
+        }
+        assert_eq!(s.cold_limit(secs(0)), secs(4));
+        if let Some(old) = now.checked_sub(secs(301)) {
+            let fresh = Selector::early_packet_sni();
+            fresh.latency.lock().unwrap().push_back((old, secs(5)));
+            assert_eq!(fresh.cold_limit(secs(0)), secs(6));
+        }
+    }
+
+    #[test]
+    fn single_timeout_needs_an_independent_direct_retry() {
+        let s = Selector::early_packet_sni();
+        let data = crate::tls::fixture();
+        for host in ["slow", "silent"] {
+            s.recheck_direct(host);
+            s.recheck_direct(host);
+            assert_eq!(s.selection(host), (Mode::DirectRetry, true));
+        }
+        s.update("slow", Mode::DirectRetry, true, &data, &[22, 3, 3, 0, 4, 2], Name::Present);
+        s.recheck_direct("slow");
+        assert_eq!(s.selection("slow"), (Mode::Direct, false));
+        s.update("silent", Mode::DirectRetry, true, &data, &[], Name::Present);
+        assert_eq!(s.choose("silent"), Mode::PacketSni);
+    }
+
     #[test]
     fn cold_timer_is_not_rearmed_on_confirmed_direct_or_transient_loss() {
         let s = Selector::early_packet_sni();

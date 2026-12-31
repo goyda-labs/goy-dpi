@@ -16,7 +16,7 @@ HOST = "a.example.org"
 
 def connect(port, listener):
     client = socket.create_connection((LOCAL, port), timeout=8)
-    client.sendall(bytes([5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 1, 187]))
+    client.sendall(bytes([5, 1, 0, 5, 1, 0, 1]) + socket.inet_aton(listener.getsockname()[0]) + (443).to_bytes(2, "big"))
     assert receive(client, 12)[:4] == bytes([5, 0, 5, 0])
     peer = listener.accept()[0]
     peer.settimeout(8)

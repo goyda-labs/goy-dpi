@@ -44,6 +44,15 @@ impl Marker {
     }
 }
 
+// A DNS name is at most 253 bytes. Both sides must be nonempty.
+pub(crate) fn record_offset(position: &str) -> Option<usize> {
+    let n = position.strip_suffix("+s")?;
+    if n.starts_with('0') || n.len() > 3 || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    n.parse().ok().filter(|value| (1..=252).contains(value))
+}
+
 impl FromStr for Split {
     type Err = &'static str;
 
@@ -52,8 +61,10 @@ impl FromStr for Split {
             return Ok(Self::default());
         }
         let marker = match raw {
-            "tlsrec:1+s" => Some(Marker::Record(Boundary::Offset(1))),
-            "tlsrec:3+s" => Some(Marker::Record(Boundary::Offset(3))),
+            pos if pos.starts_with("tlsrec:") && pos.ends_with("+s") => {
+                let n = record_offset(&pos[7..]).ok_or("invalid TLS record offset")?;
+                Some(Marker::Record(Boundary::Offset(n)))
+            }
             "tlsrec:mid-sni" => Some(Marker::Record(Boundary::MidSni)),
             "tlsrec:mid-sld" => Some(Marker::Record(Boundary::MidSld)),
             "split:tls" => Some(Marker::Tls),
@@ -334,7 +345,7 @@ mod tests {
     fn tls_records_preserve_handshake_and_opaque_tail() {
         let hello = crate::tls::fixture();
         let tail = [23, 3, 3, 0, 2, 42, 43];
-        for (plan, at) in [("tlsrec:1+s", 68), ("tlsrec:3+s", 70), ("tlsrec:mid-sni", 72), ("tlsrec:mid-sld", 70)] {
+        for (plan, at) in [("tlsrec:1+s", 68), ("tlsrec:2+s", 69), ("tlsrec:3+s", 70), ("tlsrec:10+s", 77), ("tlsrec:mid-sni", 72), ("tlsrec:mid-sld", 70)] {
             let rule = plan.parse::<Split>().unwrap();
             assert_eq!(rule.to_string(), plan);
             let input = [hello.as_slice(), &tail].concat();
@@ -362,6 +373,26 @@ mod tests {
                 rule.forward(&mut bad.as_slice(), &mut out).unwrap();
                 assert_eq!(out, bad);
             }
+        }
+    }
+
+    #[test]
+    fn numeric_record_positions_are_bounded_and_lossless() {
+        let hello = crate::tls::fixture();
+        for n in 1..=252 {
+            let plan = format!("tlsrec:{n}+s");
+            let rule = plan.parse::<Split>().unwrap();
+            assert_eq!(rule.to_string(), plan);
+            let mut out = Vec::new();
+            rule.forward(&mut hello.as_slice(), &mut out).unwrap();
+            if n >= 11 {
+                assert_eq!(out, hello);
+            } else {
+                assert_eq!(out.len(), hello.len() + 5);
+            }
+        }
+        for bad in ["0", "00", "01", "253", "999", "+1", "-1", "", "2.0"] {
+            assert!(format!("tlsrec:{bad}+s").parse::<Split>().is_err());
         }
     }
 

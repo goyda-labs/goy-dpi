@@ -345,6 +345,7 @@ async fn relay(
             status = 8;
             continue;
         }
+        let connect_started = policy.selector.as_ref().map(|_| std::time::Instant::now());
         let mut upstream = match timeout(Duration::from_secs(4), AsyncTcp::connect(addr)).await {
             Ok(Ok(s)) => s,
             Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => {
@@ -356,6 +357,7 @@ async fn relay(
                 continue;
             }
         };
+        let connect_time = connect_started.map(|t| t.elapsed()).unwrap_or_default();
         let selected = policy
             .lists
             .as_ref()
@@ -432,6 +434,7 @@ async fn relay(
         if let Some(test) = &mut probe {
             test.strategy = match mode {
                 Mode::Direct => "direct",
+                Mode::DirectRetry => "direct-retry",
                 Mode::RecordOne if cached.is_some() => "cached/tlsrec:1+s",
                 Mode::RecordOne => "tlsrec:1+s",
                 Mode::RecordThree => "tlsrec:3+s",
@@ -465,7 +468,12 @@ async fn relay(
                     &split,
                     adaptive.is_some() || retried || cached.is_some(),
                     probe.is_some(),
-                    cold && packet.is_some() && !split.enabled(),
+                    adaptive.filter(|_| cold && packet.is_some() && !split.enabled())
+                        .map(|selector| if mode == Mode::DirectRetry {
+                            Duration::from_secs(12)
+                        } else {
+                            selector.cold_limit(connect_time)
+                        }),
                     policy.counters.as_deref(),
                 )
                 .await,
@@ -487,13 +495,22 @@ async fn relay(
         }
         if let Some(test) = probe {
             if received.cold_timeout {
-                test.strategy = "direct-timeout";
+                test.strategy = if mode == Mode::DirectRetry {
+                    "direct-retry-timeout"
+                } else {
+                    "direct-timeout"
+                };
             } else if mode.needs_name() && !sent.sni {
                 test.strategy = "fallback-direct";
             }
         }
         if let Some(selector) = adaptive {
-            if matches!(mode, Mode::Packet | Mode::PacketSni) && confirmed == Some(false) {
+            if cold {
+                selector.learn_latency(&sent, &received);
+            }
+            if received.cold_timeout && mode == Mode::Direct {
+                selector.recheck_direct(&key);
+            } else if matches!(mode, Mode::Packet | Mode::PacketSni) && confirmed == Some(false) {
                 selector.reset_packet(&key);
             } else {
                 let sni = sent.sni && (mode != Mode::Packet || policy.sni_hook.is_some());

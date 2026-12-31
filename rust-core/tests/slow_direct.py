@@ -54,29 +54,40 @@ def main(exe):
                        stderr=subprocess.PIPE)
         server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server.load_cert_chain(cert, key)
-        for mode, delay, switch in [
+        for mode, delay, timed_out in [
             ("auto", 3.0, False),
             ("auto-packet-fast", 0.1, False),
             ("auto-packet-fast", 1.5, False),
             ("auto-packet-fast", 2.25, False),
-            ("auto-packet-fast", 3.0, True),
+            ("auto-packet-fast", 3.0, False),
+            ("auto-packet-fast", 4.8, False),
+            ("auto-packet-fast", 6.8, True),
         ]:
             proc = subprocess.Popen([exe, "serve", "rules.txt", "0", mode],
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 port = int(proc.stdout.readline().strip().split(":")[-1])
                 ok, elapsed = trial(listener, pool, port, server, cert, delay)
-                assert ok != switch, (mode, delay, elapsed)
-                if switch:
-                    assert 2.4 < elapsed < 2.95, elapsed
+                assert ok != timed_out, (mode, delay, elapsed)
+                if timed_out:
+                    assert 5.9 < elapsed < 6.7, elapsed
+                if mode == "auto-packet-fast" and delay == 4.8:
+                    # Different cache key. The 4.8 s sample should raise its limit to ~9.6 s.
+                    with socket.socket() as other:
+                        other.bind(("127.0.0.2", 443))
+                        other.listen()
+                        other.settimeout(8)
+                        passed, duration = trial(other, pool, port, server, cert, 6.8)
+                        assert passed, duration
+                        print("adaptive new destination", round(duration, 3), flush=True)
                 # A confirmed direct connection must tolerate a later slow response.
-                repeat = 3.0 if delay == 0.1 else 0
+                repeat = delay if timed_out else (3.0 if delay == 0.1 else 0)
                 assert trial(listener, pool, port, server, cert, repeat)[0]
             finally:
                 proc.terminate()
                 _, log = proc.communicate(timeout=5)
-            assert log.count("packet: reordered ClientHello MidSni") == int(switch), log
-            print(mode, delay, round(elapsed, 3), "switched", switch, "repeat", repeat, flush=True)
+            assert "packet:" not in log and "packet hook:" not in log, log
+            print(mode, delay, round(elapsed, 3), "first_timeout", timed_out, "repeat", repeat, flush=True)
 
 
 if __name__ == "__main__":

@@ -351,8 +351,10 @@ pub fn cold() -> io::Result<()> {
         ] {
             let start = Instant::now();
             let mut seen = Vec::new();
-            for attempt in 1..=10 {
-                let sample = request(host, ip, &policy, false)?;
+            let fast = mode == "auto-packet-fast";
+            for attempt in 1..=if fast { 11 } else { 10 } {
+                let extended = fast && (attempt == 1 || seen.last() == Some(&"direct-timeout"));
+                let sample = request(host, ip, &policy, extended)?;
                 println!("{host},{mode},{attempt},{},{},{},{},{},{}", sample.strategy,
                     sample.sent, sample.code, sample.exit, start.elapsed().as_millis(), sample.status());
                 if sample.status() == "ok" || seen.contains(&sample.strategy) {

@@ -161,7 +161,15 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             first = None;
             tokio::select! {
                 biased;
-                result = read => result?,
+                result = read => {
+                    let n = result?;
+                    if n > 0 {
+                        if let Some(prefix) = observe.as_deref_mut() {
+                            prefix.first_at = Some(std::time::Instant::now());
+                        }
+                    }
+                    n
+                },
                 _ = async {
                     ready.notified().await;
                     tokio::time::sleep(limit).await;
@@ -190,6 +198,9 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         stats.write(started);
         if let Some(First::Upload(ready)) = first.take() {
             if complete_hello(&buf[..n]) {
+                if let Some(prefix) = observe.as_deref_mut() {
+                    prefix.first_at = Some(std::time::Instant::now());
+                }
                 ready.notify_one();
             }
         }
@@ -235,7 +246,7 @@ pub(super) async fn transfer(
     split: &Split,
     observe: bool,
     probe: bool,
-    cold: bool,
+    cold: Option<Duration>,
     counters: Option<&crate::stats::Counters>,
 ) -> (Prefix, Prefix) {
     let idle = Duration::from_secs(if probe { 12 } else { 300 });
@@ -263,7 +274,7 @@ pub(super) async fn transfer(
         let cw = Meter(cw, counters.map(|c| &c.tcp_down));
         let ready = tokio::sync::Notify::new();
         let upload = pump(cr, uw, split, observe.then_some(&mut sent),
-            cold.then_some(First::Upload(&ready)), idle, |r, w| {
+            cold.map(|_| First::Upload(&ready)), idle, |r, w| {
             capacity(r, &w.0, &mut up)
         });
         let download = pump(
@@ -271,7 +282,7 @@ pub(super) async fn transfer(
             cw,
             &direct,
             observe.then_some(&mut received),
-            cold.then_some(First::Download(&ready, Duration::from_millis(2500))),
+            cold.map(|limit| First::Download(&ready, limit)),
             idle,
             |r, w| capacity(r, &w.0, &mut down),
         );

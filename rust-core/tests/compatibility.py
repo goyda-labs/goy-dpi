@@ -235,11 +235,11 @@ print("PASS: standalone midsld, both dialects, filtered preview and strict isola
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "records.txt"
     db = Path(tmp) / "db"
-    path.write_text("ciadpi --tlsrec 1+s\nciadpi.exe --tlsrec=3+s\n-r 1+s\n", encoding="utf-8")
+    path.write_text("ciadpi --tlsrec 1+s\nciadpi.exe --tlsrec=3+s\n-r 1+s\n-r 8+s\n--lua-desync=multisplit:pos=5,midsld\n", encoding="utf-8")
     cli("catalog-build-strict", db, path)
     before = cli("catalog-list", db)
-    assert before.splitlines() == ["tlsrec:1+s refs=2", "tlsrec:3+s refs=1"]
-    for invalid in ["nfqws --tlsrec 1+s", "--tlsrec 0+s", "--tlsrec 1+s --unknown",
+    assert before.splitlines() == ["split:5,mid-sld refs=1", "tlsrec:1+s refs=2", "tlsrec:3+s refs=1", "tlsrec:8+s refs=1"]
+    for invalid in ["nfqws --tlsrec 1+s", "--tlsrec 0+s", "--tlsrec 253+s", "--tlsrec 01+s", "--tlsrec 1+s --unknown",
                     "ciadpi --disorder 2 --auto=torst --tlsrec 1+s",
                     "ciadpi --disorder 1 --auto=torst --tlsrec 3+s",
                     "ciadpi --disorder 1 --auto=none --tlsrec 1+s",
