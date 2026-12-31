@@ -9,13 +9,14 @@ pub enum Plan {
     Packet,
     PacketSni,
     AutoPacket,
+    AutoPacketFast,
     Disorder,
     DisorderTorst,
 }
 
 impl Plan {
     pub fn requires_driver(&self) -> bool {
-        matches!(self, Self::Packet | Self::PacketSni | Self::AutoPacket | Self::Disorder | Self::DisorderTorst)
+        matches!(self, Self::Packet | Self::PacketSni | Self::AutoPacket | Self::AutoPacketFast | Self::Disorder | Self::DisorderTorst)
     }
 }
 
@@ -29,6 +30,7 @@ impl FromStr for Plan {
             "auto" => Self::Auto,
             "packet" => Self::Packet,
             "packet-sni" => Self::PacketSni,
+            "auto-packet-fast" => Self::AutoPacketFast,
             "auto-packet" => Self::AutoPacket,
             other => Self::Stream(other.parse()?),
         })

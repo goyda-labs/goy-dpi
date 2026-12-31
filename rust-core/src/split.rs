@@ -13,6 +13,8 @@ enum Marker {
     MidSni,
     MidSld,
     FirstMidSld,
+    FirstSni,
+    FirstMidSni,
     Record(Boundary),
 }
 
@@ -31,8 +33,8 @@ impl Marker {
         }
         match scan(bytes) {
             Scan::Name { start, mid, mid_sld } => Ok(match self {
-                Self::Sni => (Some(start), false),
-                Self::MidSni => (Some(mid), mid_sld.is_some_and(|at| at != mid)),
+                Self::Sni | Self::FirstSni => (Some(start), false),
+                Self::MidSni | Self::FirstMidSni => (Some(mid), mid_sld.is_some_and(|at| at != mid)),
                 Self::MidSld | Self::FirstMidSld => (mid_sld, false),
                 Self::Tls | Self::Record(_) => unreachable!(),
             }),
@@ -56,6 +58,8 @@ impl FromStr for Split {
             "tlsrec:mid-sld" => Some(Marker::Record(Boundary::MidSld)),
             "split:tls" => Some(Marker::Tls),
             "split:sni" => Some(Marker::Sni),
+            "split:1,sni" => Some(Marker::FirstSni),
+            "split:1,mid-sni" => Some(Marker::FirstMidSni),
             "split:1,mid-sld" => Some(Marker::FirstMidSld),
             "split:mid-sld" => Some(Marker::MidSld),
             "split:mid-sni" => Some(Marker::MidSni),
@@ -123,7 +127,7 @@ impl Split {
     // A dynamic plan applies atomically. Never emit a lone first-byte cut
     // when the second boundary could not be resolved.
     pub(super) fn cuts(&self, at: usize) -> impl Iterator<Item = usize> {
-        (self.1 == Some(Marker::FirstMidSld)).then_some(1).into_iter().chain([at])
+        matches!(self.1, Some(Marker::FirstMidSld | Marker::FirstSni | Marker::FirstMidSni)).then_some(1).into_iter().chain([at])
     }
     pub(super) fn dynamic(&self) -> bool { self.1.is_some() }
     pub(super) fn points(&self) -> &[usize] { &self.0 }
@@ -355,6 +359,24 @@ mod tests {
     }
 
     #[test]
+    fn combined_name_cuts_are_atomic() {
+        let hello = crate::tls::fixture();
+        for (plan, at) in [("split:1,sni", 67), ("split:1,mid-sni", 72)] {
+            let rule = plan.parse::<Split>().unwrap();
+            assert_eq!(rule.to_string(), plan);
+            for n in 1..hello.len() {
+                let mut dst = Sink::default();
+                rule.forward(&mut hello[..n].chain(&hello[n..]), &mut dst).unwrap();
+                assert_eq!(dst.0, hello);
+                assert!(dst.1.starts_with(&[1, at]));
+            }
+            let mut plain = Sink::default();
+            rule.forward(&mut &b"plain"[..], &mut plain).unwrap();
+            assert_eq!(plain.1, [5]);
+        }
+    }
+
+    #[test]
     fn combined_sld_cuts_are_atomic() {
         let plan: Split = "split:1,mid-sld".parse().unwrap();
         let mut hello = crate::tls::fixture();
@@ -430,6 +452,8 @@ impl std::fmt::Display for Split {
                 Marker::Record(Boundary::MidSld) => "tlsrec:mid-sld",
                 Marker::Tls => "split:tls",
                 Marker::Sni => "split:sni",
+                Marker::FirstSni => "split:1,sni",
+                Marker::FirstMidSni => "split:1,mid-sni",
                 Marker::FirstMidSld => "split:1,mid-sld",
                 Marker::MidSld => "split:mid-sld",
                 Marker::MidSni => "split:mid-sni",

@@ -56,10 +56,12 @@ def main(exe):
                        check=True, timeout=20, stderr=subprocess.PIPE)
         server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server.load_cert_chain(cert, key)
-        for position, delta in [("1+s", 1), ("3+s", 3), ("mid-sni", 6), ("mid-sld", 5)]:
-            mode = f"tlsrec:{position}"
+        modes = [("tlsrec:1+s", 1), ("tlsrec:3+s", 3), ("tlsrec:mid-sni", 6),
+                 ("tlsrec:mid-sld", 5), ("split:1,sni", None), ("split:1,mid-sni", None)]
+        for mode, delta in modes:
             with proxy(exe, mode) as port:
-                check_wire(port, delta)
+                if delta is not None:
+                    check_wire(port, delta)
                 for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
                     ctx = ssl.create_default_context(cafile=str(cert))
                     ctx.minimum_version = ctx.maximum_version = version

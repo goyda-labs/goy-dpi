@@ -90,6 +90,16 @@ impl Policy {
         self
     }
 
+    /// Opt in only when the verified SNI hook is available.
+    pub fn adaptive_early_packet(mut self) -> Self {
+        self.selector = Some(Arc::new(if self.sni_hook.is_some() && matches!(self.packet, Some(Hook::Verified(_))) {
+            Selector::early_packet_sni()
+        } else {
+            Selector::default()
+        }));
+        self
+    }
+
     pub fn with_packet_hook(mut self, hook: PacketHook) -> Self {
         self.packet = Some(Hook::Legacy(hook));
         self

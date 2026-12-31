@@ -38,11 +38,18 @@ struct Entry {
 }
 
 #[derive(Default)]
-pub(crate) struct Selector(Mutex<HashMap<String, Entry>>);
+pub(crate) struct Selector {
+    entries: Mutex<HashMap<String, Entry>>,
+    early_sni: bool,
+}
 
 impl Selector {
+    pub fn early_packet_sni() -> Self {
+        Self { early_sni: true, ..Self::default() }
+    }
+
     pub fn choose(&self, host: &str) -> Mode {
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.entries.lock().unwrap();
         if let Some(entry) = table.get(host) {
             if entry.when.elapsed() < Duration::from_secs(900) {
                 return entry.mode;
@@ -52,7 +59,17 @@ impl Selector {
         Mode::Direct
     }
     pub fn reset_packet(&self, host: &str) {
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.entries.lock().unwrap();
+        if self.early_sni {
+            if let Some(entry) = table.get_mut(host) {
+                if entry.mode == Mode::PacketSni {
+                    entry.mode = Mode::Sni;
+                    entry.confirmed = false;
+                    entry.when = Instant::now();
+                    return;
+                }
+            }
+        }
         if table
             .get(host)
             .is_some_and(|entry| matches!(entry.mode, Mode::Packet | Mode::PacketSni))
@@ -86,7 +103,7 @@ impl Selector {
         if !missed && !success && !received.is_empty() && !alert {
             return;
         }
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.entries.lock().unwrap();
         let mut existing = table.get_mut(host);
         if existing.as_ref().map_or(Mode::Direct, |v| v.mode) != mode {
             return;
@@ -111,6 +128,9 @@ impl Selector {
             mode
         } else {
             match mode {
+                Mode::Direct if sni && packet && self.early_sni => Mode::PacketSni,
+                Mode::PacketSni if self.early_sni && sni => Mode::Sni,
+                Mode::PacketSni if self.early_sni => Mode::Split1,
                 Mode::Direct if sni => Mode::Sni,
                 Mode::Sni if name == Name::DistinctSld => Mode::MidSld,
                 Mode::MidSld => Mode::FirstMidSld,
@@ -119,7 +139,7 @@ impl Selector {
                 Mode::Direct | Mode::RecordThree => Mode::Split1,
                 Mode::Split1 => Mode::Split2,
                 Mode::Split2 if packet => Mode::Packet,
-                Mode::Packet if sni => Mode::PacketSni,
+                Mode::Packet if sni && !self.early_sni => Mode::PacketSni,
                 _ => Mode::Direct,
             }
         };
@@ -248,6 +268,30 @@ mod tests {
         s.update(host, Mode::Direct, false, &hello, &[], Name::Present);
         assert_eq!(s.choose(host), Mode::Sni);
     }
+    #[test]
+    fn early_packet_is_tried_once_and_only_with_name_and_driver() {
+        let data = crate::tls::fixture();
+        for (packet, name, next) in [
+            (true, Name::Missing, Mode::Split1),
+            (false, Name::Present, Mode::Sni),
+        ] {
+            let s = Selector::early_packet_sni();
+            s.update("h", Mode::Direct, packet, &data, &[], name);
+            assert_eq!(s.choose("h"), next);
+        }
+        let s = Selector::early_packet_sni();
+        s.update("other", Mode::Direct, true, &data, &[], Name::Present);
+        s.reset_packet("other");
+        assert_eq!(s.choose("other"), Mode::Sni);
+        for mode in [Mode::Direct, Mode::PacketSni, Mode::Sni, Mode::MidSld,
+                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree,
+                     Mode::Split1, Mode::Split2, Mode::Packet] {
+            assert_eq!(s.choose("h"), mode);
+            s.update("h", mode, true, &data, &[], Name::DistinctSld);
+        }
+        assert_eq!(s.choose("h"), Mode::Direct);
+    }
+
     #[test]
     fn adaptive_packet_sni_requires_observed_name() {
         let s = Selector::default();

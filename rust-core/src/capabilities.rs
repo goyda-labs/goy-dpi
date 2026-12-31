@@ -8,6 +8,8 @@ const MODES: &[(&str, &str)] = &[
     ("split:sni", "split:sni"),
     ("split:mid-sni", "split:mid-sni"),
     ("split:mid-sld", "split:mid-sld"),
+    ("split:1,sni", "split:1,sni"),
+    ("split:1,mid-sni", "split:1,mid-sni"),
     ("split:1,mid-sld", "split:1,mid-sld"),
     ("tlsrec:1+s", "tlsrec:1+s"),
     ("tlsrec:3+s", "tlsrec:3+s"),
@@ -18,6 +20,7 @@ const MODES: &[(&str, &str)] = &[
     ("auto", "auto"),
     ("packet", "packet"),
     ("packet-sni", "packet-sni"),
+    ("auto-packet-fast", "auto-packet-fast"),
     ("auto-packet", "auto-packet"),
 ];
 

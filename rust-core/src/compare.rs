@@ -332,6 +332,39 @@ pub fn run(install: bool, strategies: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Sequential HEAD attempts with a fresh selector per site and mode.
+/// Exclude DNS and setup, include curl startup and all failed attempts.
+pub fn cold() -> io::Result<()> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    let _lease = crate::divert::selftest(false)?;
+    let packet = crate::packet_policy(Policy::default())?;
+    println!("site,mode,attempt,strategy,sent,http,exit,elapsed_ms,status");
+    for host in SITES {
+        let Some(ip) = address(host) else {
+            println!("{host},,,,,,,,dns-error");
+            continue;
+        };
+        for (mode, policy) in [
+            ("auto-packet-fast", packet.clone().adaptive_early_packet()),
+            ("auto-packet", packet.clone().adaptive()),
+            ("auto", Policy::default().adaptive()),
+        ] {
+            let start = Instant::now();
+            let mut seen = Vec::new();
+            for attempt in 1..=10 {
+                let sample = request(host, ip, &policy, false)?;
+                println!("{host},{mode},{attempt},{},{},{},{},{},{}", sample.strategy,
+                    sample.sent, sample.code, sample.exit, start.elapsed().as_millis(), sample.status());
+                if sample.status() == "ok" || seen.contains(&sample.strategy) {
+                    break;
+                }
+                seen.push(sample.strategy);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
