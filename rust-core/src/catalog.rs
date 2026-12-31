@@ -64,12 +64,12 @@ fn compile(words: &[&str], allow_marker: bool) -> Result<(&'static str, String),
         }
     };
     if allow_marker && matches!(kind, "zapret" | "zapret2") {
-        match positions.as_str() {
-            "midsld" => return Ok((kind, "split:mid-sld".to_owned())),
-            "1,5,midsld" => return Ok((kind, "split:1,5,mid-sld".to_owned())),
-            "5,midsld" => return Ok((kind, "split:5,mid-sld".to_owned())),
-            "1,midsld" => return Ok((kind, "split:1,mid-sld".to_owned())),
-            _ => {}
+        if positions == "midsld" {
+            return Ok((kind, "split:mid-sld".to_owned()));
+        }
+        if let Some(head) = positions.strip_suffix(",midsld") {
+            let plan = format!("split:{head},mid-sld").parse::<Split>()?;
+            return Ok((kind, plan.to_string()));
         }
     }
     if !positions.split(',').all(number) {

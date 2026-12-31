@@ -34,7 +34,10 @@ async fn candidate(
     data: &[u8],
     counters: Option<&Counters>,
 ) -> io::Result<TcpStream> {
-    let _slot = SLOTS.try_acquire().map_err(|_| io::ErrorKind::WouldBlock)?;
+    // Queue short bursts without exceeding the process-wide socket budget.
+    let _slot = timeout(Duration::from_millis(1500), SLOTS.acquire())
+        .await?
+        .map_err(|_| io::ErrorKind::Interrupted)?;
     let socket = TcpStream::connect(addr).await?.into_std()?;
     let (tx, rx) = std::sync::mpsc::channel();
     let (socket, guard) =
@@ -66,6 +69,7 @@ pub(super) struct Start {
     pub sent: Prefix,
     pub packet: bool,
     pub expired: bool,
+    pub failed: bool,
     pub response: Option<Instant>,
 }
 
@@ -98,30 +102,53 @@ pub(super) async fn start(
         sent,
         packet: false,
         expired: false,
+        failed: false,
         response: None,
     };
     let addr = upstream.peer_addr()?;
     let mut other = [0];
+    let expedite = tokio::sync::Notify::new();
     let reserve = async {
-        tokio::time::sleep(delay).await;
-        match candidate(addr, hook, &buf, counters).await {
-            Ok(s) => s,
-            Err(_) => std::future::pending().await,
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {},
+            _ = expedite.notified() => {},
         }
+        candidate(addr, hook, &buf, counters).await
     };
-    tokio::select! {
-        biased;
-        read = upstream.peek(&mut byte) => {
-            if matches!(read, Ok(1)) {
-                result.response = Some(Instant::now());
+    let deadline = tokio::time::sleep(Duration::from_secs(12));
+    tokio::pin!(reserve, deadline);
+    let mut backup_failed = false;
+    loop {
+        tokio::select! {
+            biased;
+            _ = client.peek(&mut other) => break,
+            read = upstream.peek(&mut byte), if !result.failed => {
+                if matches!(read, Ok(1)) {
+                    result.response = Some(Instant::now());
+                    break;
+                }
+                // EOF and reset are not winning responses. Keep an in-flight
+                // candidate alive, or wake it if still in its delay period.
+                result.failed = true;
+                expedite.notify_one();
+            },
+            next = &mut reserve, if !backup_failed => match next {
+                Ok(stream) => {
+                    *upstream = stream;
+                    result.failed = false;
+                    result.packet = true;
+                    break;
+                }
+                Err(_) => backup_failed = true,
+            },
+            _ = &mut deadline => {
+                result.expired = !result.failed;
+                break;
             }
-        },
-        _ = client.peek(&mut other) => {},
-        next = reserve => {
-            *upstream = next;
-            result.packet = true;
         }
-        _ = tokio::time::sleep(Duration::from_secs(12)) => result.expired = true,
+        if result.failed && backup_failed {
+            break;
+        }
     }
     Ok(Some(result))
 }

@@ -486,11 +486,14 @@ async fn relay(
                 }
                 _ => None,
             };
-            if let Some(race::Start { expired: true, sent, .. }) = start {
-                let mut received = auto::Prefix::default();
-                received.cold_timeout = true;
-                return Ok((sent, received));
-            }
+            let start = match start {
+                Some(first) if first.failed || first.expired => {
+                    let mut received = auto::Prefix::default();
+                    received.cold_timeout = first.expired;
+                    return Ok((first.sent, received));
+                }
+                other => other,
+            };
             packet_won = start.as_ref().is_some_and(|first| first.packet);
             if packet_won {
                 if let Some(test) = &mut probe {

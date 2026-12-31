@@ -82,7 +82,7 @@ def main():
         arch = info.get("arch")
         if not isinstance(arch,str) or not re.fullmatch("[a-z0-9_]{1,24}",arch):
             raise CheckError("capability_arch")
-        modes = dict.fromkeys(("direct","split:numeric","split:tls","split:sni","split:mid-sni","split:mid-sld","split:1,5,sni","split:5,sni","split:1,5,mid-sni","split:5,mid-sni","split:1,5,mid-sld","split:5,mid-sld","split:1,sni","split:1,mid-sni","split:1,mid-sld","tlsrec:numeric+s","tlsrec:1+s","tlsrec:3+s","tlsrec:mid-sni","tlsrec:mid-sld","auto"),"compiled")
+        modes = dict.fromkeys(("direct","split:numeric,sni","split:numeric,mid-sni","split:numeric,mid-sld","split:numeric","split:tls","split:sni","split:mid-sni","split:mid-sld","split:1,5,sni","split:5,sni","split:1,5,mid-sni","split:5,mid-sni","split:1,5,mid-sld","split:5,mid-sld","split:1,sni","split:1,mid-sni","split:1,mid-sld","tlsrec:numeric+s","tlsrec:1+s","tlsrec:3+s","tlsrec:mid-sni","tlsrec:mid-sld","auto"),"compiled")
         driver = "driver_unverified" if (system, arch)==("windows","x86_64") else "platform_limited"
         modes.update(dict.fromkeys(("packet","packet-sni","auto-packet","auto-packet-fast","auto-packet-race","disorder:1","disorder:1/torst/tlsrec:1+s"),driver))
         expected = dict(schema=1,version=VERSION,os=system,arch=arch,plans=modes,
@@ -92,7 +92,7 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             profile = Path(tmp)/"candidate.profile"
             for mode,status in modes.items():
-                plan = {"split:numeric": "split:1,2", "tlsrec:numeric+s": "tlsrec:2+s"}.get(mode, mode)
+                plan = mode.replace("split:numeric", "split:1,2").replace("tlsrec:numeric+s", "tlsrec:2+s")
                 profile.write_text(f"version=1\nport=0\nplan={plan}\nmax_sessions=128\n",encoding="utf-8")
                 run([exe,"check-profile",profile],None if status=="platform_limited" else "OK",
                     negative=status=="platform_limited")

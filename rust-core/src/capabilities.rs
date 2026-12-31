@@ -3,6 +3,9 @@ use crate::ServeConfig;
 
 const MODES: &[(&str, &str)] = &[
     ("direct", "direct"),
+    ("split:numeric,sni", "split:2,7,11,24,sni"),
+    ("split:numeric,mid-sni", "split:2,7,11,24,mid-sni"),
+    ("split:numeric,mid-sld", "split:2,7,11,24,mid-sld"),
     ("split:numeric", "split:1,2"),
     ("split:tls", "split:tls"),
     ("split:sni", "split:sni"),

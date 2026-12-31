@@ -420,6 +420,7 @@ mod tests {
             "split:sni",
             "split:mid-sni",
             "split:mid-sld",
+            "split:2,7,11,24,mid-sld",
             "split:1,5,sni",
             "split:5,sni",
             "split:1,5,mid-sni",

@@ -214,7 +214,7 @@ with tempfile.TemporaryDirectory() as tmp:
     db = Path(tmp) / "db"
     commands = ["nfqws --dpi-desync=multisplit --dpi-desync-split-pos=midsld",
                 "nfqws2 --lua-desync=multisplit:pos=midsld"]
-    for positions, native in [("midsld", "split:mid-sld"), ("1,midsld", "split:1,mid-sld"), ("1,5,midsld", "split:1,5,mid-sld")]:
+    for positions, native in [("midsld", "split:mid-sld"), ("1,midsld", "split:1,mid-sld"), ("1,5,midsld", "split:1,5,mid-sld"), ("2,7,11,24,midsld", "split:2,7,11,24,mid-sld")]:
         variants = [cmd.replace("midsld", positions) for cmd in commands]
         path.write_text("\n".join(variants), encoding="utf-8")
         assert report(path)["total"]["accepted"] == 0
