@@ -19,14 +19,20 @@ fn vector<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 /// Byte range of the plaintext host_name, relative to the TLS record header.
 /// Fragmented, encrypted, ambiguous or malformed names have no usable position.
 pub fn sni(data: &[u8]) -> Option<Range<usize>> {
-    parse_name(data, false)
+    parse_fields(data, false).map(|fields| fields.name)
 }
 
 pub(crate) fn fresh_name(data: &[u8]) -> Option<Range<usize>> {
-    parse_name(data, true)
+    parse_fields(data, true).map(|fields| fields.name)
 }
 
-fn parse_name(data: &[u8], fresh: bool) -> Option<Range<usize>> {
+struct Fields {
+    name: Range<usize>,
+    suites: usize,
+    extensions: usize,
+}
+
+fn parse_fields(data: &[u8], fresh: bool) -> Option<Fields> {
     if !crate::auto::hello(data, 1) {
         return None;
     }
@@ -49,6 +55,7 @@ fn parse_name(data: &[u8], fresh: bool) -> Option<Range<usize>> {
         return None;
     }
     take(&mut body, id)?;
+    let suites_at = 9 + len - missing - body.len();
     let suites = vector(&mut body)?;
     if suites.is_empty() || suites.len() % 2 != 0 {
         return None;
@@ -58,6 +65,7 @@ fn parse_name(data: &[u8], fresh: bool) -> Option<Range<usize>> {
         return None;
     }
     take(&mut body, methods)?;
+    let extensions_at = 9 + len - missing - body.len();
     let ext_len = word(&mut body)?;
     if ext_len != body.len() + missing {
         return None;
@@ -112,7 +120,11 @@ fn parse_name(data: &[u8], fresh: bool) -> Option<Range<usize>> {
             return None;
         }
         let offset = name.as_ptr() as usize - data.as_ptr() as usize;
-        found = Some(offset..offset + name.len());
+        found = Some(Fields {
+            name: offset..offset + name.len(),
+            suites: suites_at,
+            extensions: extensions_at,
+        });
     }
     found
 }
@@ -129,6 +141,8 @@ pub(crate) enum Boundary {
     SniList,
     ExtensionLength,
     ExtensionStart,
+    Suites,
+    Extensions,
     FirstDot,
     FirstLabel,
     MidFirstLabel,
@@ -161,15 +175,18 @@ pub(crate) fn record_boundary(data: &[u8], position: Boundary) -> Result<Option<
     if size + 9 != end {
         return Ok(None);
     }
-    Ok(sni(&data[..end]).and_then(|name| {
+    Ok(parse_fields(&data[..end], false).and_then(|fields| {
+        let name = fields.name;
         let delta = match position {
-            // parse_name validated the extension header and the single HostName entry.
+            // parse_fields validated the extension header and the single HostName entry.
             Boundary::SniStart => return Some(name.start),
             Boundary::SniLength => return name.start.checked_sub(2).filter(|&at| at > 5),
             Boundary::SniType => return name.start.checked_sub(3).filter(|&at| at > 5),
             Boundary::SniList => return name.start.checked_sub(5).filter(|&at| at > 5),
             Boundary::ExtensionLength => return name.start.checked_sub(7).filter(|&at| at > 5),
             Boundary::ExtensionStart => return name.start.checked_sub(9).filter(|&at| at > 5),
+            Boundary::Suites => return Some(fields.suites),
+            Boundary::Extensions => return Some(fields.extensions),
             Boundary::Offset(n) => n,
             Boundary::FromEnd(n) => name.len().checked_sub(n)?,
             Boundary::MidFirstLabel | Boundary::FirstTail => {

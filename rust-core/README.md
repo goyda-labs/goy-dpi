@@ -416,6 +416,13 @@ tlsrec:sni-type начинает вторую запись с байта тип�
 0, −2, −3, −5, −7 и −9 байтов. Все шесть позиций требуют разобранного
 ClientHello с открытым SNI. В автовыборе следуют за tlsrec:3+s при наличии точки в имени.
 
+tlsrec:suites и tlsrec:extensions начинают вторую запись с поля длины
+списка наборов шифров или списка всех расширений ClientHello соответственно.
+Это границы полей переменной структуры. Парсер учитывает длины идентификатора
+сессии, списка наборов шифров и способов сжатия. Содержимое списков остаётся
+прежним. Как и для позиций SNI, нужен полный ClientHello с открытым именем
+в одной записи. В автовыборе эти два шага идут после tlsrec:extension-start.
+
 План tlsrec:end-N оставляет N последних байт имени во второй записи
 (1–252). tlsrec:last-dot выбирает позицию перед последней точкой,
 tlsrec:last-label — сразу после неё. Для a.example.org вторая часть
@@ -479,7 +486,7 @@ first-tail при длине первой метки 3 или от 5 байто�
 **auto** проверяет начало TLS на TCP/443 и ищет SNI в начале потока ClientHello без задержки прямой передачи.
 После ClientHello фатальный TLS Alert переключает стратегию для следующего
 соединения (direct → split:mid-sni → split:mid-sld →
-split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:extension-length → tlsrec:extension-start → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
+split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:extension-length → tlsrec:extension-start → tlsrec:suites → tlsrec:extensions → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
 динамические позиции. Для имени без точки позиции по меткам пропускаются. Середина первой метки
 пропускается при совпадении со смещением 1 или 3. Середина метки из одного
 байта пропускается. Обе пробы mid-sld добавляются после неудачи mid-sni,
@@ -528,6 +535,7 @@ Rust открывает фильтр на исходящий поток само
     python tests/race_tls.py goydpi-core.exe
     python tests/race_load.py goydpi-core.exe
     python tests/race_shared.py goydpi-core.exe
+    python tests/race_after_reply.py goydpi-core.exe
     python tests/race_expiry.py goydpi-core.exe
     python tests/race_parallel_expiry.py goydpi-core.exe
     python tests/race_parallel_expiry.py goydpi-core.exe --late-close
@@ -616,6 +624,16 @@ direct, сброс резерва, сброс обеих сторон и оче�
 Для каждой серии используется новый процесс, затем повтор в том же процессе.
 При двойном сбросе ожидается отказ первой попытки и успех после восстановления.
 Проверяются сертификат, эхо 8192 байт и число подтверждений WinDivert.
+
+Для запоминания победителя холодной гонки после ClientHello ядро проверяет
+продолжение потока от клиента. Достаточно начала записи Handshake или
+Application Data (заголовок и первый байт), допускается один предшествующий
+ChangeCipherSpec. Одиночный ChangeCipherSpec, Alert или закрытие без продолжения
+не подтверждают выбор. Это эвристика, она не подтверждает завершение TLS или
+проверку сертификата. В race_after_reply.py клиент отменяет direct или резерв
+после 6 байтов ответа, после полного ServerHello либо после отправки
+ChangeCipherSpec. В каждом случае контрольный direct остаётся открытым
+без ответа, а клиент проверяет сертификат и эхо через новый резерв.
 
 В race_shared.py восемь клиентов одновременно запрашивают localhost:443
 через SOCKS5 по имени. Все используют один ключ кэша. При отмене клиентом

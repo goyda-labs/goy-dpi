@@ -29,7 +29,13 @@ def pair(port):
 def check_wire(port, delta):
     host, offset = delta if isinstance(delta, tuple) else ("a.example.org", delta)
     data = hello(host)
-    boundary = data.index(host.encode()) + offset
+    if offset in ("suites", "extensions"):
+        boundary = 44 + data[43]
+        if offset == "extensions":
+            boundary += 2 + int.from_bytes(data[boundary:boundary+2], "big")
+            boundary += 1 + data[boundary]
+    else:
+        boundary = data.index(host.encode()) + offset
     with pair(port) as (client, peer):
         client.sendall(data)
         client.shutdown(socket.SHUT_WR)
@@ -59,6 +65,7 @@ def main(exe):
         server.load_cert_chain(cert, key)
         modes = [("tlsrec:1+s", 1), ("tlsrec:2+s", 2), ("tlsrec:8+s", 8), ("tlsrec:3+s", 3), ("tlsrec:mid-sni", 6),
                  ("tlsrec:sni-start", 0), ("tlsrec:sni-length", -2), ("tlsrec:sni-type", -3), ("tlsrec:sni-list", -5),
+                 ("tlsrec:suites", "suites"), ("tlsrec:extensions", "extensions"),
                  ("tlsrec:extension-length", -7), ("tlsrec:extension-start", -9),
                  ("tlsrec:first-tail", ("alpha.example.test", 4)), ("tlsrec:last-head", ("alpha.example.test", 15)),
                  ("tlsrec:sld-head", 3), ("tlsrec:sld-tail", 8), ("tlsrec:mid-first-label", ("test.example.org", 2)), ("tlsrec:mid-last-label", 11), ("tlsrec:first-dot", 1), ("tlsrec:first-label", 2), ("tlsrec:end-2", 11), ("tlsrec:last-dot", 9), ("tlsrec:last-label", 10),

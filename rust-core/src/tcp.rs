@@ -457,6 +457,8 @@ mod tests {
             "tlsrec:sni-list",
             "tlsrec:extension-length",
             "tlsrec:extension-start",
+            "tlsrec:suites",
+            "tlsrec:extensions",
             "tlsrec:first-dot",
             "tlsrec:last-dot",
             "tlsrec:mid-first-label",

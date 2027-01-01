@@ -18,6 +18,13 @@ use tokio::{
 
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
+// Skip one compatibility ChangeCipherSpec before checking for progress. This is
+// evidence of client progress, not verification of the full TLS handshake.
+pub(super) fn client_continued(prefix: &[u8]) -> bool {
+    let prefix = prefix.strip_prefix(&[20, 3, 3, 0, 1, 1]).unwrap_or(prefix);
+    matches!(prefix, [22 | 23, 3, 0..=3, hi, lo, _, ..] if *hi != 0 || *lo != 0)
+}
+
 fn eligible(buf: &[u8]) -> bool {
     buf.len() >= 9
         && buf.len() == 5 + usize::from(u16::from_be_bytes([buf[3], buf[4]]))
@@ -159,6 +166,27 @@ pub(super) async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancelled_or_rejected_server_reply_does_not_confirm_a_race() {
+        for kind in [22, 23] {
+            let frame = [kind, 3, 3, 0, 1, 1];
+            for len in 0..frame.len() {
+                assert!(!client_continued(&frame[..len]));
+            }
+            assert!(client_continued(&frame));
+        }
+        let data = [20, 3, 3, 0, 1, 1, 23, 3, 3, 0, 20, 42];
+        for split in 0..data.len() {
+            let mut observed = Prefix::default();
+            observed.record(&data[..split], &mut false);
+            assert!(!client_continued(observed.continuation()));
+            observed.record(&data[split..], &mut false);
+            assert!(client_continued(observed.continuation()));
+        }
+        assert!(!client_continued(&[21, 3, 3, 0, 2, 2]));
+        assert!(!client_continued(&[22, 3, 3, 0, 0, 1]));
+    }
+
     #[test]
     fn only_a_single_fresh_named_record_is_eligible() {
         let data = tls::fixture();

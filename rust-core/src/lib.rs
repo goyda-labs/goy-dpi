@@ -405,6 +405,8 @@ async fn relay(
             Mode::SniList => "tlsrec:sni-list".parse().unwrap(),
             Mode::ExtensionLength => "tlsrec:extension-length".parse().unwrap(),
             Mode::ExtensionStart => "tlsrec:extension-start".parse().unwrap(),
+            Mode::Suites => "tlsrec:suites".parse().unwrap(),
+            Mode::Extensions => "tlsrec:extensions".parse().unwrap(),
             Mode::FirstDot => "tlsrec:first-dot".parse().unwrap(),
             Mode::MidFirstLabel => "tlsrec:mid-first-label".parse().unwrap(),
             Mode::SldHead => "tlsrec:sld-head".parse().unwrap(),
@@ -469,6 +471,8 @@ async fn relay(
                 Mode::SniList => "tlsrec:sni-list",
                 Mode::ExtensionLength => "tlsrec:extension-length",
                 Mode::ExtensionStart => "tlsrec:extension-start",
+                Mode::Suites => "tlsrec:suites",
+                Mode::Extensions => "tlsrec:extensions",
                 Mode::FirstDot => "tlsrec:first-dot",
                 Mode::MidFirstLabel => "tlsrec:mid-first-label",
                 Mode::SldHead => "tlsrec:sld-head",
@@ -493,6 +497,7 @@ async fn relay(
         }
         let mut retried = false;
         let mut packet_won = false;
+        let mut unconfirmed_reply = false;
         let result = async {
             reply(&mut client, 0, Some(upstream.local_addr()?)).await?;
             if fallback.is_some() && cached.is_none() {
@@ -539,6 +544,10 @@ async fn relay(
                     policy.counters.as_deref(),
                 ).await;
             if let Some(mut first) = start {
+                // start() consumed the entire ClientHello. A ServerHello alone
+                // says nothing about whether the client continued this race.
+                unconfirmed_reply = auto::hello(received.bytes(), 2)
+                    && !race::client_continued(sent.continuation());
                 received.first_at = first.response;
                 first.sent.input_ended |= sent.input_ended;
                 Ok::<_, io::Error>((first.sent, received))
@@ -572,6 +581,9 @@ async fn relay(
             }
         }
         if let Some(selector) = adaptive {
+            if unconfirmed_reply {
+                return Ok(());
+            }
             // Long-lived streams must not renew an expired race decision.
             if policy.race && expires.is_some_and(|end| std::time::Instant::now() >= end) {
                 return Ok(());

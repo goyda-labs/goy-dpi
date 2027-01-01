@@ -19,6 +19,8 @@ pub(crate) enum Mode {
     SniList,
     ExtensionLength,
     ExtensionStart,
+    Suites,
+    Extensions,
     FirstDot,
     FirstLabel,
     MidFirstLabel,
@@ -43,7 +45,7 @@ pub(crate) enum Name {
 
 impl Mode {
     pub(crate) fn needs_name(self) -> bool {
-        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::SniStart | Self::SniLength | Self::SniType | Self::SniList | Self::ExtensionLength | Self::ExtensionStart | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
+        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::SniStart | Self::SniLength | Self::SniType | Self::SniList | Self::ExtensionLength | Self::ExtensionStart | Self::Suites | Self::Extensions | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
     }
 }
 
@@ -231,7 +233,9 @@ impl Selector {
                 Mode::SniType => Mode::SniList,
                 Mode::SniList => Mode::ExtensionLength,
                 Mode::ExtensionLength => Mode::ExtensionStart,
-                Mode::ExtensionStart => Mode::FirstDot,
+                Mode::ExtensionStart => Mode::Suites,
+                Mode::Suites => Mode::Extensions,
+                Mode::Extensions => Mode::FirstDot,
                 Mode::FirstDot => Mode::FirstLabel,
                 // Offsets 1 and 3 have already been tried.
                 Mode::FirstLabel if matches!(name, Name::Dotted(n, _, _) if !matches!(n / 2, 0 | 1 | 3)) => Mode::MidFirstLabel,
@@ -292,7 +296,7 @@ pub(crate) fn hello(data: &[u8], kind: u8) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Prefix {
-    bytes: [u8; 6],
+    bytes: [u8; 12],
     len: usize,
     pub sni: bool,
     pub labels: Option<(usize, usize, bool)>,
@@ -306,6 +310,10 @@ pub(crate) struct Prefix {
 
 impl Prefix {
     pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len.min(6)]
+    }
+
+    pub fn continuation(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
 }
@@ -338,8 +346,14 @@ impl Prefix {
                 *scan_name = false;
             }
         }
-        if prefix.len < prefix.bytes.len() {
-            let take = n.min(prefix.bytes.len() - prefix.len);
+        // Retain a second header only after a possible compatibility CCS.
+        let limit = if prefix.bytes[0] == 20 || (prefix.len == 0 && buf.first() == Some(&20)) {
+            prefix.bytes.len()
+        } else {
+            6
+        };
+        if prefix.len < limit {
+            let take = n.min(limit - prefix.len);
             prefix.bytes[prefix.len..prefix.len + take].copy_from_slice(&buf[..take]);
             prefix.len += take;
         }
@@ -479,7 +493,7 @@ mod tests {
         s.reset_packet("other");
         assert_eq!(s.choose("other"), Mode::Sni);
         for mode in [Mode::Direct, Mode::PacketSni, Mode::Sni, Mode::MidSld,
-                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::FirstDot, Mode::FirstLabel,
+                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::FirstDot, Mode::FirstLabel,
                      Mode::MidFirstLabel, Mode::MidLastLabel, Mode::SldHead, Mode::SldTail, Mode::FirstTail, Mode::LastHead, Mode::Split1, Mode::Split2, Mode::Packet] {
             assert_eq!(s.choose("h"), mode);
             s.update("h", mode, true, &data, &[], if matches!(mode, Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel | Mode::SldTail | Mode::FirstTail) { Name::Dotted(5, 4, true) } else { Name::DistinctSld });
@@ -642,6 +656,8 @@ mod loopback {
         exercise_sld(false, Some(super::Mode::SniList));
         exercise_sld(false, Some(super::Mode::ExtensionLength));
         exercise_sld(false, Some(super::Mode::ExtensionStart));
+        exercise_sld(false, Some(super::Mode::Suites));
+        exercise_sld(false, Some(super::Mode::Extensions));
     }
 
     fn exercise_sld(edges: bool, stop: Option<super::Mode>) {
@@ -653,7 +669,7 @@ mod loopback {
         let selector = policy.selector.as_ref().unwrap();
         let mut modes = vec![
             Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld,
-            Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
+            Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
         ];
         if edges {
             modes.extend([Mode::SldHead, Mode::SldTail, Mode::LastHead]);
@@ -698,6 +714,8 @@ mod loopback {
                     Mode::SniList => Some(62),
                     Mode::ExtensionLength => Some(60),
                     Mode::ExtensionStart => Some(58),
+                    Mode::Suites => Some(44),
+                    Mode::Extensions => Some(50),
                     Mode::FirstDot => Some(if edges { 69 } else { 74 }),
                     Mode::FirstLabel => Some(if edges { 70 } else { 75 }),
                     Mode::SldHead => Some(71),

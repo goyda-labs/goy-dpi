@@ -31,6 +31,8 @@ const MODES: &[(&str, &str)] = &[
     ("tlsrec:sni-list", "tlsrec:sni-list"),
     ("tlsrec:extension-length", "tlsrec:extension-length"),
     ("tlsrec:extension-start", "tlsrec:extension-start"),
+    ("tlsrec:suites", "tlsrec:suites"),
+    ("tlsrec:extensions", "tlsrec:extensions"),
     ("tlsrec:first-dot", "tlsrec:first-dot"),
     ("tlsrec:last-dot", "tlsrec:last-dot"),
     ("tlsrec:mid-first-label", "tlsrec:mid-first-label"),
