@@ -409,8 +409,10 @@ SNI. Допустимы десятичные позиции 1–252 без ве�
 
 tlsrec:sni-start начинает вторую запись с первого байта имени,
 tlsrec:sni-length — с двухбайтового поля длины имени непосредственно перед ним.
-Обе позиции вычисляются только для разобранного ClientHello с открытым SNI.
-В автовыборе они следуют за tlsrec:3+s при наличии точки в имени.
+tlsrec:sni-type начинает вторую запись с байта типа имени, tlsrec:sni-list —
+с поля длины списка ServerNameList. Смещения от начала имени составляют
+соответственно 0, −2, −3 и −5 байтов. Все четыре позиции требуют разобранного
+ClientHello с открытым SNI. В автовыборе следуют за tlsrec:3+s при наличии точки в имени.
 
 План tlsrec:end-N оставляет N последних байт имени во второй записи
 (1–252). tlsrec:last-dot выбирает позицию перед последней точкой,
@@ -475,7 +477,7 @@ first-tail при длине первой метки 3 или от 5 байто�
 **auto** проверяет начало TLS на TCP/443 и ищет SNI в начале потока ClientHello без задержки прямой передачи.
 После ClientHello фатальный TLS Alert переключает стратегию для следующего
 соединения (direct → split:mid-sni → split:mid-sld →
-split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
+split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
 динамические позиции. Для имени без точки позиции по меткам пропускаются. Середина первой метки
 пропускается при совпадении со смещением 1 или 3. Середина метки из одного
 байта пропускается. Обе пробы mid-sld добавляются после неудачи mid-sni,
@@ -530,6 +532,10 @@ Rust открывает фильтр на исходящий поток само
     python tests/race_parallel_expiry.py goydpi-core.exe --late-close --reverse
     python tests/race_parallel_expiry.py goydpi-core.exe --mixed
     python tests/race_parallel_expiry.py goydpi-core.exe --mixed --reverse
+    python tests/race_parallel_expiry.py goydpi-core.exe --dual together
+    python tests/race_parallel_expiry.py goydpi-core.exe --dual reserve
+    python tests/race_parallel_expiry.py goydpi-core.exe --dual direct
+    python tests/race_parallel_expiry.py goydpi-core.exe --dual paired
 
 race_parallel_expiry.py удерживает восемь проверенных TLS-соединений
 дольше срока записи (по умолчанию 900 с). После закрытия старых потоков
@@ -546,6 +552,16 @@ race_parallel_expiry.py удерживает восемь проверенных
 разрешает оставшиеся четыре ответа с дополнительными задержками 20, 90,
 180 и 320 мс. Остальные старые соединения закрываются после контрольного
 повтора. Это задержки сервера в тесте loopback, а не измерения сети.
+
+С --dual четыре новых соединения успешно завершают TLS напрямую и четыре
+через резерв. У direct и reserve первой отвечает указанная группа, у together
+в каждой волне по два ответа обоих видов. При перекрывающихся попытках
+проверяется приоритет direct в кэше. Половина старых потоков закрывается
+между волнами. В отдельном варианте paired каждому запросу соответствуют
+два серверных сокета. Стенд сопоставляет их по ClientHello.random и разрешает
+ответы обеих сторон через общий барьер. Проверяет единственный обмен
+прикладными данными на пару и выбор на двух повторах. Барьер синхронизирует
+начало обработки, порядок доставки пакетов определяет ОС.
 
 В обратном сценарии --reverse первая попытка direct получает сброс.
 После успешного резерва открываются восемь packet-sni. По истечении кэша

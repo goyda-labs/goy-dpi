@@ -453,6 +453,8 @@ mod tests {
             "tlsrec:end-2",
             "tlsrec:sni-start",
             "tlsrec:sni-length",
+            "tlsrec:sni-type",
+            "tlsrec:sni-list",
             "tlsrec:first-dot",
             "tlsrec:last-dot",
             "tlsrec:mid-first-label",

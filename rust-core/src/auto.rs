@@ -15,6 +15,8 @@ pub(crate) enum Mode {
     RecordThree,
     SniStart,
     SniLength,
+    SniType,
+    SniList,
     FirstDot,
     FirstLabel,
     MidFirstLabel,
@@ -39,7 +41,7 @@ pub(crate) enum Name {
 
 impl Mode {
     pub(crate) fn needs_name(self) -> bool {
-        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::SniStart | Self::SniLength | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
+        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::SniStart | Self::SniLength | Self::SniType | Self::SniList | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
     }
 }
 
@@ -223,7 +225,9 @@ impl Selector {
                 Mode::RecordOne => Mode::RecordThree,
                 Mode::RecordThree if matches!(name, Name::Dotted(..)) => Mode::SniStart,
                 Mode::SniStart => Mode::SniLength,
-                Mode::SniLength => Mode::FirstDot,
+                Mode::SniLength => Mode::SniType,
+                Mode::SniType => Mode::SniList,
+                Mode::SniList => Mode::FirstDot,
                 Mode::FirstDot => Mode::FirstLabel,
                 // Offsets 1 and 3 have already been tried.
                 Mode::FirstLabel if matches!(name, Name::Dotted(n, _, _) if !matches!(n / 2, 0 | 1 | 3)) => Mode::MidFirstLabel,
@@ -471,7 +475,7 @@ mod tests {
         s.reset_packet("other");
         assert_eq!(s.choose("other"), Mode::Sni);
         for mode in [Mode::Direct, Mode::PacketSni, Mode::Sni, Mode::MidSld,
-                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::FirstDot, Mode::FirstLabel,
+                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::FirstDot, Mode::FirstLabel,
                      Mode::MidFirstLabel, Mode::MidLastLabel, Mode::SldHead, Mode::SldTail, Mode::FirstTail, Mode::LastHead, Mode::Split1, Mode::Split2, Mode::Packet] {
             assert_eq!(s.choose("h"), mode);
             s.update("h", mode, true, &data, &[], if matches!(mode, Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel | Mode::SldTail | Mode::FirstTail) { Name::Dotted(5, 4, true) } else { Name::DistinctSld });
@@ -630,6 +634,8 @@ mod loopback {
     fn auto_remembers_sni_field_boundaries() {
         exercise_sld(false, Some(super::Mode::SniStart));
         exercise_sld(false, Some(super::Mode::SniLength));
+        exercise_sld(false, Some(super::Mode::SniType));
+        exercise_sld(false, Some(super::Mode::SniList));
     }
 
     fn exercise_sld(edges: bool, stop: Option<super::Mode>) {
@@ -641,7 +647,7 @@ mod loopback {
         let selector = policy.selector.as_ref().unwrap();
         let mut modes = vec![
             Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld,
-            Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
+            Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
         ];
         if edges {
             modes.extend([Mode::SldHead, Mode::SldTail, Mode::LastHead]);
@@ -682,6 +688,8 @@ mod loopback {
                     Mode::RecordThree => Some(70),
                     Mode::SniStart => Some(67),
                     Mode::SniLength => Some(65),
+                    Mode::SniType => Some(64),
+                    Mode::SniList => Some(62),
                     Mode::FirstDot => Some(if edges { 69 } else { 74 }),
                     Mode::FirstLabel => Some(if edges { 70 } else { 75 }),
                     Mode::SldHead => Some(71),
