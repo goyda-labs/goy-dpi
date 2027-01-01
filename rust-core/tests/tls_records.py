@@ -71,7 +71,8 @@ def main(exe):
                        check=True, timeout=20, stderr=subprocess.PIPE)
         server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server.load_cert_chain(cert, key)
-        modes = [("tlsrec:1+s,3+s", [1, 3]), ("tlsrec:1+s,3+s,8+s", [1, 3, 8]),
+        modes = [("tlsrec:end-3,end-1", [10, 12]), ("tlsrec:end-8,end-3,end-1", [5, 10, 12]),
+                 ("tlsrec:1+s,3+s", [1, 3]), ("tlsrec:1+s,3+s,8+s", [1, 3, 8]),
                  ("tlsrec:1+s", 1), ("tlsrec:2+s", 2), ("tlsrec:8+s", 8), ("tlsrec:3+s", 3), ("tlsrec:mid-sni", 6),
                  ("tlsrec:sni-start", 0), ("tlsrec:sni-length", -2), ("tlsrec:sni-type", -3), ("tlsrec:sni-list", -5),
                  ("tlsrec:body-sni", 0), ("tlsrec:body-mid-sni", 6),

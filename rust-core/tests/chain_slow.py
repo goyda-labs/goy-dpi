@@ -16,7 +16,7 @@ from throughput import receive
 from torst_tls import peek_exact
 
 
-def run(exe, listener, server, ctx, cached, mixed=None, numeric=False):
+def run(exe, listener, server, ctx, cached, mixed=None, numeric=False, switch=False):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         path = Path(tmp) / "trace"
         logs = stack.enter_context(path.open("wb"))
@@ -46,7 +46,7 @@ def run(exe, listener, server, ctx, cached, mixed=None, numeric=False):
             assert receive(client, 12)[:4] == bytes([5, 0, 5, 0])
             return client, accept()
 
-        if cached:
+        def select_record():
             client, peer = pair()
             hello = first_flight(ctx)
             client.sendall(hello)
@@ -70,6 +70,11 @@ def run(exe, listener, server, ctx, cached, mixed=None, numeric=False):
             assert echo(peer, server) == 42
             job.result(timeout=5)
             time.sleep(0.35)
+
+        if cached:
+            select_record()
+        if switch:
+            return mixed(pair, pool, ctx, server, select_record, path)
         if mixed:
             return mixed(pair, pool, ctx, server, cached, path)
         for delay in (None, 5.2, 6.2):

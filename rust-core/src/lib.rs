@@ -437,6 +437,7 @@ async fn relay(
             Mode::RecordOne if cached.is_some() => Split::retry_record(policy.retry_offset),
             Mode::RecordOne => "tlsrec:1+s".parse().unwrap(),
             Mode::RecordMulti => "tlsrec:1+s,3+s".parse().unwrap(),
+            Mode::RecordTailMulti => "tlsrec:end-3,end-1".parse().unwrap(),
             Mode::RecordThree => "tlsrec:3+s".parse().unwrap(),
             Mode::SniStart => "tlsrec:sni-start".parse().unwrap(),
             Mode::SniLength => "tlsrec:sni-length".parse().unwrap(),
@@ -521,6 +522,7 @@ async fn relay(
                 Mode::RecordOne => "tlsrec:1+s",
                 Mode::RecordThree => "tlsrec:3+s",
                 Mode::RecordMulti => "tlsrec:1+s,3+s",
+                Mode::RecordTailMulti => "tlsrec:end-3,end-1",
                 Mode::SniStart => "tlsrec:sni-start",
                 Mode::SniLength => "tlsrec:sni-length",
                 Mode::SniType => "tlsrec:sni-type",
@@ -678,13 +680,14 @@ async fn relay(
                     }
                     return Ok(());
                 }
-                if !unconfirmed_reply && race::client_continued(sent.continuation()) {
-                    selector.learn_latency(&sent, &received);
-                    if matches!(mode, Mode::Direct | Mode::DirectRetry) && auto::hello(received.bytes(), 2) {
-                        if let Some(started) = sent.first_at {
-                            selector.confirm_direct(&key, expires, started);
-                            return Ok(());
+                if !unconfirmed_reply && matches!(mode, Mode::Direct | Mode::DirectRetry)
+                    && auto::hello(received.bytes(), 2) && race::client_continued(sent.continuation())
+                {
+                    if let Some(started) = sent.first_at {
+                        if selector.confirm_direct(&key, expires, started) {
+                            selector.learn_latency(&sent, &received);
                         }
+                        return Ok(());
                     }
                 }
             }
@@ -696,7 +699,9 @@ async fn relay(
                     _ => return Ok(()),
                 };
                 if success && race::client_continued(sent.continuation()) {
-                    selector.finish_chain(&key, mode, expires, offset, true);
+                    if selector.finish_chain(&key, mode, expires, offset, true) && !unconfirmed_reply {
+                        selector.learn_latency(&sent, &received);
+                    }
                 } else if !success && !sent.input_ended {
                     selector.finish_chain(&key, mode, expires, offset, false);
                 }

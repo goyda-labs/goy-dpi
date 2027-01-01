@@ -16,6 +16,7 @@ pub(crate) enum Mode {
     RecordOne,
     RecordThree,
     RecordMulti,
+    RecordTailMulti,
     SniStart,
     SniLength,
     SniType,
@@ -62,7 +63,7 @@ pub(crate) enum Name {
 
 impl Mode {
     pub(crate) fn needs_name(self) -> bool {
-        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::RecordMulti | Self::SniStart | Self::SniLength | Self::SniType | Self::SniList | Self::ExtensionLength | Self::ExtensionStart | Self::Suites | Self::Extensions | Self::SessionId | Self::Compression | Self::HelloBody | Self::BodySni | Self::BodyMidSni | Self::BodySniLength | Self::BodyExtensionStart | Self::BodySniList | Self::BodyExtensionLength | Self::BodySniType | Self::BodyExtensions | Self::BodySuites | Self::BodyCompression | Self::Random | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
+        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::RecordMulti | Self::RecordTailMulti | Self::SniStart | Self::SniLength | Self::SniType | Self::SniList | Self::ExtensionLength | Self::ExtensionStart | Self::Suites | Self::Extensions | Self::SessionId | Self::Compression | Self::HelloBody | Self::BodySni | Self::BodyMidSni | Self::BodySniLength | Self::BodyExtensionStart | Self::BodySniList | Self::BodyExtensionLength | Self::BodySniType | Self::BodyExtensions | Self::BodySuites | Self::BodyCompression | Self::Random | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
     }
 }
 
@@ -91,29 +92,30 @@ impl Selector {
     }
 
     // Only the generation which selected the packet stage may commit a result.
-    pub fn finish_chain(&self, host: &str, mode: Mode, expiry: Option<Instant>, offset: u8, success: bool) {
+    pub fn finish_chain(&self, host: &str, mode: Mode, expiry: Option<Instant>, offset: u8, success: bool) -> bool {
         let mut table = self.entries.lock().unwrap();
-        let Some(entry) = table.get_mut(host) else { return };
+        let Some(entry) = table.get_mut(host) else { return false };
         let end = entry.when + Duration::from_secs(900);
         let concurrent_hit = success && mode == Mode::Chain(offset)
             && entry.mode == Mode::ChainRetry(offset);
         if (!concurrent_hit && entry.mode != mode) || expiry != Some(end) || Instant::now() >= end {
-            return;
+            return false;
         }
         let next = if !success { Mode::Sni } else if offset == 0 { Mode::Packet } else { Mode::Chain(offset) };
         if success && mode == next && matches!(mode, Mode::Chain(_)) {
             entry.last_hit = Some(Instant::now());
             entry.mode = next;
             entry.confirmed = true;
-            return;
+            return true;
         }
         if success && entry.confirmed && entry.mode == next {
-            return;
+            return true;
         }
         entry.last_hit = None;
         entry.mode = next;
         entry.confirmed = success;
         entry.when = Instant::now();
+        success
     }
 
     // A group of simultaneous short deadlines counts as one failure. Only a
@@ -146,11 +148,11 @@ impl Selector {
 
     // A cold direct has no entry until the first result. A warm direct has
     // the same expiry as its pending retry. Never replace a different plan.
-    pub fn confirm_direct(&self, host: &str, expiry: Option<Instant>, started: Instant) {
+    pub fn confirm_direct(&self, host: &str, expiry: Option<Instant>, started: Instant) -> bool {
         let mut table = self.entries.lock().unwrap();
         let now = Instant::now();
         if !self.chain || !expiry.is_some_and(|end| end > now) {
-            return;
+            return false;
         }
         if let Some(entry) = table.get(host) {
             let cold_overlap = entry.mode == Mode::DirectRetry
@@ -158,12 +160,13 @@ impl Selector {
             if !matches!(entry.mode, Mode::Direct | Mode::DirectRetry)
                 || (!cold_overlap && expiry != Some(entry.when + Duration::from_secs(900)))
             {
-                return;
+                return false;
             }
         }
         Self::insert(&mut table, host, Entry {
             last_hit: Some(now), mode: Mode::Direct, confirmed: true, when: now,
         });
+        true
     }
 
     pub fn cold_limit(&self, connect: Duration) -> Duration {
@@ -347,7 +350,8 @@ impl Selector {
                 Mode::Sni | Mode::FirstMidSld => Mode::RecordOne,
                 Mode::RecordOne => Mode::RecordThree,
                 Mode::RecordThree if matches!(name, Name::Dotted(..)) => Mode::RecordMulti,
-                Mode::RecordMulti => Mode::SniStart,
+                Mode::RecordMulti => Mode::RecordTailMulti,
+                Mode::RecordTailMulti => Mode::SniStart,
                 Mode::SniStart => Mode::SniLength,
                 Mode::SniLength => Mode::SniType,
                 Mode::SniType => Mode::SniList,
@@ -677,7 +681,7 @@ mod tests {
         s.confirm_direct("h", first, Instant::now());
         let next = s.select_until("h").2;
         s.chain_timeout("h", Mode::Direct, next, Instant::now() + Duration::from_millis(1));
-        s.confirm_direct("h", original, old);
+        assert!(!s.confirm_direct("h", original, old));
         assert_eq!(s.choose("h"), Mode::DirectRetry);
         s.confirm_direct("h", next, Instant::now());
         assert_eq!(s.choose("h"), Mode::Direct);
@@ -800,7 +804,7 @@ mod tests {
         s.reset_packet("other");
         assert_eq!(s.choose("other"), Mode::Sni);
         for mode in [Mode::Direct, Mode::PacketSni, Mode::Sni, Mode::MidSld,
-                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::RecordMulti, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::BodySni, Mode::BodyMidSni, Mode::BodySniLength, Mode::BodyExtensionStart, Mode::BodySniList, Mode::BodyExtensionLength, Mode::BodySniType, Mode::BodyExtensions, Mode::BodySuites, Mode::BodyCompression, Mode::Random, Mode::FirstDot, Mode::FirstLabel,
+                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::RecordMulti, Mode::RecordTailMulti, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::BodySni, Mode::BodyMidSni, Mode::BodySniLength, Mode::BodyExtensionStart, Mode::BodySniList, Mode::BodyExtensionLength, Mode::BodySniType, Mode::BodyExtensions, Mode::BodySuites, Mode::BodyCompression, Mode::Random, Mode::FirstDot, Mode::FirstLabel,
                      Mode::MidFirstLabel, Mode::MidLastLabel, Mode::SldHead, Mode::SldTail, Mode::FirstTail, Mode::LastHead, Mode::Split1, Mode::Split2, Mode::Packet] {
             assert_eq!(s.choose("h"), mode);
             s.update("h", mode, true, &data, &[], if matches!(mode, Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel | Mode::SldTail | Mode::FirstTail) { Name::Dotted(5, 4, true) } else { Name::DistinctSld });
@@ -1003,6 +1007,7 @@ mod loopback {
         exercise_sld(false, Some(super::Mode::Compression));
         exercise_sld(false, Some(super::Mode::HelloBody));
         exercise_sld(false, Some(super::Mode::RecordMulti));
+        exercise_sld(false, Some(super::Mode::RecordTailMulti));
         exercise_sld(false, Some(super::Mode::BodySni));
         exercise_sld(false, Some(super::Mode::BodyMidSni));
         exercise_sld(false, Some(super::Mode::BodySniLength));
@@ -1025,7 +1030,7 @@ mod loopback {
         let selector = policy.selector.as_ref().unwrap();
         let mut modes = vec![
             Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld,
-            Mode::RecordOne, Mode::RecordThree, Mode::RecordMulti, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::BodySni, Mode::BodyMidSni, Mode::BodySniLength, Mode::BodyExtensionStart, Mode::BodySniList, Mode::BodyExtensionLength, Mode::BodySniType, Mode::BodyExtensions, Mode::BodySuites, Mode::BodyCompression, Mode::Random, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
+            Mode::RecordOne, Mode::RecordThree, Mode::RecordMulti, Mode::RecordTailMulti, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::BodySni, Mode::BodyMidSni, Mode::BodySniLength, Mode::BodyExtensionStart, Mode::BodySniList, Mode::BodyExtensionLength, Mode::BodySniType, Mode::BodyExtensions, Mode::BodySuites, Mode::BodyCompression, Mode::Random, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
         ];
         if edges {
             modes.retain(|&mode| mode != Mode::FirstLabel);
@@ -1065,6 +1070,7 @@ mod loopback {
                 if let Some(at) = match expected {
                     Mode::RecordOne => Some(68),
                     Mode::RecordThree | Mode::RecordMulti => Some(70),
+                    Mode::RecordTailMulti => Some(77),
                     Mode::SniStart => Some(67),
                     Mode::SniLength => Some(65),
                     Mode::SniType => Some(64),
@@ -1096,9 +1102,9 @@ mod loopback {
                     Mode::MidLastLabel => Some(76),
                     _ => None,
                 } {
-                    let extra = if expected == Mode::RecordMulti {
-                        assert_eq!(&actual[5..68], &data[5..68]);
-                        assert_eq!(&actual[73..75], &data[68..70]);
+                    let extra = if matches!(expected, Mode::RecordMulti | Mode::RecordTailMulti) {
+                        assert_eq!(&actual[5..at-2], &data[5..at-2]);
+                        assert_eq!(&actual[at+3..at+5], &data[at-2..at]);
                         10
                     } else if matches!(expected, Mode::BodySni | Mode::BodyMidSni | Mode::BodySniLength | Mode::BodyExtensionStart | Mode::BodySniList | Mode::BodyExtensionLength | Mode::BodySniType | Mode::BodyExtensions | Mode::BodySuites | Mode::BodyCompression) {
                         assert_eq!(&actual[3..5], &[0, 4]);
