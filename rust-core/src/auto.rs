@@ -17,6 +17,7 @@ pub(crate) enum Mode {
     RecordThree,
     RecordMulti,
     RecordTailMulti,
+    StartMidSni,
     SniStart,
     SniLength,
     SniType,
@@ -63,7 +64,7 @@ pub(crate) enum Name {
 
 impl Mode {
     pub(crate) fn needs_name(self) -> bool {
-        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::RecordMulti | Self::RecordTailMulti | Self::SniStart | Self::SniLength | Self::SniType | Self::SniList | Self::ExtensionLength | Self::ExtensionStart | Self::Suites | Self::Extensions | Self::SessionId | Self::Compression | Self::HelloBody | Self::BodySni | Self::BodyMidSni | Self::BodySniLength | Self::BodyExtensionStart | Self::BodySniList | Self::BodyExtensionLength | Self::BodySniType | Self::BodyExtensions | Self::BodySuites | Self::BodyCompression | Self::Random | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
+        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::RecordMulti | Self::RecordTailMulti | Self::StartMidSni | Self::SniStart | Self::SniLength | Self::SniType | Self::SniList | Self::ExtensionLength | Self::ExtensionStart | Self::Suites | Self::Extensions | Self::SessionId | Self::Compression | Self::HelloBody | Self::BodySni | Self::BodyMidSni | Self::BodySniLength | Self::BodyExtensionStart | Self::BodySniList | Self::BodyExtensionLength | Self::BodySniType | Self::BodyExtensions | Self::BodySuites | Self::BodyCompression | Self::Random | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
     }
 }
 
@@ -92,16 +93,16 @@ impl Selector {
     }
 
     // Only the generation which selected the packet stage may commit a result.
-    pub fn finish_chain(&self, host: &str, mode: Mode, expiry: Option<Instant>, offset: u8, success: bool) -> bool {
+    pub fn finish_chain(&self, host: &str, mode: Mode, expiry: Option<Instant>, stage: u8, success: bool) -> bool {
         let mut table = self.entries.lock().unwrap();
         let Some(entry) = table.get_mut(host) else { return false };
         let end = entry.when + Duration::from_secs(900);
-        let concurrent_hit = success && mode == Mode::Chain(offset)
-            && entry.mode == Mode::ChainRetry(offset);
+        let concurrent_hit = success && mode == Mode::Chain(stage)
+            && entry.mode == Mode::ChainRetry(stage);
         if (!concurrent_hit && entry.mode != mode) || expiry != Some(end) || Instant::now() >= end {
             return false;
         }
-        let next = if !success { Mode::Sni } else if offset == 0 { Mode::Packet } else { Mode::Chain(offset) };
+        let next = if !success { Mode::Sni } else if stage == 0 { Mode::Packet } else { Mode::Chain(stage) };
         if success && mode == next && matches!(mode, Mode::Chain(_)) {
             entry.last_hit = Some(Instant::now());
             entry.mode = next;
@@ -351,7 +352,8 @@ impl Selector {
                 Mode::RecordOne => Mode::RecordThree,
                 Mode::RecordThree if matches!(name, Name::Dotted(..)) => Mode::RecordMulti,
                 Mode::RecordMulti => Mode::RecordTailMulti,
-                Mode::RecordTailMulti => Mode::SniStart,
+                Mode::RecordTailMulti => Mode::StartMidSni,
+                Mode::StartMidSni => Mode::SniStart,
                 Mode::SniStart => Mode::SniLength,
                 Mode::SniLength => Mode::SniType,
                 Mode::SniType => Mode::SniList,
@@ -521,6 +523,10 @@ impl Prefix {
         &self.bytes[..self.len.min(6)]
     }
 
+    pub fn fatal_alert(&self) -> bool {
+        matches!(&self.bytes[..self.len], [21, 3, 0..=3, 0, 2, 2, _, ..])
+    }
+
     pub fn upload(watch_hello: bool) -> Self {
         Self {
             after_hello: watch_hello.then(AfterHello::default),
@@ -564,11 +570,12 @@ impl Prefix {
                 *scan_name = false;
             }
         }
-        // Retain a second header only after a possible compatibility CCS.
-        let limit = if prefix.bytes[0] == 20 || (prefix.len == 0 && buf.first() == Some(&20)) {
-            prefix.bytes.len()
-        } else {
-            6
+        // Retain a complete alert or a second header after compatibility CCS.
+        let kind = if prefix.len == 0 { buf.first().copied().unwrap_or(0) } else { prefix.bytes[0] };
+        let limit = match kind {
+            20 => prefix.bytes.len(),
+            21 => 7,
+            _ => 6,
         };
         if prefix.len < limit {
             let take = n.min(limit - prefix.len);
@@ -804,7 +811,7 @@ mod tests {
         s.reset_packet("other");
         assert_eq!(s.choose("other"), Mode::Sni);
         for mode in [Mode::Direct, Mode::PacketSni, Mode::Sni, Mode::MidSld,
-                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::RecordMulti, Mode::RecordTailMulti, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::BodySni, Mode::BodyMidSni, Mode::BodySniLength, Mode::BodyExtensionStart, Mode::BodySniList, Mode::BodyExtensionLength, Mode::BodySniType, Mode::BodyExtensions, Mode::BodySuites, Mode::BodyCompression, Mode::Random, Mode::FirstDot, Mode::FirstLabel,
+                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::RecordMulti, Mode::RecordTailMulti, Mode::StartMidSni, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::BodySni, Mode::BodyMidSni, Mode::BodySniLength, Mode::BodyExtensionStart, Mode::BodySniList, Mode::BodyExtensionLength, Mode::BodySniType, Mode::BodyExtensions, Mode::BodySuites, Mode::BodyCompression, Mode::Random, Mode::FirstDot, Mode::FirstLabel,
                      Mode::MidFirstLabel, Mode::MidLastLabel, Mode::SldHead, Mode::SldTail, Mode::FirstTail, Mode::LastHead, Mode::Split1, Mode::Split2, Mode::Packet] {
             assert_eq!(s.choose("h"), mode);
             s.update("h", mode, true, &data, &[], if matches!(mode, Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel | Mode::SldTail | Mode::FirstTail) { Name::Dotted(5, 4, true) } else { Name::DistinctSld });
@@ -935,6 +942,15 @@ mod tests {
     }
 
     #[test]
+    fn fatal_alert_requires_complete_record() {
+        let mut p = super::Prefix::default();
+        p.record(&[21, 3, 3, 0, 2, 2], &mut false);
+        assert!(!p.fatal_alert());
+        p.record(&[40], &mut false);
+        assert!(p.fatal_alert());
+    }
+
+    #[test]
     fn tolerate_one_disconnect_and_ignore_partial_alerts() {
         let s = Selector::default();
         let c = [22, 3, 1, 0, 9, 1];
@@ -1008,6 +1024,7 @@ mod loopback {
         exercise_sld(false, Some(super::Mode::HelloBody));
         exercise_sld(false, Some(super::Mode::RecordMulti));
         exercise_sld(false, Some(super::Mode::RecordTailMulti));
+        exercise_sld(false, Some(super::Mode::StartMidSni));
         exercise_sld(false, Some(super::Mode::BodySni));
         exercise_sld(false, Some(super::Mode::BodyMidSni));
         exercise_sld(false, Some(super::Mode::BodySniLength));
@@ -1030,7 +1047,7 @@ mod loopback {
         let selector = policy.selector.as_ref().unwrap();
         let mut modes = vec![
             Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld,
-            Mode::RecordOne, Mode::RecordThree, Mode::RecordMulti, Mode::RecordTailMulti, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::BodySni, Mode::BodyMidSni, Mode::BodySniLength, Mode::BodyExtensionStart, Mode::BodySniList, Mode::BodyExtensionLength, Mode::BodySniType, Mode::BodyExtensions, Mode::BodySuites, Mode::BodyCompression, Mode::Random, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
+            Mode::RecordOne, Mode::RecordThree, Mode::RecordMulti, Mode::RecordTailMulti, Mode::StartMidSni, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::BodySni, Mode::BodyMidSni, Mode::BodySniLength, Mode::BodyExtensionStart, Mode::BodySniList, Mode::BodyExtensionLength, Mode::BodySniType, Mode::BodyExtensions, Mode::BodySuites, Mode::BodyCompression, Mode::Random, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
         ];
         if edges {
             modes.retain(|&mode| mode != Mode::FirstLabel);

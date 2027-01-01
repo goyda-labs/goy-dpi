@@ -21,12 +21,36 @@ def check_cut(peer, offset):
     assert data[cut:cut+3] == head[:3] and data[cut-offset:cut] == b"localhost"[:offset], offset
 
 
+def check_records(peer, cuts):
+    size = 0
+    body = bytearray()
+    boundaries = []
+    for _ in range(len(cuts) + 1):
+        header = peek_exact(peer, size + 5)[size:]
+        assert header[:2] == bytes([22, 3])
+        end = size + 5 + int.from_bytes(header[3:], "big")
+        body.extend(peek_exact(peer, end)[size+5:])
+        boundaries.append(len(body))
+        size = end
+    start = body.index(b"localhost")
+    assert boundaries[:-1] == [start + cut for cut in cuts], boundaries
+
+
 def exercise(exe, listener, server, ctx):
+    for plan, first, winner in [
+        ("reset=3+s,reset=8+s", [3], [8]),
+        ("reset=1+s/8+s,reset=1+s/3+s/8+s", [1, 8], [1, 3, 8]),
+        ("reset=1+s/8+s,reset=end-3/end-1", [1, 8], [6, 8]),
+    ]:
+        scenario(exe, listener, server, ctx, plan, first, winner)
+
+
+def scenario(exe, listener, server, ctx, plan, first, winner):
     ctx.minimum_version = server.minimum_version = ssl.TLSVersion.TLSv1_3
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         path = Path(tmp) / "trace"
         logs = stack.enter_context(path.open("wb"))
-        proc = subprocess.Popen([exe, "serve", "rules.txt", "0", "auto-chain:reset=3+s,reset=8+s"],
+        proc = subprocess.Popen([exe, "serve", "rules.txt", "0", "auto-chain:" + plan],
                                 stdout=subprocess.PIPE, stderr=logs, text=True)
         stack.callback(proc.wait, 5)
         stack.callback(proc.terminate)
@@ -54,16 +78,16 @@ def exercise(exe, listener, server, ctx):
                 abort(peer)
                 with listener.accept()[0] as reserve:
                     reserve.settimeout(5)
-                    check_cut(reserve, 3)
+                    check_records(reserve, first)
                     abort(reserve)
                 peer = stack.enter_context(listener.accept()[0])
                 peer.settimeout(5)
-            check_cut(peer, 8)
+            check_records(peer, winner)
             assert echo(peer, server) == 42
             job.result(timeout=6)
             time.sleep(0.4)
             assert path.read_bytes().count(b"packet: reordered ClientHello FirstByte") == 1
-            print("PASS", "direct alert -> packet -> 3 -> 8" if cold else "cached 8", flush=True)
+            print("PASS", plan, "cold" if cold else "cached", flush=True)
 
 
 if __name__ == "__main__":

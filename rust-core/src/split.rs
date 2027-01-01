@@ -11,6 +11,7 @@ enum Marker {
     Tls,
     Sni,
     MidSni,
+    StartMidSni,
     MidSld,
     Record(Boundary),
 }
@@ -31,6 +32,7 @@ impl Marker {
         match scan(bytes) {
             Scan::Name { start, mid, mid_sld } => Ok(match self {
                 Self::Sni => (Some(start), false),
+                Self::StartMidSni => (Some(mid).filter(|&m| m > start), false),
                 Self::MidSni => (Some(mid), mid_sld.is_some_and(|at| at != mid)),
                 Self::MidSld => (mid_sld, false),
                 Self::Tls | Self::Record(_) => unreachable!(),
@@ -113,6 +115,7 @@ impl FromStr for Split {
             "tlsrec:mid-sni" => Some(Marker::Record(Boundary::MidSni)),
             "tlsrec:mid-sld" => Some(Marker::Record(Boundary::MidSld)),
             "split:tls" => Some(Marker::Tls),
+            "split:sni,mid-sni" => Some(Marker::StartMidSni),
             "split:sni" => Some(Marker::Sni),
             "split:mid-sld" => Some(Marker::MidSld),
             "split:mid-sni" => Some(Marker::MidSni),
@@ -166,6 +169,10 @@ fn copy_stream(src: &mut impl Read, dst: &mut impl Write) -> io::Result<u64> {
 }
 
 impl Split {
+    pub(crate) fn retry_positions(&self) -> bool {
+        matches!(self.1, Some(Marker::Record(Boundary::Offset(1..=252) | Boundary::FromEnd(1..=252))))
+    }
+
     pub(crate) fn retry_record(offset: usize) -> Self {
         Self(Vec::new(), Some(Marker::Record(Boundary::Offset(offset))))
     }
@@ -202,8 +209,14 @@ impl Split {
 
     // A dynamic plan applies atomically. Never emit a lone fixed cut
     // when the second boundary could not be resolved.
-    pub(super) fn cuts(&self, at: usize) -> impl Iterator<Item = usize> + '_ {
-        self.0.iter().copied().chain([at])
+    pub(super) fn cuts(&self, at: usize, data: &[u8]) -> impl Iterator<Item = usize> + '_ {
+        let start = if self.1 == Some(Marker::StartMidSni) {
+            match crate::tls::scan(data) {
+                crate::tls::Scan::Name { start, .. } => Some(start),
+                _ => None,
+            }
+        } else { None };
+        self.0.iter().copied().chain(start).chain([at])
     }
     pub(super) fn dynamic(&self) -> bool { self.1.is_some() }
     // Dynamic cuts have already been handled before the steady-state pump.
@@ -297,7 +310,7 @@ impl Split {
                     dst.write_all(&records)?;
                 } else {
                     let mut start = 0;
-                    for end in self.cuts(at) {
+                    for end in self.cuts(at, data) {
                         dst.write_all(&data[start..end])?;
                         dst.flush()?;
                         start = end;
@@ -409,6 +422,16 @@ mod tests {
             s.forward(&mut &b"not TLS"[..], &mut plain).unwrap();
             assert_eq!(plain.1, [7]);
         }
+    }
+    #[test]
+    fn split_start_and_middle() {
+        let data = crate::tls::fixture();
+        let plan: Split = "split:sni,mid-sni".parse().unwrap();
+        assert_eq!(plan.to_string(), "split:sni,mid-sni");
+        let mut out = Sink::default();
+        plan.forward(&mut &data[..], &mut out).unwrap();
+        assert_eq!(out.0, data);
+        assert_eq!(out.1, [67, 72, data.len()]);
     }
     #[test]
     fn multi_record_cuts_are_atomic_and_bounded() {
@@ -738,6 +761,7 @@ impl std::fmt::Display for Split {
                 Marker::Record(Boundary::MidSni) => "tlsrec:mid-sni",
                 Marker::Record(Boundary::MidSld) => "tlsrec:mid-sld",
                 Marker::Tls => "split:tls",
+                Marker::StartMidSni => "split:sni,mid-sni",
                 Marker::Sni => "split:sni",
                 Marker::MidSld => "split:mid-sld",
                 Marker::MidSni => "split:mid-sni",

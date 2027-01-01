@@ -67,3 +67,19 @@ fn bounded_auto_chain() {
         assert!(format!("auto-chain:{args}").parse::<Plan>().is_err());
     }
 }
+
+#[test]
+fn chain_positions_are_grouped_by_stage() {
+    use goydpi_core::{Plan, Trigger};
+    let plan = "auto-chain:reset=1+s/8+s,timeout=end-3/end-1,torst=8+s".parse::<Plan>().unwrap();
+    assert!(plan.requires_driver());
+    assert_eq!(plan, Plan::AutoRecords(vec![
+        (Trigger::Reset, "tlsrec:1+s,8+s".parse().unwrap()),
+        (Trigger::Timeout, "tlsrec:end-3,end-1".parse().unwrap()),
+        (Trigger::Torst, "tlsrec:8+s".parse().unwrap()),
+    ]));
+    for args in ["reset=1+s/", "reset=1+s/1+s", "reset=3+s/2+s", "reset=end-2/1+s",
+                 "reset=1+s/3+s,timeout=1+s/3+s", "torst=mid-sni", "reset=end-1/end-2"] {
+        assert!(format!("auto-chain:{args}").parse::<Plan>().is_err());
+    }
+}

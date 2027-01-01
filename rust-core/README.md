@@ -16,7 +16,7 @@ JSON schema=1, scope=fragments. Поле total содержит общую св�
 
     target/release/goydpi-core capabilities
 
-JSON schema=1 содержит версию, целевую ОС и архитектуру бинарника, максимальное число сессий, словарь plans и статус quic_pair. compiled означает наличие режима в сборке, platform_limited — ограничение платформы, driver_unverified — требуется отдельная проверка драйвера Windows x64. split:numeric обозначает семейство числовых планов. Команда не открывает сетевые соединения и не проверяет работоспособность драйвера или доступность сервисов. feedback.py сверяет каталог с check-profile. Из 70 идентификаторов 40 относятся к tlsrec, 17 к split, 7 к пакетным планам и цепочкам, ещё 5 к автовыбору и один к direct. В число входят шаблоны и их частные настройки.
+JSON schema=1 содержит версию, целевую ОС и архитектуру бинарника, максимальное число сессий, словарь plans и статус quic_pair. compiled означает наличие режима в сборке, platform_limited — ограничение платформы, driver_unverified — требуется отдельная проверка драйвера Windows x64. split:numeric обозначает семейство числовых планов. Команда не открывает сетевые соединения и не проверяет работоспособность драйвера или доступность сервисов. feedback.py сверяет каталог с check-profile. Из 71 идентификатора 40 относятся к tlsrec, 18 к split, 7 к пакетным планам и цепочкам, ещё 5 к автовыбору и один к direct. В число входят шаблоны и их частные настройки.
 
 ## Выбор плана по ключу
 
@@ -414,7 +414,10 @@ SNI. Допустимы десятичные позиции 1–252 без ве�
 имени, например `tlsrec:end-8,end-3,end-1`. Смешивать два формата нельзя.
 Для имён с точкой общий автовыбор после tlsrec:3+s проверяет tlsrec:1+s,3+s
 и затем tlsrec:end-3,end-1.
-В auto-chain каждое условие по-прежнему принимает одну позицию.
+В auto-chain позиции одной ступени разделяются знаком /.
+План `split:sni,mid-sni` делает отдельные записи в TCP-сокет на границах
+начала и середины имени. Разбиение потока на сегменты определяет ОС.
+Байты исходных записей TLS сохраняются.
 
 tlsrec:sni-start начинает вторую запись с первого байта имени,
 tlsrec:sni-length — с двухбайтового поля длины имени непосредственно перед ним.
@@ -423,7 +426,7 @@ tlsrec:sni-type начинает вторую запись с байта тип�
 вторую запись с поля длины расширения server_name, tlsrec:extension-start —
 с типа этого расширения. Смещения от начала имени составляют соответственно
 0, −2, −3, −5, −7 и −9 байтов. Все шесть позиций требуют разобранного
-ClientHello с открытым SNI. В автовыборе следуют за tlsrec:end-3,end-1 при наличии точки в имени.
+ClientHello с открытым SNI. В автовыборе следуют за split:sni,mid-sni при наличии точки в имени.
 
 tlsrec:suites и tlsrec:extensions начинают вторую запись с поля длины
 списка наборов шифров или списка всех расширений ClientHello соответственно.
@@ -517,7 +520,7 @@ first-tail при длине первой метки 3 или от 5 байто�
 **auto** проверяет начало TLS на TCP/443 и ищет SNI в начале потока ClientHello без задержки прямой передачи.
 После ClientHello фатальный TLS Alert переключает стратегию для следующего
 соединения (direct → split:mid-sni → split:mid-sld →
-split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:1+s,3+s → tlsrec:end-3,end-1 → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:extension-length → tlsrec:extension-start → tlsrec:suites → tlsrec:extensions → tlsrec:session-id → tlsrec:compression → tlsrec:hello-body → tlsrec:body-sni → tlsrec:body-mid-sni → tlsrec:body-sni-length → tlsrec:body-extension-start → tlsrec:body-sni-list → tlsrec:body-extension-length → tlsrec:body-sni-type → tlsrec:body-extensions → tlsrec:body-suites → tlsrec:body-compression → tlsrec:random → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
+split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:1+s,3+s → tlsrec:end-3,end-1 → split:sni,mid-sni → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:extension-length → tlsrec:extension-start → tlsrec:suites → tlsrec:extensions → tlsrec:session-id → tlsrec:compression → tlsrec:hello-body → tlsrec:body-sni → tlsrec:body-mid-sni → tlsrec:body-sni-length → tlsrec:body-extension-start → tlsrec:body-sni-list → tlsrec:body-extension-length → tlsrec:body-sni-type → tlsrec:body-extensions → tlsrec:body-suites → tlsrec:body-compression → tlsrec:random → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
 динамические позиции. Для имени без точки позиции по меткам пропускаются. Если граница
 перед первой точкой, сразу после неё или в середине первой метки совпадает
 с ранее проверенным смещением 1 или 3, авто её пропускает. Например, для
@@ -1043,7 +1046,13 @@ TLS с распознанным именем на следующем подкл�
 сброс либо таймаут переключает на 3+s, следующий сброс на 8+s. При любом
 полученном ответе повтор прекращается. Прикладные данные не повторяются.
 
-От одного до четырёх разных смещений N+s (1–252). Условие перед каждой
+    goydpi-core serve rules.txt 1080 auto-chain:reset=1+s/3+s/8+s,timeout=end-3/end-1
+
+Здесь после сброса первый резерв создаёт четыре записи TLS, после таймаута
+второй создаёт три. Допускаются от одной до четырёх разных ступеней,
+в каждой до 15 позиций от начала либо от конца SNI (1–252). Если хоть
+одна позиция не помещается внутри имени, эта ступень не запускается и
+цепочка останавливается. Условие перед каждой
 попыткой выбирается из reset, timeout и torst. В auto-chain пакетная попытка
 и все её резервы делят 10 секунд с начала отправки собранного ClientHello
 до первого байта ответа. В срок входят подключение резервов и отправка.
@@ -1078,7 +1087,7 @@ disorder:1/torst сохраняет ожидание 10 секунд до пер
 Цепочка включается явно. Поддержка
 произвольных сценариев и импорта длинных команд сторонних движков отсутствует.
 
-Селектор хранит успешную позицию по имени SOCKS, IP и порту. Успех требует
+Селектор хранит номер успешной ступени со всеми её позициями по имени SOCKS, IP и порту. Успех требует
 ServerHello и дальнейших TLS-данных клиента. Это эвристика, сертификат
 проверяет клиент. Попадания не продлевают срок в 15 минут. Устаревший
 результат не заменяет более свежий. Для проверки с работающим драйвером
@@ -1089,6 +1098,11 @@ tests/chain_cancel.py, передав путь к exe первым аргуме�
 повтор с сохранённой позицией и общий срок при полном молчании сервера.
 tests/chain_slow.py проверяет восемь параллельных таймаутов и затем ответы
 с задержками 5,2 и 6,2 с для direct и сохранённой позиции TLS на loopback.
+
+tests/chain_multi.py сверяет все границы при первом и повторном подключении,
+включая ступени с одинаковой последней позицией. tests/chain_late.py
+проверяет четыре запоздалых ответа 8+s после выбора 1+s при закрытии
+после фатального TLS-уведомления через FIN и RST.
 
     python tests/chain_mixed.py ./goydpi-core.exe
 

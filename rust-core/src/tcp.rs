@@ -145,7 +145,7 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                         }
                     } else {
                         let mut start = 0;
-                        for end in split.cuts(at) {
+                        for end in split.cuts(at, &buf[..n]) {
                             timeout(idle, dst.write_all(&buf[start..end])).await??;
                             start = end;
                         }
@@ -444,6 +444,7 @@ mod tests {
             "split:tls",
             "split:sni",
             "split:mid-sni",
+            "split:sni,mid-sni",
             "split:mid-sld",
             "split:2,7,11,24,mid-sld",
             "split:1,5,sni",

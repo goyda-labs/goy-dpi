@@ -76,7 +76,7 @@ pub struct Policy {
     selector: Option<Arc<Selector>>,
     disorder: Option<torst::Strategy>,
     fallback: Option<Arc<torst::Cache>>,
-    stages: Vec<(Trigger, u8)>,
+    stages: Vec<(Trigger, Split)>,
     retry_offset: usize,
     trigger: Trigger,
     port_chain: Option<Arc<catalog::Preview>>,
@@ -143,10 +143,14 @@ impl Policy {
         Ok(self)
     }
 
-    pub fn adaptive_chain(mut self, stages: Vec<(Trigger, u8)>) -> io::Result<Self> {
+    pub fn adaptive_chain(self, stages: Vec<(Trigger, u8)>) -> io::Result<Self> {
+        self.adaptive_records(stages.into_iter().map(|(event, n)| (event, Split::retry_record(n.into()))).collect())
+    }
+
+    pub fn adaptive_records(mut self, stages: Vec<(Trigger, Split)>) -> io::Result<Self> {
         if !matches!(self.packet, Some(Hook::Verified(_))) || self.disorder.is_some()
             || !(1..=4).contains(&stages.len())
-            || stages.iter().enumerate().any(|(i, (_, n))| !(1..=252).contains(n)
+            || stages.iter().enumerate().any(|(i, (_, n))| !n.retry_positions()
                 || stages[..i].iter().any(|(_, prev)| prev == n))
         {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -433,11 +437,12 @@ async fn relay(
         };
         let chain = !policy.stages.is_empty() && matches!(mode, Mode::Packet | Mode::Chain(_) | Mode::ChainRetry(_));
         let split = match mode {
-            Mode::Chain(n) | Mode::ChainRetry(n) => Split::retry_record(n.into()),
+            Mode::Chain(n) | Mode::ChainRetry(n) => policy.stages[usize::from(n) - 1].1.clone(),
             Mode::RecordOne if cached.is_some() => Split::retry_record(policy.retry_offset),
             Mode::RecordOne => "tlsrec:1+s".parse().unwrap(),
             Mode::RecordMulti => "tlsrec:1+s,3+s".parse().unwrap(),
             Mode::RecordTailMulti => "tlsrec:end-3,end-1".parse().unwrap(),
+            Mode::StartMidSni => "split:sni,mid-sni".parse().unwrap(),
             Mode::RecordThree => "tlsrec:3+s".parse().unwrap(),
             Mode::SniStart => "tlsrec:sni-start".parse().unwrap(),
             Mode::SniLength => "tlsrec:sni-length".parse().unwrap(),
@@ -523,6 +528,7 @@ async fn relay(
                 Mode::RecordThree => "tlsrec:3+s",
                 Mode::RecordMulti => "tlsrec:1+s,3+s",
                 Mode::RecordTailMulti => "tlsrec:end-3,end-1",
+                Mode::StartMidSni => "split:sni,mid-sni",
                 Mode::SniStart => "tlsrec:sni-start",
                 Mode::SniLength => "tlsrec:sni-length",
                 Mode::SniType => "tlsrec:sni-type",
@@ -572,7 +578,7 @@ async fn relay(
         let mut unconfirmed_reply = false;
         let result = async {
             reply(&mut client, 0, Some(upstream.local_addr()?)).await?;
-            let explicit = [(policy.trigger, policy.retry_offset as u8)];
+            let explicit = [(policy.trigger, Split::retry_record(policy.retry_offset))];
             if (fallback.is_some() && cached.is_none()) || (chain && mode == Mode::Packet && guard.is_some()) {
                 let attempt = torst::first_exchange(
                     &mut client, &mut upstream, &mut guard, receipt.as_mut().ok_or_else(invalid)?,
@@ -693,17 +699,18 @@ async fn relay(
             }
             if chain {
                 let success = auto::hello(received.bytes(), 2);
-                let offset = match mode {
+                let stage = match mode {
                     Mode::Chain(n) | Mode::ChainRetry(n) if sent.sni => n,
                     Mode::Packet if retried != 0 || confirmed == Some(true) => retried,
                     _ => return Ok(()),
                 };
                 if success && race::client_continued(sent.continuation()) {
-                    if selector.finish_chain(&key, mode, expires, offset, true) && !unconfirmed_reply {
+                    if selector.finish_chain(&key, mode, expires, stage, true) && !unconfirmed_reply {
                         selector.learn_latency(&sent, &received);
                     }
-                } else if !success && !sent.input_ended {
-                    selector.finish_chain(&key, mode, expires, offset, false);
+                } else if !success && (!sent.input_ended || received.fatal_alert()) {
+                    // A complete fatal TLS alert remains evidence after a clean FIN.
+                    selector.finish_chain(&key, mode, expires, stage, false);
                 }
                 return Ok(());
             }

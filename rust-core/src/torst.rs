@@ -71,7 +71,7 @@ async fn send(stream: &mut TcpStream, data: &[u8], counters: Option<&Counters>) 
 pub(super) struct Retry<'a> {
     pub wait: Duration,
     pub shared: bool,
-    pub stages: &'a [(crate::Trigger, u8)],
+    pub stages: &'a [(crate::Trigger, Split)],
 }
 
 // Keep the original ClientHello only until the first server byte, client
@@ -115,8 +115,8 @@ pub(super) async fn first_exchange(
             return Ok(0);
         }
         let mut used = 0;
-        for (i, &(trigger, offset)) in stages.iter().enumerate() {
-            let Ok(Some(at)) = tls::record_boundary(&first, tls::Boundary::Offset(offset.into())) else {
+        for (i, (trigger, plan)) in stages.iter().enumerate() {
+            let Ok((Some(at), _)) = plan.offset(&first) else {
                 break;
             };
             let mut other = [0];
@@ -145,7 +145,7 @@ pub(super) async fn first_exchange(
                     return Err(error);
                 }
             }
-            let records = Split::retry_record(offset.into())
+            let records = plan
                 .records(&first, at).ok_or(io::ErrorKind::InvalidData)?;
             let mut next = tokio::select! {
                 biased;
@@ -160,15 +160,16 @@ pub(super) async fn first_exchange(
             }
             if let Some(test) = &mut probe {
                 test.packet_sent = true;
-                test.strategy = match (error.kind(), offset) {
-                    (io::ErrorKind::ConnectionReset, 1) => "reset/tlsrec:1+s",
+                test.strategy = match (error.kind(), *plan == Split::retry_record(1)) {
+                    (io::ErrorKind::ConnectionReset, true) => "reset/tlsrec:1+s",
                     (io::ErrorKind::ConnectionReset, _) => "reset/tlsrec",
-                    (_, 1) => "timeout/tlsrec:1+s",
+                    (_, true) => "timeout/tlsrec:1+s",
                     _ => "timeout/tlsrec",
                 };
             }
             *upstream = next;
-            used = offset;
+            // Zero denotes the packet attempt. Cache the whole winning stage.
+            used = (i + 1) as u8;
         }
         if shared && used != 0 {
             // The last attempt has no further trigger but still shares the deadline.
@@ -247,12 +248,13 @@ mod tests {
         let mut guard = None;
         let budget = Duration::from_millis(600);
         let start = tokio::time::Instant::now();
+        let stages = [(crate::Trigger::Timeout, Split::retry_record(1)), (crate::Trigger::Timeout, Split::retry_record(3))];
         let attempts = first_exchange(
             &mut proxy, &mut upstream, &mut guard, &mut rx, None,
             Retry {
                 shared: true,
                 wait: budget,
-                stages: &[(crate::Trigger::Timeout, 1), (crate::Trigger::Timeout, 3)],
+                stages: &stages,
             },
             None,
         );
@@ -299,13 +301,14 @@ mod tests {
             strategy: "disorder:1",
             packet_sent: false,
         };
+        let stages = [(crate::Trigger::Torst, Split::retry_record(1))];
         let exchange = first_exchange(
             &mut proxy,
             &mut upstream,
             &mut guard,
             &mut rx,
             Some(&counters),
-            Retry { shared: false, wait: Duration::from_millis(100), stages: &[(crate::Trigger::Torst, 1)] },
+            Retry { shared: false, wait: Duration::from_millis(100), stages: &stages },
             Some(&mut probe),
         );
         let remote = async {

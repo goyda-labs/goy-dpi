@@ -31,11 +31,12 @@ pub enum Plan {
     DisorderTorst,
     DisorderChain(Trigger, u8),
     AutoChain(Vec<(Trigger, u8)>),
+    AutoRecords(Vec<(Trigger, Split)>),
 }
 
 impl Plan {
     pub fn requires_driver(&self) -> bool {
-        matches!(self, Self::Packet | Self::PacketSni | Self::AutoPacket | Self::AutoPacketFast | Self::AutoPacketRace | Self::Disorder | Self::DisorderTorst | Self::DisorderChain(..) | Self::AutoChain(_))
+        matches!(self, Self::Packet | Self::PacketSni | Self::AutoPacket | Self::AutoPacketFast | Self::AutoPacketRace | Self::Disorder | Self::DisorderTorst | Self::DisorderChain(..) | Self::AutoChain(_) | Self::AutoRecords(_))
     }
 }
 
@@ -60,6 +61,7 @@ impl FromStr for Plan {
             }
             s if s.starts_with("auto-chain:") => {
                 let mut stages = Vec::new();
+                let mut singles = Vec::new();
                 for step in s["auto-chain:".len()..].split(',') {
                     let (event, pos) = step.split_once('=').ok_or("expected trigger=N+s")?;
                     let trigger = match event {
@@ -68,13 +70,19 @@ impl FromStr for Plan {
                         "timeout" => Trigger::Timeout,
                         _ => return Err("unsupported retry condition"),
                     };
-                    let n = crate::split::record_offset(pos).ok_or("invalid fallback offset")? as u8;
-                    if stages.len() >= 4 || stages.iter().any(|&(_, old)| old == n) {
-                        return Err("expected up to four distinct offsets");
+                    if pos.len() > 119 {
+                        return Err("invalid stage length");
                     }
-                    stages.push((trigger, n));
+                    let plan: Split = format!("tlsrec:{}", pos.replace('/', ",")).parse()?;
+                    if !plan.retry_positions() || stages.len() >= 4 || stages.iter().any(|(_, old)| old == &plan) {
+                        return Err("expected up to four distinct SNI plans");
+                    }
+                    if let Some(n) = crate::split::record_offset(pos) {
+                        singles.push((trigger, n as u8));
+                    }
+                    stages.push((trigger, plan));
                 }
-                Self::AutoChain(stages)
+                if singles.len() == stages.len() { Self::AutoChain(singles) } else { Self::AutoRecords(stages) }
             }
             "auto" => Self::Auto,
             "packet" => Self::Packet,
