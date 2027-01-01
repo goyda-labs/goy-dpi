@@ -120,6 +120,10 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 if let Some(at) = point {
                     if let Some(records) = split.records(&buf[..n], at) {
                         timeout(idle, dst.write_all(&records)).await??;
+                        if let Some(prefix) = observe.as_deref_mut() {
+                            prefix.dotted = crate::tls::sni(&buf[..n])
+                                .is_some_and(|range| buf[range].contains(&b'.'));
+                        }
                     } else {
                         let mut start = 0;
                         for end in split.cuts(at) {
@@ -439,7 +443,9 @@ mod tests {
             "tlsrec:1+s",
             "tlsrec:3+s",
             "tlsrec:end-2",
+            "tlsrec:first-dot",
             "tlsrec:last-dot",
+            "tlsrec:first-label",
             "tlsrec:last-label",
         ] {
             let split: Split = plan.parse().unwrap();

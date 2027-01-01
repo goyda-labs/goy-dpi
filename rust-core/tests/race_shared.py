@@ -121,7 +121,7 @@ def run(exe, listener, server, client_ctx, case):
     return sends == expected
 
 
-def main(exe):
+def main(exe, scenario=None):
     with socket.socket() as listener, tempfile.TemporaryDirectory() as tmp:
         listener.bind(("127.0.0.1", 443))
         listener.listen(32)
@@ -134,6 +134,8 @@ def main(exe):
         server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server.load_cert_chain(cert, key)
         ctx = ssl.create_default_context(cafile=str(cert))
+        if scenario:
+            return scenario(exe, listener, server, ctx)
         results = [run(exe, listener, server, ctx, case) for case in
                    ("cancel-rst", "cancel-fin", "cancel-active", "half-close", "mixed", "backup")]
         assert all(results), results

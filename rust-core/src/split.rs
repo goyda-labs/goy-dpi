@@ -69,7 +69,9 @@ impl FromStr for Split {
                 let n = distance(&pos["tlsrec:end-".len()..]).ok_or("invalid distance from SNI end")?;
                 Some(Marker::Record(Boundary::FromEnd(n)))
             }
+            "tlsrec:first-dot" => Some(Marker::Record(Boundary::FirstDot)),
             "tlsrec:last-dot" => Some(Marker::Record(Boundary::LastDot)),
+            "tlsrec:first-label" => Some(Marker::Record(Boundary::FirstLabel)),
             "tlsrec:last-label" => Some(Marker::Record(Boundary::LastLabel)),
             "tlsrec:mid-sni" => Some(Marker::Record(Boundary::MidSni)),
             "tlsrec:mid-sld" => Some(Marker::Record(Boundary::MidSld)),
@@ -356,7 +358,7 @@ mod tests {
         let hello = crate::tls::fixture();
         let tail = [23, 3, 3, 0, 2, 42, 43];
         for (plan, at) in [("tlsrec:1+s", 68), ("tlsrec:2+s", 69), ("tlsrec:3+s", 70), ("tlsrec:10+s", 77), ("tlsrec:mid-sni", 72), ("tlsrec:mid-sld", 70),
-            ("tlsrec:end-2", 76), ("tlsrec:last-dot", 74), ("tlsrec:last-label", 75)] {
+            ("tlsrec:end-2", 76), ("tlsrec:first-dot", 74), ("tlsrec:first-label", 75), ("tlsrec:last-dot", 74), ("tlsrec:last-label", 75)] {
             let rule = plan.parse::<Split>().unwrap();
             assert_eq!(rule.to_string(), plan);
             let input = [hello.as_slice(), &tail].concat();
@@ -411,7 +413,7 @@ mod tests {
     fn tail_positions_fail_closed_on_short_or_single_label_names() {
         let mut data = crate::tls::fixture();
         data[67..].copy_from_slice(b"singlelabel");
-        for raw in ["tlsrec:last-dot", "tlsrec:last-label", "tlsrec:end-11", "tlsrec:end-252"] {
+        for raw in ["tlsrec:first-dot", "tlsrec:first-label", "tlsrec:last-dot", "tlsrec:last-label", "tlsrec:end-11", "tlsrec:end-252"] {
             let rule = raw.parse::<Split>().unwrap();
             let mut out = Vec::new();
             rule.forward(&mut data.as_slice(), &mut out).unwrap();
@@ -566,7 +568,9 @@ impl std::fmt::Display for Split {
             return f.write_str(match marker {
                 Marker::Record(Boundary::Offset(n)) => return write!(f, "tlsrec:{n}+s"),
                 Marker::Record(Boundary::FromEnd(n)) => return write!(f, "tlsrec:end-{n}"),
+                Marker::Record(Boundary::FirstDot) => "tlsrec:first-dot",
                 Marker::Record(Boundary::LastDot) => "tlsrec:last-dot",
+                Marker::Record(Boundary::FirstLabel) => "tlsrec:first-label",
                 Marker::Record(Boundary::LastLabel) => "tlsrec:last-label",
                 Marker::Record(Boundary::MidSni) => "tlsrec:mid-sni",
                 Marker::Record(Boundary::MidSld) => "tlsrec:mid-sld",

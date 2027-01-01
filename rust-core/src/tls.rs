@@ -123,6 +123,8 @@ fn parse_name(data: &[u8], fresh: bool) -> Option<Range<usize>> {
 pub(crate) enum Boundary {
     Offset(usize),
     FromEnd(usize),
+    FirstDot,
+    FirstLabel,
     LastDot,
     LastLabel,
     MidSni,
@@ -151,6 +153,10 @@ pub(crate) fn record_boundary(data: &[u8], position: Boundary) -> Result<Option<
         let delta = match position {
             Boundary::Offset(n) => n,
             Boundary::FromEnd(n) => name.len().checked_sub(n)?,
+            Boundary::FirstDot | Boundary::FirstLabel => {
+                let dot = data[name.clone()].iter().position(|b| *b == b'.')?;
+                dot + usize::from(position == Boundary::FirstLabel)
+            }
             Boundary::LastDot | Boundary::LastLabel => {
                 let dot = data[name.clone()].iter().rposition(|b| *b == b'.')?;
                 dot + usize::from(position == Boundary::LastLabel)

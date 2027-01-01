@@ -399,6 +399,8 @@ async fn relay(
         let split = match mode {
             Mode::RecordOne => "tlsrec:1+s".parse().unwrap(),
             Mode::RecordThree => "tlsrec:3+s".parse().unwrap(),
+            Mode::FirstDot => "tlsrec:first-dot".parse().unwrap(),
+            Mode::FirstLabel => "tlsrec:first-label".parse().unwrap(),
             Mode::FirstMidSld => "split:1,mid-sld".parse().unwrap(),
             Mode::MidSld => "split:mid-sld".parse().unwrap(),
             Mode::Sni => "split:mid-sni".parse().unwrap(),
@@ -449,6 +451,8 @@ async fn relay(
                 Mode::RecordOne if cached.is_some() => "cached/tlsrec:1+s",
                 Mode::RecordOne => "tlsrec:1+s",
                 Mode::RecordThree => "tlsrec:3+s",
+                Mode::FirstDot => "tlsrec:first-dot",
+                Mode::FirstLabel => "tlsrec:first-label",
                 Mode::FirstMidSld => "split:1,mid-sld",
                 Mode::MidSld => "split:mid-sld",
                 Mode::Sni => "split:mid-sni",
@@ -575,6 +579,8 @@ async fn relay(
                     received.bytes(),
                     if !sni {
                         auto::Name::Missing
+                    } else if sent.dotted {
+                        auto::Name::Dotted
                     } else if sent.distinct_sld {
                         auto::Name::DistinctSld
                     } else {

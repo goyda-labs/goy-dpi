@@ -13,6 +13,8 @@ pub(crate) enum Mode {
     FirstMidSld,
     RecordOne,
     RecordThree,
+    FirstDot,
+    FirstLabel,
     Split1,
     Split2,
     Packet,
@@ -24,11 +26,12 @@ pub(crate) enum Name {
     Missing,
     Present,
     DistinctSld,
+    Dotted,
 }
 
 impl Mode {
     pub(crate) fn needs_name(self) -> bool {
-        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree)
+        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::FirstDot | Self::FirstLabel)
     }
 }
 
@@ -203,7 +206,9 @@ impl Selector {
                 Mode::MidSld => Mode::FirstMidSld,
                 Mode::Sni | Mode::FirstMidSld => Mode::RecordOne,
                 Mode::RecordOne => Mode::RecordThree,
-                Mode::Direct | Mode::RecordThree => Mode::Split1,
+                Mode::RecordThree if name == Name::Dotted => Mode::FirstDot,
+                Mode::FirstDot => Mode::FirstLabel,
+                Mode::Direct | Mode::RecordThree | Mode::FirstLabel => Mode::Split1,
                 Mode::Split1 => Mode::Split2,
                 Mode::Split2 if packet => Mode::Packet,
                 Mode::Packet if sni && !self.early_sni => Mode::PacketSni,
@@ -254,6 +259,7 @@ pub(crate) struct Prefix {
     bytes: [u8; 6],
     len: usize,
     pub sni: bool,
+    pub dotted: bool,
     pub distinct_sld: bool,
     pub cold_timeout: bool,
     pub input_ended: bool,
@@ -320,6 +326,16 @@ impl<R: Read> Read for Observe<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn expired_packet_selection_returns_to_cold_direct() {
+        let selector = Selector::early_packet_sni();
+        selector.remember_race("host", true, Instant::now());
+        assert_eq!(selector.selection("host"), (Mode::PacketSni, false));
+        selector.entries.lock().unwrap().get_mut("host").unwrap().when -= Duration::from_secs(900);
+        assert_eq!(selector.selection("host"), (Mode::Direct, true));
+        assert!(selector.entries.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn simultaneous_race_success_prefers_direct_in_both_orders() {
         for first in [true, false] {
@@ -427,10 +443,10 @@ mod tests {
         s.reset_packet("other");
         assert_eq!(s.choose("other"), Mode::Sni);
         for mode in [Mode::Direct, Mode::PacketSni, Mode::Sni, Mode::MidSld,
-                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree,
+                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::FirstDot, Mode::FirstLabel,
                      Mode::Split1, Mode::Split2, Mode::Packet] {
             assert_eq!(s.choose("h"), mode);
-            s.update("h", mode, true, &data, &[], Name::DistinctSld);
+            s.update("h", mode, true, &data, &[], if mode == Mode::RecordThree { Name::Dotted } else { Name::DistinctSld });
         }
         assert_eq!(s.choose("h"), Mode::Direct);
     }
@@ -586,7 +602,7 @@ mod loopback {
         let selector = policy.selector.as_ref().unwrap();
         for (attempt, expected) in [
             Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld,
-            Mode::RecordOne, Mode::RecordThree, Mode::RecordThree,
+            Mode::RecordOne, Mode::RecordThree, Mode::FirstDot, Mode::FirstLabel, Mode::FirstLabel,
         ].into_iter().enumerate() {
             assert_eq!(selector.choose("4:127.0.0.1"), expected);
             thread::scope(|scope| {
@@ -607,15 +623,20 @@ mod loopback {
                 client.shutdown(Shutdown::Write).unwrap();
                 let mut actual = Vec::new();
                 peer.read_to_end(&mut actual).unwrap();
-                if matches!(expected, Mode::RecordOne | Mode::RecordThree) {
-                    let at = if expected == Mode::RecordOne { 68 } else { 70 };
+                if let Some(at) = match expected {
+                    Mode::RecordOne => Some(68),
+                    Mode::RecordThree => Some(70),
+                    Mode::FirstDot => Some(74),
+                    Mode::FirstLabel => Some(75),
+                    _ => None,
+                } {
                     assert_eq!(actual.len(), data.len() + 5);
                     assert_eq!(&actual[5..at], &data[5..at]);
                     assert_eq!(&actual[at + 5..], &data[at..]);
                 } else {
                     assert_eq!(actual, data);
                 }
-                if attempt >= 5 {
+                if attempt >= 7 {
                     peer.write_all(&[22, 3, 3, 0, 4, 2, 0, 0, 0]).unwrap();
                 }
                 peer.shutdown(Shutdown::Write).unwrap();
