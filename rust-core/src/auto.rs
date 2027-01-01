@@ -222,6 +222,12 @@ impl Selector {
         } else if success {
             mode
         } else {
+            // A two-byte label puts the next label at offset 3, already tried.
+            // Advance past it only on failure, preserving the actual winning mode.
+            let mode = match (mode, name) {
+                (Mode::FirstDot, Name::Dotted(2, _, _)) => Mode::FirstLabel,
+                _ => mode,
+            };
             match mode {
                 Mode::Direct if sni && packet && self.early_sni => Mode::PacketSni,
                 Mode::PacketSni if self.early_sni && sni => Mode::Sni,
@@ -243,6 +249,7 @@ impl Selector {
                 Mode::SessionId => Mode::Compression,
                 Mode::Compression => Mode::HelloBody,
                 Mode::HelloBody => Mode::Random,
+                Mode::Random if matches!(name, Name::Dotted(1 | 3, _, _)) => Mode::FirstLabel,
                 Mode::Random => Mode::FirstDot,
                 Mode::FirstDot => Mode::FirstLabel,
                 // Offsets 1 and 3 have already been tried.
@@ -591,6 +598,25 @@ mod tests {
     }
 
     #[test]
+    fn short_labels_skip_previously_tried_record_offsets() {
+        let data = crate::tls::fixture();
+        for (len, expected) in [(1, Mode::FirstLabel), (2, Mode::FirstDot),
+                                (3, Mode::FirstLabel), (4, Mode::FirstDot)] {
+            let selector = Selector::default();
+            let name = Name::Dotted(len, 3, false);
+            loop {
+                let mode = selector.choose("host");
+                selector.update("host", mode, false, &data, &[], name);
+                if mode == Mode::Random { break; }
+                assert_ne!(selector.choose("host"), Mode::Direct);
+            }
+            assert_eq!(selector.choose("host"), expected);
+            selector.update("host", expected, false, &data, &[], name);
+            assert_eq!(selector.choose("host"), if len == 4 { Mode::FirstLabel } else { Mode::MidLastLabel });
+        }
+    }
+
+    #[test]
     fn adaptive_packet_sni_requires_observed_name() {
         let s = Selector::default();
         let data = crate::tls::fixture();
@@ -765,6 +791,7 @@ mod loopback {
             Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::Random, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
         ];
         if edges {
+            modes.retain(|&mode| mode != Mode::FirstLabel);
             modes.extend([Mode::SldHead, Mode::SldTail, Mode::LastHead]);
         } else {
             modes.push(Mode::FirstTail);

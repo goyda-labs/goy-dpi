@@ -14,11 +14,19 @@ from race_shared import abort, connect, echo, exchange, main
 from throughput import receive
 
 
+def sni_middle(data):
+    name = b"localhost"
+    assert data.count(name) == 1
+    return data.index(name) + len(name) // 2
+
+
 def fragment(hello, count):
     assert hello[0] == 22 and len(hello) == 5 + int.from_bytes(hello[3:5], "big")
     payload = hello[5:]
     # Include a split inside the four-byte handshake header in the 4-record case.
     cuts = {2: [48], 3: [8, 48], 4: [2, 8, 48]}[count]
+    if args.sni_break == "tls":
+        cuts = [sni_middle(payload)]
     return b"".join(hello[:3] + (b - a).to_bytes(2, "big") + payload[a:b]
                     for a, b in zip([0] + cuts, cuts + [len(payload)]))
 
@@ -81,12 +89,20 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
             other.settimeout(8)
             return other
 
-        def pending(client, peer, force=False, records=1):
+        def pending(client, peer, force=False, records=1, split_tcp=False):
             hello = first_flight(ctx)
             if records > 1:
                 hello = fragment(hello, records)
-            client.sendall(hello)
-            assert receive(peer, len(hello)) == hello
+            if split_tcp:
+                # The receiver must see the prefix before the suffix even exists on TCP.
+                cut = sni_middle(hello)
+                client.sendall(hello[:cut])
+                assert receive(peer, cut) == hello[:cut]
+                client.sendall(hello[cut:])
+                assert receive(peer, len(hello) - cut) == hello[cut:]
+            else:
+                client.sendall(hello)
+                assert receive(peer, len(hello)) == hello
             if force:
                 peer = reserve(peer)
                 assert receive(peer, len(hello)) == hello
@@ -136,8 +152,9 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
                 assert wp.recv(1, socket.MSG_PEEK) == bytes([22])
                 finish(wp, warm_request)
             else:
-                pending(wc, wp, records=args.records)()
-            assert sends() == 1 + packet
+                pending(wc, wp, records=args.records, split_tcp=args.sni_break == "tcp")()
+            # A partial SNI in the first TCP segment must be passed through.
+            assert sends() == 1 + int(packet and args.sni_break != "tcp")
             time.sleep(max(0, learned + ttl + 0.5 - time.monotonic()))
         client, peer = pair()
         request = pool.submit(exchange, client, ctx, 42)
@@ -154,8 +171,8 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
             finish(peer, request, 0 if packet else 1.8)
         count = sends()
         print("success", "packet" if packet else "direct", "cancel_first", cancel_first,
-              "expiry", ttl, "sends", count, flush=True)
-        expected = 1 + int(packet)
+              "expiry", ttl, "sni_break", args.sni_break, "renew", args.renew, "sends", count, flush=True)
+        expected = 1 + int(packet and args.sni_break != "tcp")
         if ttl:
             expected += int(packet) if args.renew else 1
         return count == expected
@@ -174,7 +191,15 @@ if __name__ == "__main__":
     parser.add_argument("--ttl", type=int, default=0, help="also check expiry, match build TTL")
     parser.add_argument("--renew", action="store_true", help="complete warm TLS as positive control")
     parser.add_argument("--records", type=int, choices=range(1, 5), default=1)
+    parser.add_argument("--sni-break", choices=("tls", "tcp"))
     args = parser.parse_args()
+    if args.sni_break:
+        if not args.ttl or args.records != 1:
+            parser.error("--sni-break requires --ttl and replaces --records")
+        if args.sni_break == "tls":
+            args.records = 2
+        elif args.renew:
+            parser.error("TCP delivery barrier is only implemented for cancellation")
     if args.records > 1 and not args.ttl:
         parser.error("--records requires --ttl")
     if args.renew and not args.ttl:
