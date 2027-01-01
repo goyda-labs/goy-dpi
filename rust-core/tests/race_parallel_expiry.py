@@ -159,10 +159,7 @@ def run(exe, listener, server, ctx, path, stream):
                         assert peer.recv(1, socket.MSG_PEEK) == b"\x16"
                     direct = [peer for _, peer in pairs[:N // 2]]
                     for _, peer in pairs[N // 2:]:
-                        if seed:
-                            abort(peer)
-                        # A silent, still-open direct socket only gets a second
-                        # connection if the selector is back in a cold race.
+                        abort(peer)
                     reserve = []
                     for _ in direct:
                         peer = stack.enter_context(listener.accept()[0])
@@ -228,6 +225,16 @@ def run(exe, listener, server, ctx, path, stream):
                     stream.sendall(b"y")
                 for stream in streams[N + remaining:]:
                     assert stream.recv(1) == b"y"
+                if args.abort_old:
+                    victims = streams[remaining:N]
+                    gate = Barrier(len(victims), timeout=4)
+
+                    def reset_client(client):
+                        gate.wait()
+                        abort(client)
+
+                    list(pool.map(reset_client, victims))
+                    print("old client resets", len(victims), flush=True)
                 old.close()
                 print("old streams closed after first repeat", flush=True)
                 time.sleep(0.5)
@@ -252,7 +259,10 @@ if __name__ == "__main__":
     parser.add_argument("--mixed", action="store_true", help="stagger replies and close old streams in halves")
     parser.add_argument("--dual", choices=["direct", "reserve", "together", "paired"])
     parser.add_argument("--cancel", type=int, choices=range(N + 1), default=0)
+    parser.add_argument("--abort-old", action="store_true", help="reset old clients together after verifying new choice")
     args = parser.parse_args()
+    if args.abort_old:
+        args.late_close = True
     if args.cancel and args.dual != "paired":
         parser.error("--cancel requires --dual paired")
     if args.dual:

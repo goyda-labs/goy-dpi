@@ -16,7 +16,7 @@ JSON schema=1, scope=fragments. Поле total содержит общую св�
 
     target/release/goydpi-core capabilities
 
-JSON schema=1 содержит версию, целевую ОС и архитектуру бинарника, максимальное число сессий, словарь plans и статус quic_pair. compiled означает наличие режима в сборке, platform_limited — ограничение платформы, driver_unverified — требуется отдельная проверка драйвера Windows x64. split:numeric обозначает семейство числовых планов. Команда не открывает сетевые соединения и не проверяет работоспособность драйвера или доступность сервисов. feedback.py сверяет все пятнадцать режимов с check-profile.
+JSON schema=1 содержит версию, целевую ОС и архитектуру бинарника, максимальное число сессий, словарь plans и статус quic_pair. compiled означает наличие режима в сборке, platform_limited — ограничение платформы, driver_unverified — требуется отдельная проверка драйвера Windows x64. split:numeric обозначает семейство числовых планов. Команда не открывает сетевые соединения и не проверяет работоспособность драйвера или доступность сервисов. feedback.py сверяет каталог с check-profile. Из 64 идентификаторов 38 относятся к tlsrec, 17 к split, 4 к пакетным планам и цепочкам, ещё 4 к автовыбору и один к direct. В число входят шаблоны и их частные настройки.
 
 ## Выбор плана по ключу
 
@@ -441,6 +441,8 @@ ClientHello с SNI на три. Первая содержит четыре ба�
 перед длиной списка имён или длиной данных расширения SNI соответственно.
 В tlsrec:body-sni-type и tlsrec:body-extensions вторая граница проходит
 перед типом имени SNI или полем общей длины расширений соответственно.
+В tlsrec:body-suites и tlsrec:body-compression вторая граница стоит перед
+длиной списка наборов шифров или списка методов сжатия соответственно.
 Третья содержит остаток. Последующие данные передаются без изменений.
 
 План tlsrec:end-N оставляет N последних байт имени во второй записи
@@ -506,7 +508,7 @@ first-tail при длине первой метки 3 или от 5 байто�
 **auto** проверяет начало TLS на TCP/443 и ищет SNI в начале потока ClientHello без задержки прямой передачи.
 После ClientHello фатальный TLS Alert переключает стратегию для следующего
 соединения (direct → split:mid-sni → split:mid-sld →
-split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:extension-length → tlsrec:extension-start → tlsrec:suites → tlsrec:extensions → tlsrec:session-id → tlsrec:compression → tlsrec:hello-body → tlsrec:body-sni → tlsrec:body-mid-sni → tlsrec:body-sni-length → tlsrec:body-extension-start → tlsrec:body-sni-list → tlsrec:body-extension-length → tlsrec:body-sni-type → tlsrec:body-extensions → tlsrec:random → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
+split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:extension-length → tlsrec:extension-start → tlsrec:suites → tlsrec:extensions → tlsrec:session-id → tlsrec:compression → tlsrec:hello-body → tlsrec:body-sni → tlsrec:body-mid-sni → tlsrec:body-sni-length → tlsrec:body-extension-start → tlsrec:body-sni-list → tlsrec:body-extension-length → tlsrec:body-sni-type → tlsrec:body-extensions → tlsrec:body-suites → tlsrec:body-compression → tlsrec:random → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
 динамические позиции. Для имени без точки позиции по меткам пропускаются. Если граница
 перед первой точкой, сразу после неё или в середине первой метки совпадает
 с ранее проверенным смещением 1 или 3, авто её пропускает. Например, для
@@ -564,6 +566,8 @@ Rust открывает фильтр на исходящий поток само
     python tests/race_expiry.py goydpi-core.exe
     python tests/race_parallel_expiry.py goydpi-core.exe
     python tests/race_parallel_expiry.py goydpi-core.exe --late-close
+    python tests/race_parallel_expiry.py goydpi-core.exe --abort-old
+    python tests/race_parallel_expiry.py goydpi-core.exe --abort-old --reverse
     python tests/race_parallel_expiry.py goydpi-core.exe --late-close --reverse
     python tests/race_parallel_expiry.py goydpi-core.exe --mixed
     python tests/race_parallel_expiry.py goydpi-core.exe --mixed --reverse
@@ -713,6 +717,11 @@ ClientHello должен вызвать перестановку без холо
 При планировании ранней проверки стенд учитывает время подключения к localhost.
 Если контрольный SOCKS-запрос не успел до истечения TTL, тест завершается
 с ошибкой probe missed original TTL.
+
+В race_parallel_expiry.py параметр --abort-old включает --late-close.
+После истечения TTL восемь новых сессий выбирают стратегию. Стенд проверяет
+её, одновременно сбрасывает оставшиеся старые клиентские сокеты через RST
+и повторяет проверку. Параметр --reverse меняет направление перехода.
 
 В race_shared.py восемь клиентов одновременно запрашивают localhost:443
 через SOCKS5 по имени. Все используют один ключ кэша. При отмене клиентом

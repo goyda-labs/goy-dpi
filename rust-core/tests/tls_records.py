@@ -73,6 +73,7 @@ def main(exe):
                  ("tlsrec:body-sni-length", -2), ("tlsrec:body-extension-start", -9),
                  ("tlsrec:body-sni-list", -5), ("tlsrec:body-extension-length", -7),
                  ("tlsrec:body-sni-type", -3), ("tlsrec:body-extensions", "extensions"),
+                 ("tlsrec:body-suites", "suites"), ("tlsrec:body-compression", "compression"),
                  ("tlsrec:hello-body", "hello-body"), ("tlsrec:random", "random"),
                  ("tlsrec:session-id", "session-id"), ("tlsrec:compression", "compression"),
                  ("tlsrec:suites", "suites"), ("tlsrec:extensions", "extensions"),
