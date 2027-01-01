@@ -76,18 +76,13 @@ pub fn segment_at(raw: &[u8], position: Position) -> Option<[Vec<u8>; 2]> {
         return None;
     }
     let data = raw.get(start..)?;
-    if !crate::auto::hello(data, 1) {
-        return None;
-    }
     let cut = match position {
-        Position::FirstByte => 1,
-        Position::MidSni => {
-            let name = crate::tls::sni(data)?;
-            if name.len() < 2 {
-                return None;
-            }
-            name.start + name.len() / 2
-        }
+        Position::FirstByte if crate::auto::hello(data, 1) => 1,
+        Position::FirstByte => return None,
+        Position::MidSni => match crate::tls::scan(data) {
+            crate::tls::Scan::Name { mid, .. } => mid,
+            _ => return None,
+        },
     };
     let mut first = raw[..start + cut].to_vec();
     let mut rest = raw[..start].to_vec();
@@ -134,6 +129,25 @@ mod tests {
         assert_eq!(&tail[24..28], &71u32.to_be_bytes());
         assert_eq!([&head[52..], &tail[52..]].concat(), tls);
         assert_eq!(&tail[40..52], &p[40..52]);
+    }
+
+    #[test]
+    fn sni_across_records_uses_wire_offsets() {
+        let tls = crate::tls::fixture();
+        for split in 6..tls.len() {
+            let mut p = hello();
+            p.truncate(52);
+            for part in [&tls[5..split], &tls[split..]] {
+                p.extend([22, 3, 1, 0, part.len() as u8]);
+                p.extend(part);
+            }
+            p[3] = p.len() as u8;
+            let [head, tail] = segment_at(&p, Position::MidSni).unwrap();
+            let cut = 72 + if split <= 72 { 5 } else { 0 };
+            assert_eq!(head.len(), 52 + cut);
+            assert_eq!([&head[52..], &tail[52..]].concat(), p[52..]);
+            assert_eq!(&tail[24..28], &((cut - 1) as u32).to_be_bytes());
+        }
     }
 
     #[test]

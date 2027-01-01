@@ -427,6 +427,11 @@ tlsrec:session-id начинает вторую запись с байта дл�
 tlsrec:compression — с байта длины списка методов сжатия. Они не меняют
 идентификатор и не включают сжатие. В авто оба шага следуют за tlsrec:extensions.
 
+tlsrec:hello-body делит запись сразу после четырёхбайтового заголовка
+рукопожатия, tlsrec:random — перед полем ClientHello.random. Это смещения
+9 и 11 от начала записи с учётом пятибайтового заголовка TLS. Содержимое
+ClientHello не меняется. В авто эти позиции идут после tlsrec:compression.
+
 План tlsrec:end-N оставляет N последних байт имени во второй записи
 (1–252). tlsrec:last-dot выбирает позицию перед последней точкой,
 tlsrec:last-label — сразу после неё. Для a.example.org вторая часть
@@ -490,7 +495,7 @@ first-tail при длине первой метки 3 или от 5 байто�
 **auto** проверяет начало TLS на TCP/443 и ищет SNI в начале потока ClientHello без задержки прямой передачи.
 После ClientHello фатальный TLS Alert переключает стратегию для следующего
 соединения (direct → split:mid-sni → split:mid-sld →
-split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:extension-length → tlsrec:extension-start → tlsrec:suites → tlsrec:extensions → tlsrec:session-id → tlsrec:compression → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
+split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:extension-length → tlsrec:extension-start → tlsrec:suites → tlsrec:extensions → tlsrec:session-id → tlsrec:compression → tlsrec:hello-body → tlsrec:random → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
 динамические позиции. Для имени без точки позиции по меткам пропускаются. Середина первой метки
 пропускается при совпадении со смещением 1 или 3. Середина метки из одного
 байта пропускается. Обе пробы mid-sld добавляются после неудачи mid-sni,
@@ -530,7 +535,9 @@ Rust открывает фильтр на исходящий поток само
 фиксированный packet работает напрямую. Одновременный запуск с winws не проверен.
 
 **packet-sni** использует ту же обработку TCP на Windows, но делит первый сегмент
-в середине открытого имени. Если в нём нет целого поля SNI,
+в середине открытого имени. Если ClientHello разделён на несколько TLS-записей
+внутри сегмента, позиция учитывает промежуточные заголовки этих записей.
+Если в сегменте нет целого поля SNI,
 сегмент остаётся целым.
 
 ### Параллельная попытка TLS на Windows x64
@@ -644,14 +651,20 @@ ChangeCipherSpec. В каждом случае контрольный direct о�
 Один клиент отменяет соединение после ServerHello, второй проверяет сертификат
 и эхо. Проверяются оба порядка завершения и оба пути. При использовании
 ранее сохранённого direct или packet-sni клиент должен продолжить обмен
-после первой записи ClientHello, чтобы ServerHello продлил срок решения.
-Проверка рассчитана на ClientHello в одной записи, в том числе при нескольких
-чтениях TCP. Это не полная проверка состояния TLS.
+после всего ClientHello, чтобы ServerHello продлил срок решения.
+Наблюдатель считает байты сообщения без заголовков TLS, в том числе
+при разрыве заголовка рукопожатия между записями. Лимит 16 записей
+и 16 КиБ полезной нагрузки. При превышении лимита подтверждения нет.
+Это эвристика. Условие запуска холодного резерва не изменилось, для него
+по-прежнему требуется одна полная запись.
 
 Параметр --ttl 900 запускает отдельную проверку истечения записи после
 повторной отмены. С --ttl 900 --renew вместо отмены происходит успешный
 обмен, который должен продлить срок. Каждый вариант ждёт два интервала.
 Для ускоренной сборки указать фактический TTL. Параметр меняет только стенд.
+Добавление --records 2, 3 или 4 разбивает ClientHello повторной попытки
+на указанное число TLS-записей. С четырьмя записями разрыв проходит
+внутри заголовка рукопожатия. С --renew проверяются сертификат и эхо.
 
 В race_shared.py восемь клиентов одновременно запрашивают localhost:443
 через SOCKS5 по имени. Все используют один ключ кэша. При отмене клиентом

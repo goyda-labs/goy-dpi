@@ -14,6 +14,48 @@ from race_shared import abort, connect, echo, exchange, main
 from throughput import receive
 
 
+def fragment(hello, count):
+    assert hello[0] == 22 and len(hello) == 5 + int.from_bytes(hello[3:5], "big")
+    payload = hello[5:]
+    # Include a split inside the four-byte handshake header in the 4-record case.
+    cuts = {2: [48], 3: [8, 48], 4: [2, 8, 48]}[count]
+    return b"".join(hello[:3] + (b - a).to_bytes(2, "big") + payload[a:b]
+                    for a, b in zip([0] + cuts, cuts + [len(payload)]))
+
+
+def fragmented_exchange(client, ctx, index):
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    tls = ctx.wrap_bio(incoming, outgoing, server_hostname="localhost")
+    first = True
+
+    def drive(operation):
+        nonlocal first
+        while True:
+            try:
+                value = operation()
+            except ssl.SSLWantReadError:
+                data = outgoing.read()
+                client.sendall(fragment(data, args.records) if first else data)
+                first = False
+                reply = client.recv(16384)
+                assert reply
+                incoming.write(reply)
+            else:
+                client.sendall(outgoing.read())
+                return value
+
+    drive(tls.do_handshake)
+    body = bytes([index]) * 8192
+    assert drive(lambda: tls.write(body)) == len(body)
+    echoed = bytearray()
+    while len(echoed) < len(body):
+        block = drive(lambda: tls.read(8192))
+        assert block
+        echoed.extend(block)
+    assert echoed == body
+    client.close()
+
+
 def run(exe, listener, server, ctx, packet, cancel_first, ttl):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         path = Path(tmp) / "trace"
@@ -39,8 +81,10 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
             other.settimeout(8)
             return other
 
-        def pending(client, peer, force=False):
+        def pending(client, peer, force=False, records=1):
             hello = first_flight(ctx)
+            if records > 1:
+                hello = fragment(hello, records)
             client.sendall(hello)
             assert receive(peer, len(hello)) == hello
             if force:
@@ -88,11 +132,11 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
             time.sleep(max(0, learned + ttl / 2 - time.monotonic()))
             wc, wp = pair()
             if args.renew:
-                warm_request = pool.submit(exchange, wc, ctx, 42)
+                warm_request = pool.submit(fragmented_exchange if args.records > 1 else exchange, wc, ctx, 42)
                 assert wp.recv(1, socket.MSG_PEEK) == bytes([22])
                 finish(wp, warm_request)
             else:
-                pending(wc, wp)()
+                pending(wc, wp, records=args.records)()
             assert sends() == 1 + packet
             time.sleep(max(0, learned + ttl + 0.5 - time.monotonic()))
         client, peer = pair()
@@ -129,7 +173,10 @@ if __name__ == "__main__":
     parser.add_argument("exe")
     parser.add_argument("--ttl", type=int, default=0, help="also check expiry, match build TTL")
     parser.add_argument("--renew", action="store_true", help="complete warm TLS as positive control")
+    parser.add_argument("--records", type=int, choices=range(1, 5), default=1)
     args = parser.parse_args()
+    if args.records > 1 and not args.ttl:
+        parser.error("--records requires --ttl")
     if args.renew and not args.ttl:
         parser.error("--renew requires --ttl")
     main(args.exe, exercise)

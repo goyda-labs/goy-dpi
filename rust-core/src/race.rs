@@ -204,6 +204,52 @@ mod tests {
     }
 
     #[test]
+    fn fragmented_hello_never_counts_as_progress() {
+        let hello = tls::fixture();
+        let body = &hello[5..];
+        for cuts in [vec![48], vec![8, 48], vec![1, 2, 3, 4, 17, 48]] {
+            let mut wire = Vec::new();
+            let mut start = 0;
+            for end in cuts.into_iter().chain([body.len()]) {
+                wire.extend_from_slice(&[22, 3, 3, 0, (end - start) as u8]);
+                wire.extend_from_slice(&body[start..end]);
+                start = end;
+            }
+            wire.extend_from_slice(&[20, 3, 3, 0, 1, 1, 23, 3, 3, 0, 8, 42]);
+            for split in 0..wire.len() {
+                let mut sent = Prefix::upload(true);
+                sent.record(&wire[..split], &mut false);
+                assert!(!client_continued(sent.continuation()));
+                sent.record(&wire[split..], &mut false);
+                assert!(client_continued(sent.continuation()));
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_or_over_budget_hello_cannot_confirm_a_strategy() {
+        let hello = tls::fixture();
+        let mut too_many = Vec::new();
+        for byte in &hello[5..] {
+            too_many.extend_from_slice(&[22, 3, 3, 0, 1, *byte]);
+        }
+        let mut short = hello.clone();
+        short[8] -= 1;
+        let mut truncated = hello.clone();
+        truncated.pop();
+        let mut bad = hello;
+        bad[5] = 2;
+        for mut wire in [too_many, short, truncated, bad, vec![22, 3, 3, 0, 0]] {
+            wire.extend_from_slice(&[23, 3, 3, 0, 8, 42]);
+            let mut observed = Prefix::upload(true);
+            for byte in &wire {
+                observed.record(std::slice::from_ref(byte), &mut false);
+            }
+            assert!(!client_continued(observed.continuation()));
+        }
+    }
+
+    #[test]
     fn only_a_single_fresh_named_record_is_eligible() {
         let data = tls::fixture();
         assert!(eligible(&data));

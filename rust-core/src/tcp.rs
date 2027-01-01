@@ -462,6 +462,8 @@ mod tests {
             "tlsrec:extensions",
             "tlsrec:session-id",
             "tlsrec:compression",
+            "tlsrec:hello-body",
+            "tlsrec:random",
             "tlsrec:first-dot",
             "tlsrec:last-dot",
             "tlsrec:mid-first-label",

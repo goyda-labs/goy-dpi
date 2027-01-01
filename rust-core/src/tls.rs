@@ -148,6 +148,8 @@ pub(crate) enum Boundary {
     Extensions,
     SessionId,
     Compression,
+    HelloBody,
+    Random,
     FirstDot,
     FirstLabel,
     MidFirstLabel,
@@ -194,6 +196,8 @@ pub(crate) fn record_boundary(data: &[u8], position: Boundary) -> Result<Option<
             Boundary::Extensions => return Some(fields.extensions),
             Boundary::SessionId => return Some(5 + 4 + 2 + 32),
             Boundary::Compression => return Some(fields.compression),
+            Boundary::HelloBody => return Some(5 + 4),
+            Boundary::Random => return Some(5 + 4 + 2),
             Boundary::Offset(n) => n,
             Boundary::FromEnd(n) => name.len().checked_sub(n)?,
             Boundary::MidFirstLabel | Boundary::FirstTail => {

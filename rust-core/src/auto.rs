@@ -23,6 +23,8 @@ pub(crate) enum Mode {
     Extensions,
     SessionId,
     Compression,
+    HelloBody,
+    Random,
     FirstDot,
     FirstLabel,
     MidFirstLabel,
@@ -47,7 +49,7 @@ pub(crate) enum Name {
 
 impl Mode {
     pub(crate) fn needs_name(self) -> bool {
-        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::SniStart | Self::SniLength | Self::SniType | Self::SniList | Self::ExtensionLength | Self::ExtensionStart | Self::Suites | Self::Extensions | Self::SessionId | Self::Compression | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
+        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::SniStart | Self::SniLength | Self::SniType | Self::SniList | Self::ExtensionLength | Self::ExtensionStart | Self::Suites | Self::Extensions | Self::SessionId | Self::Compression | Self::HelloBody | Self::Random | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
     }
 }
 
@@ -239,7 +241,9 @@ impl Selector {
                 Mode::Suites => Mode::Extensions,
                 Mode::Extensions => Mode::SessionId,
                 Mode::SessionId => Mode::Compression,
-                Mode::Compression => Mode::FirstDot,
+                Mode::Compression => Mode::HelloBody,
+                Mode::HelloBody => Mode::Random,
+                Mode::Random => Mode::FirstDot,
                 Mode::FirstDot => Mode::FirstLabel,
                 // Offsets 1 and 3 have already been tried.
                 Mode::FirstLabel if matches!(name, Name::Dotted(n, _, _) if !matches!(n / 2, 0 | 1 | 3)) => Mode::MidFirstLabel,
@@ -299,12 +303,70 @@ pub(crate) fn hello(data: &[u8], kind: u8) -> bool {
 }
 
 // A cached connection sends ClientHello through the normal TCP pump.
-// Skip its first record, then retain only enough for CCS + the next header.
+// Count handshake bytes across TLS records, independently of TCP reads.
+// Retain only the headers and at most CCS + the next record prefix.
 #[derive(Default)]
 struct AfterHello {
-    seen: usize,
+    record: [u8; 5],
+    record_used: usize,
+    remaining: usize,
+    records: u8,
+    handshake: [u8; 4],
+    payload: usize,
+    invalid: bool,
     head: [u8; 12],
     len: usize,
+}
+
+impl AfterHello {
+    fn record(&mut self, mut data: &[u8]) {
+        if self.invalid || self.len == self.head.len() {
+            return;
+        }
+        while !data.is_empty() {
+            if self.remaining == 0 {
+                if self.payload >= 4 {
+                    let [kind, a, b, c] = self.handshake;
+                    let total = 4 + u32::from_be_bytes([0, a, b, c]) as usize;
+                    if kind != 1 || total > 16384 || self.payload > total {
+                        self.invalid = true;
+                        return;
+                    }
+                    if self.payload == total {
+                        let n = data.len().min(self.head.len() - self.len);
+                        self.head[self.len..self.len + n].copy_from_slice(&data[..n]);
+                        self.len += n;
+                        return;
+                    }
+                }
+                let n = (5 - self.record_used).min(data.len());
+                self.record[self.record_used..self.record_used + n].copy_from_slice(&data[..n]);
+                self.record_used += n;
+                if self.record_used < 5 {
+                    return;
+                }
+                data = &data[n..];
+                self.record_used = 0;
+                self.records += 1;
+                let [kind, major, minor, hi, lo] = self.record;
+                self.remaining = usize::from(u16::from_be_bytes([hi, lo]));
+                if self.records > 16 || kind != 22 || major != 3 || minor > 3
+                    || self.remaining == 0 || self.payload + self.remaining > 16384
+                {
+                    self.invalid = true;
+                    return;
+                }
+            }
+            let n = data.len().min(self.remaining);
+            if self.payload < 4 {
+                let take = n.min(4 - self.payload);
+                self.handshake[self.payload..self.payload + take].copy_from_slice(&data[..take]);
+            }
+            self.payload += n;
+            self.remaining -= n;
+            data = &data[n..];
+        }
+    }
 }
 
 #[derive(Default)]
@@ -382,21 +444,7 @@ impl Prefix {
             prefix.len += take;
         }
         if let Some(after) = &mut prefix.after_hello {
-            if after.len == after.head.len() {
-                return;
-            }
-            if prefix.len >= 6 {
-                if !hello(&prefix.bytes, 1) {
-                    prefix.after_hello = None;
-                    return;
-                }
-                let end = 5 + usize::from(u16::from_be_bytes([prefix.bytes[3], prefix.bytes[4]]));
-                let skip = end.saturating_sub(after.seen).min(n);
-                let take = (n - skip).min(after.head.len() - after.len);
-                after.head[after.len..after.len + take].copy_from_slice(&buf[skip..skip + take]);
-                after.len += take;
-            }
-            after.seen += n;
+            after.record(buf);
         }
     }
 }
@@ -534,7 +582,7 @@ mod tests {
         s.reset_packet("other");
         assert_eq!(s.choose("other"), Mode::Sni);
         for mode in [Mode::Direct, Mode::PacketSni, Mode::Sni, Mode::MidSld,
-                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::FirstDot, Mode::FirstLabel,
+                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::Random, Mode::FirstDot, Mode::FirstLabel,
                      Mode::MidFirstLabel, Mode::MidLastLabel, Mode::SldHead, Mode::SldTail, Mode::FirstTail, Mode::LastHead, Mode::Split1, Mode::Split2, Mode::Packet] {
             assert_eq!(s.choose("h"), mode);
             s.update("h", mode, true, &data, &[], if matches!(mode, Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel | Mode::SldTail | Mode::FirstTail) { Name::Dotted(5, 4, true) } else { Name::DistinctSld });
@@ -701,6 +749,8 @@ mod loopback {
         exercise_sld(false, Some(super::Mode::Extensions));
         exercise_sld(false, Some(super::Mode::SessionId));
         exercise_sld(false, Some(super::Mode::Compression));
+        exercise_sld(false, Some(super::Mode::HelloBody));
+        exercise_sld(false, Some(super::Mode::Random));
     }
 
     fn exercise_sld(edges: bool, stop: Option<super::Mode>) {
@@ -712,7 +762,7 @@ mod loopback {
         let selector = policy.selector.as_ref().unwrap();
         let mut modes = vec![
             Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld,
-            Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
+            Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::Random, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
         ];
         if edges {
             modes.extend([Mode::SldHead, Mode::SldTail, Mode::LastHead]);
@@ -761,6 +811,8 @@ mod loopback {
                     Mode::Extensions => Some(50),
                     Mode::SessionId => Some(43),
                     Mode::Compression => Some(48),
+                    Mode::HelloBody => Some(9),
+                    Mode::Random => Some(11),
                     Mode::FirstDot => Some(if edges { 69 } else { 74 }),
                     Mode::FirstLabel => Some(if edges { 70 } else { 75 }),
                     Mode::SldHead => Some(71),
