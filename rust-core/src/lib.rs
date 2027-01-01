@@ -431,9 +431,9 @@ async fn relay(
             None if packet.is_some() => (Mode::Packet, false, None),
             None => (Mode::Direct, false, None),
         };
-        let chain = !policy.stages.is_empty() && matches!(mode, Mode::Packet | Mode::Chain(_));
+        let chain = !policy.stages.is_empty() && matches!(mode, Mode::Packet | Mode::Chain(_) | Mode::ChainRetry(_));
         let split = match mode {
-            Mode::Chain(n) => Split::retry_record(n.into()),
+            Mode::Chain(n) | Mode::ChainRetry(n) => Split::retry_record(n.into()),
             Mode::RecordOne if cached.is_some() => Split::retry_record(policy.retry_offset),
             Mode::RecordOne => "tlsrec:1+s".parse().unwrap(),
             Mode::RecordThree => "tlsrec:3+s".parse().unwrap(),
@@ -512,7 +512,7 @@ async fn relay(
         }
         if let Some(test) = &mut probe {
             test.strategy = match mode {
-                Mode::Chain(_) => "cached/chain",
+                Mode::Chain(_) | Mode::ChainRetry(_) => "cached/chain",
                 Mode::Direct => "direct",
                 Mode::DirectRetry => "direct-retry",
                 Mode::RecordOne if cached.is_some() && policy.retry_offset != 1 => "cached/tlsrec",
@@ -581,8 +581,12 @@ async fn relay(
                 }
                 retried = attempt?;
             }
-            let limit = adaptive.filter(|_| cold && packet.is_some() && !split.enabled())
-                .map(|selector| if mode == Mode::DirectRetry {
+            let timed_chain = !policy.stages.is_empty() && packet.is_some()
+                && matches!(mode, Mode::Direct | Mode::DirectRetry | Mode::Chain(_) | Mode::ChainRetry(_));
+            let limit = adaptive.filter(|_| timed_chain || (cold && packet.is_some() && !split.enabled()))
+                .map(|selector| if timed_chain && matches!(mode, Mode::DirectRetry | Mode::ChainRetry(_)) {
+                    selector.cold_limit(connect_time).max(Duration::from_secs(9))
+                } else if mode == Mode::DirectRetry {
                     Duration::from_secs(12)
                 } else {
                     selector.cold_limit(connect_time)
@@ -610,7 +614,7 @@ async fn relay(
                 }
             }
             let observe = adaptive.is_some() || retried != 0 || cached.is_some();
-            let watch_hello = cached.is_some() || matches!(mode, Mode::Chain(_)) || ((policy.race || !policy.stages.is_empty()) && start.is_none()
+            let watch_hello = cached.is_some() || matches!(mode, Mode::Chain(_) | Mode::ChainRetry(_)) || ((policy.race || !policy.stages.is_empty()) && start.is_none()
                 && matches!(mode, Mode::Direct | Mode::PacketSni | Mode::DirectRetry));
             let (sent, mut received) = tcp::transfer(
                     &mut client,
@@ -663,10 +667,21 @@ async fn relay(
             }
         }
         if let Some(selector) = adaptive {
+            if !policy.stages.is_empty() {
+                if received.cold_timeout {
+                    if !sent.input_ended {
+                        selector.chain_timeout(&key, mode, expires);
+                    }
+                    return Ok(());
+                }
+                if !unconfirmed_reply && race::client_continued(sent.continuation()) {
+                    selector.learn_latency(&sent, &received);
+                }
+            }
             if chain {
                 let success = auto::hello(received.bytes(), 2);
                 let offset = match mode {
-                    Mode::Chain(n) if sent.sni => n,
+                    Mode::Chain(n) | Mode::ChainRetry(n) if sent.sni => n,
                     Mode::Packet if retried != 0 || confirmed == Some(true) => retried,
                     _ => return Ok(()),
                 };
@@ -689,7 +704,7 @@ async fn relay(
             if (policy.race || !policy.stages.is_empty()) && sent.input_ended && received.bytes().is_empty() {
                 return Ok(());
             }
-            if cold && !packet_won {
+            if cold && !packet_won && policy.stages.is_empty() {
                 selector.learn_latency(&sent, &received);
             }
             if policy.race && cold && auto::hello(received.bytes(), 2) {

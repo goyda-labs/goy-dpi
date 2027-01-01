@@ -7,6 +7,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Mode {
     Chain(u8),
+    ChainRetry(u8),
     Direct,
     DirectRetry,
     Sni,
@@ -102,13 +103,38 @@ impl Selector {
         entry.when = Instant::now();
     }
 
+    // A group of simultaneous short deadlines counts as one failure. Only a
+    // later connection selected in retry mode can invalidate the saved plan.
+    pub fn chain_timeout(&self, host: &str, mode: Mode, expiry: Option<Instant>) {
+        let mut table = self.entries.lock().unwrap();
+        let now = Instant::now();
+        if !self.chain || !expiry.is_some_and(|end| end > now) {
+            return;
+        }
+        let next = match mode {
+            Mode::Direct => Mode::DirectRetry,
+            Mode::DirectRetry => Mode::Packet,
+            Mode::Chain(n) => Mode::ChainRetry(n),
+            Mode::ChainRetry(_) => Mode::Sni,
+            _ => return,
+        };
+        if let Some(entry) = table.get_mut(host) {
+            if entry.mode == mode && expiry == Some(entry.when + Duration::from_secs(900)) {
+                entry.mode = next;
+                entry.confirmed = false;
+            }
+        } else if mode == Mode::Direct {
+            Self::insert(&mut table, host, Entry { mode: next, when: now, confirmed: false });
+        }
+    }
+
     pub fn cold_limit(&self, connect: Duration) -> Duration {
         let recent = self.latency.lock().unwrap();
         let peak = recent.iter()
             .filter(|(at, _)| at.elapsed() < Duration::from_secs(300))
             .map(|(_, elapsed)| *elapsed)
             .max();
-        let budget = peak.map_or(Duration::from_secs(6), |t| t.saturating_mul(2));
+        let budget = peak.map_or(Duration::from_secs(if self.chain { 4 } else { 6 }), |t| t.saturating_mul(2));
         connect.saturating_mul(6).max(budget)
             .clamp(Duration::from_secs(4), Duration::from_secs(12))
     }
@@ -542,6 +568,32 @@ mod tests {
         s.entries.lock().unwrap().get_mut("h").unwrap().when -= Duration::from_secs(901);
         s.finish_chain("h", cached.0, cached.2, 8, false);
         assert_eq!(s.choose("h"), Mode::Direct);
+    }
+
+    #[test]
+    fn chain_timeouts_require_an_independent_retry() {
+        let s = Selector::with_chain();
+        let expire = |mode, end| s.chain_timeout("h", mode, end);
+        let cold = s.select_until("h");
+        expire(cold.0, cold.2);
+        expire(cold.0, cold.2);
+        let retry = s.select_until("h");
+        assert_eq!(retry.0, Mode::DirectRetry);
+        expire(retry.0, retry.2);
+        assert_eq!(s.choose("h"), Mode::Packet);
+        s.finish_chain("h", Mode::Packet, retry.2, 8, true);
+        let cached = s.select_until("h");
+        expire(cached.0, cached.2);
+        expire(cached.0, cached.2);
+        assert_eq!(s.choose("h"), Mode::ChainRetry(8));
+        s.finish_chain("h", Mode::ChainRetry(8), cached.2, 8, true);
+        assert_eq!(s.choose("h"), Mode::Chain(8));
+        expire(cached.0, cached.2);
+        assert_eq!(s.choose("h"), Mode::Chain(8));
+        let current = s.select_until("h");
+        expire(current.0, current.2);
+        expire(Mode::ChainRetry(8), current.2);
+        assert_eq!(s.choose("h"), Mode::Sni);
     }
 
     #[test]

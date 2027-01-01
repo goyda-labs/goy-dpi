@@ -80,6 +80,17 @@ enum First<'a> {
     Download(&'a tokio::sync::Notify, Duration),
 }
 
+fn arm_first_response(first: &mut Option<First<'_>>, observe: Option<&mut Prefix>, data: &[u8]) {
+    if let Some(First::Upload(ready)) = first.take() {
+        if complete_hello(data) {
+            if let Some(prefix) = observe {
+                prefix.first_at = Some(std::time::Instant::now());
+            }
+            ready.notify_one();
+        }
+    }
+}
+
 async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     mut src: R,
     mut dst: W,
@@ -144,6 +155,8 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                         prefix.sni = true;
                         prefix.distinct_sld = distinct_sld;
                     }
+                    // Dynamic record plans consume the hello before the regular pump.
+                    arm_first_response(&mut first, observe.as_deref_mut(), &buf[..n]);
                     n = 0;
                 }
                 break;
@@ -214,14 +227,7 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         with_idle(alarm.as_mut(), idle, dst.write_all(&buf[..n])).await?;
         #[cfg(feature = "tcp-profile")]
         stats.write(started);
-        if let Some(First::Upload(ready)) = first.take() {
-            if complete_hello(&buf[..n]) {
-                if let Some(prefix) = observe.as_deref_mut() {
-                    prefix.first_at = Some(std::time::Instant::now());
-                }
-                ready.notify_one();
-            }
-        }
+        arm_first_response(&mut first, observe.as_deref_mut(), &buf[..n]);
         if let Some(at) = next {
             offset += n;
             if offset == at {
