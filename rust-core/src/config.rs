@@ -22,6 +22,7 @@ impl Trigger {
 pub enum Plan {
     Stream(Split),
     Auto,
+    AutoQuic,
     Packet,
     PacketSni,
     AutoPacket,
@@ -85,6 +86,7 @@ impl FromStr for Plan {
                 if singles.len() == stages.len() { Self::AutoChain(singles) } else { Self::AutoRecords(stages) }
             }
             "auto" => Self::Auto,
+            "auto-quic" => Self::AutoQuic,
             "packet" => Self::Packet,
             "packet-sni" => Self::PacketSni,
             "auto-packet-race" => Self::AutoPacketRace,

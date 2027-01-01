@@ -72,6 +72,7 @@ pub struct Policy {
     denied: Arc<HashSet<String>>,
     denied_ips: Arc<HashSet<IpAddr>>,
     quic_pair: bool,
+    quic_auto: bool,
     race: bool,
     lists: Option<Arc<lists::Lists>>,
     selector: Option<Arc<Selector>>,
@@ -95,6 +96,12 @@ impl Policy {
     pub fn with_port_chain(mut self, chain: catalog::Preview) -> Self {
         self.port_chain = Some(Arc::new(chain));
         self
+    }
+
+    /// Use a matching pair already queued at the relay, without waiting for one.
+    pub fn adaptive_quic(mut self) -> Self {
+        self.quic_auto = true;
+        self.adaptive()
     }
 
     pub fn adaptive(mut self) -> Self {
@@ -488,7 +495,7 @@ async fn relay(
             Mode::Split1 => "split:1".parse().unwrap(),
             Mode::Split2 => "split:2".parse().unwrap(),
             _ if selected => match &http {
-                Some((_, _, (plan, _))) => Split::http(*plan),
+                Some((_, _, choice)) => Split::http(choice.plan),
                 None => policy.port_chain.as_ref().map_or(split, |chain| chain.select(port)),
             },
             _ => Split::default(),
@@ -531,7 +538,7 @@ async fn relay(
         if let Some(test) = &mut probe {
             test.strategy = match mode {
                 Mode::Chain(_) | Mode::ChainRetry(_) => "cached/chain",
-                Mode::Direct => http.as_ref().map_or("direct", |(_, _, (plan, _))| plan.name()),
+                Mode::Direct => http.as_ref().map_or("direct", |(_, _, choice)| choice.plan.name()),
                 Mode::DirectRetry => "direct-retry",
                 Mode::RecordOne if cached.is_some() && policy.retry_offset != 1 => "cached/tlsrec",
                 Mode::RecordOne if cached.is_some() => "cached/tlsrec:1+s",
@@ -669,8 +676,11 @@ async fn relay(
         }
         let (sent, received) = result?;
         if let Some((cache, key, choice)) = http {
-            if sent.http_request && !sent.input_ended && received.reset && received.bytes().is_empty() {
-                cache.reset(key, choice);
+            if sent.http_request {
+                let success = received.http_success();
+                if success || (!sent.input_ended && received.reset && received.bytes().is_empty()) {
+                    cache.finish(&key, choice, success);
+                }
             }
             return Ok(());
         }

@@ -38,7 +38,7 @@ async def tunnel(port, cert, version, large):
     # Multiple ALPN offers exercise a real ClientHello spanning two datagrams.
     offers = ["goydpi-test"] + ([str(i)+"x"*180 for i in range(8)] if large else [])
     client = QuicConfiguration(is_client=True, alpn_protocols=offers, server_name="localhost",
-                               cafile=str(cert), supported_versions=[version])
+                               cafile=str(cert.with_name("ca.pem")), supported_versions=[version])
     transport, server = await asyncio.get_running_loop().create_datagram_endpoint(
         lambda: Server(configuration=config, stream_handler=lambda r,w: asyncio.create_task(echo(r,w))),
         local_addr=("127.0.0.1",0))
@@ -146,11 +146,24 @@ async def singleton(port, pair):
 
 async def run(exe, folder):
     key, cert = folder/"key.pem", folder/"cert.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
-                    "-keyout", key, "-out", cert], check=True, stderr=subprocess.PIPE)
-    for pair in (False,True):
-        args=[exe,"serve","rules.txt","0","auto"]+(["--quic-pair"] if pair else [])
+    ca, ca_key, csr = folder/"ca.pem", folder/"ca.key", folder/"server.csr"
+    ext = folder/"server.ext"
+    ext.write_text("basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\n"
+                   "keyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
+                   "authorityKeyIdentifier=keyid,issuer\nsubjectKeyIdentifier=hash\n", encoding="ascii")
+
+    def openssl(*args):
+        subprocess.run(["openssl", *args], check=True, stderr=subprocess.PIPE, timeout=20)
+
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-subj", "/CN=Loopback Test CA", "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-keyout", ca_key, "-out", ca)
+    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
+            "-keyout", key, "-out", csr)
+    openssl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-CAcreateserial",
+            "-days", "1", "-extfile", ext, "-out", cert)
+    for pair in (False,True,"auto"):
+        args=[exe,"serve","rules.txt","0","auto-quic" if pair=="auto" else "auto"]+(["--quic-pair"] if pair is True else [])
         proxy=subprocess.Popen(args,stdout=subprocess.PIPE,text=True)
         try:
             port=int(proxy.stdout.readline().strip().split(":")[-1])
@@ -164,9 +177,9 @@ async def run(exe, folder):
                         assert len(sent)==2
                         length=7+sent[0][5]+sent[0][6+sent[0][5]]
                         same=sent[0][1:length]==sent[1][1:length] and sent[0][0]>>4==sent[1][0]>>4
-                        reverse=pair and same
+                        reverse=bool(pair) and same and (pair is True or received==sent[::-1])
                         assert received==(sent[::-1] if reverse else sent), (version, pair, large)
-                        if large and pair:
+                        if large and pair is True:
                             assert reverse
                         print(f"PASS {version.name} pair={pair} large={large} reordered={reverse}, 1 MiB echo, handshake={ms:.2f}ms")
             await singleton(port,pair)

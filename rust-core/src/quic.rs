@@ -81,6 +81,7 @@ impl Pair {
         dest: SocketAddr,
         first: &[u8],
         start: usize,
+        wait: bool,
     ) -> io::Result<Option<&[u8]>> {
         let Some(id) = initial(&first[start..]) else {
             return Ok(None);
@@ -98,7 +99,7 @@ impl Pair {
         let now = Instant::now();
         let second = loop {
             match local.try_recv_from(&mut self.buffer) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock && now.elapsed() < WINDOW => {
+                Err(e) if wait && e.kind() == io::ErrorKind::WouldBlock && now.elapsed() < WINDOW => {
                     tokio::task::yield_now().await;
                     if now.elapsed() >= WINDOW {
                         break Err(e);
@@ -150,7 +151,7 @@ mod tests {
             .unwrap();
         local.readable().await.unwrap();
         assert!(pair
-            .schedule(&local, addr, addr, &d, 0)
+            .schedule(&local, addr, addr, &d, 0, true)
             .await
             .unwrap()
             .is_none());
@@ -159,13 +160,41 @@ mod tests {
         assert_eq!(&out[..8], b"ordinary");
         d[7] = 1;
         assert!(pair
-            .schedule(&local, addr, addr, &d, 0)
+            .schedule(&local, addr, addr, &d, 0, true)
             .await
             .unwrap()
             .is_none());
 
         assert!(pair.queued.is_none());
         assert_eq!(pair.seen.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn auto_only_uses_an_already_queued_matching_pair() {
+        let local = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = other.local_addr().unwrap();
+        let mut d = vec![0u8; 1200];
+        d[0] = 0xc0;
+        d[4] = 1;
+        d[5] = 8;
+        d[16] = 0x44;
+        d[17] = 0x9e;
+        let mut pair = Pair::default();
+        for matching in [true, false] {
+            d[6] += 1;
+            let mut next = d.clone();
+            next[7] = u8::from(!matching);
+            next[1199] = 1;
+            other.send_to(&next, local.local_addr().unwrap()).await.unwrap();
+            // Readiness alone may still refer to the previous datagram.
+            let mut probe = [0; 1200];
+            assert_eq!(local.peek_from(&mut probe).await.unwrap(), (next.len(), addr));
+            assert_eq!(probe.as_slice(), next);
+            let second = pair.schedule(&local, addr, addr, &d, 0, false).await.unwrap();
+            assert_eq!(second, matching.then_some(next.as_slice()));
+            assert_eq!(pair.has_queued(), !matching);
+        }
     }
 
     #[test]

@@ -239,8 +239,8 @@ async fn run(
             v6.as_ref().unwrap()
         };
         let mut sent = false;
-        if policy.quic_pair && selected {
-            if let Some(second) = pair.schedule(&local, from, dest, &buf[..n], start).await? {
+        if (policy.quic_pair || policy.quic_auto) && selected {
+            if let Some(second) = pair.schedule(&local, from, dest, &buf[..n], start, policy.quic_pair).await? {
                 if let Ok(bytes) = up.send_to(second, dest).await {
                     sent = true;
                     if let Some(c) = &policy.counters {

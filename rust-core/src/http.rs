@@ -81,45 +81,109 @@ impl Plan {
     }
 }
 
+const TTL: Duration = Duration::from_secs(900);
+
+#[derive(Clone, Copy)]
+pub(crate) struct Choice {
+    pub plan: Plan,
+    until: Instant,
+    generation: u64,
+}
+
+struct Entry {
+    choice: Choice,
+    // A concurrent success may undo just one unconfirmed reset.
+    predecessor: Option<u64>,
+}
+
 #[derive(Default)]
-pub(crate) struct Cache(Mutex<HashMap<String, (Plan, Instant)>>);
+struct Table {
+    entries: HashMap<String, Entry>,
+    generation: u64,
+}
+
+impl Table {
+    fn choice(&mut self, plan: Plan, until: Instant) -> Choice {
+        self.generation = self.generation.wrapping_add(1);
+        Choice {
+            plan,
+            until,
+            generation: self.generation,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Cache(Mutex<Table>);
 
 impl Cache {
-    pub fn select(&self, key: &str) -> (Plan, Option<Instant>) {
+    pub fn select(&self, key: &str) -> Choice {
         let mut table = self.0.lock().unwrap();
-        if let Some(&(plan, until)) = table.get(key) {
-            if until > Instant::now() {
-                return (plan, Some(until));
+        let now = Instant::now();
+        if let Some(entry) = table.entries.get(key) {
+            if entry.choice.until > now {
+                return entry.choice;
             }
-            table.remove(key);
         }
-        (Plan::Direct, None)
+        let choice = table.choice(Plan::Direct, now + TTL);
+        if table.entries.len() >= 512 {
+            table.entries.retain(|_, entry| entry.choice.until > now);
+            if table.entries.len() >= 512 {
+                // Prefer dropping a direct entry to losing a learned fallback.
+                let oldest = table
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, entry)| {
+                        (entry.choice.plan != Plan::Direct, entry.choice.until)
+                    })
+                    .map(|(key, _)| key.clone());
+                if let Some(oldest) = oldest {
+                    table.entries.remove(&oldest);
+                }
+            }
+        }
+        table.entries.insert(
+            key.to_owned(),
+            Entry {
+                choice,
+                predecessor: None,
+            },
+        );
+        choice
     }
 
-    // Only an upstream TCP reset before any response changes the next connection.
-    pub fn reset(&self, key: String, previous: (Plan, Option<Instant>)) {
+    pub fn finish(&self, key: &str, previous: Choice, success: bool) {
         let mut table = self.0.lock().unwrap();
-        if table
-            .get(&key)
-            .map(|&(p, t)| (p, Some(t)))
-            .unwrap_or((Plan::Direct, None))
-            != previous
+        let now = Instant::now();
+        let Some(entry) = table.entries.get(key) else {
+            return;
+        };
+        if previous.until <= now || entry.choice.until <= now {
+            return;
+        }
+        if entry.choice.generation != previous.generation
+            && !(success && entry.predecessor == Some(previous.generation))
         {
             return;
         }
-        let next = match previous.0 {
-            Plan::Direct => Plan::LowerHost,
-            Plan::LowerHost => Plan::SplitHost,
-            Plan::SplitHost => Plan::SplitMethod,
-            Plan::SplitMethod => Plan::Direct,
+        let next = if success {
+            // Invalidate outstanding resets without renewing the winning TTL.
+            table.choice(previous.plan, previous.until)
+        } else {
+            let plan = match previous.plan {
+                Plan::Direct => Plan::LowerHost,
+                Plan::LowerHost => Plan::SplitHost,
+                Plan::SplitHost => Plan::SplitMethod,
+                Plan::SplitMethod => Plan::Direct,
+            };
+            table.choice(plan, now + TTL)
         };
-        if table.len() >= 512 && !table.contains_key(&key) {
-            table.retain(|_, (_, end)| *end > Instant::now());
-            if table.len() >= 512 {
-                return;
-            }
+        if let Some(entry) = table.entries.get_mut(key) {
+            *entry = Entry {
+                choice: next,
+                predecessor: (!success).then_some(previous.generation),
+            };
         }
-        table.insert(key, (next, Instant::now() + Duration::from_secs(900)));
     }
 }
 
@@ -148,6 +212,37 @@ mod tests {
         }
     }
     #[test]
+    fn success_beats_overlapping_resets_without_extending_ttl() {
+        for first in [true, false] {
+            let cache = Cache::default();
+            let old = cache.select("h");
+            cache.finish("h", old, first);
+            cache.finish("h", old, !first);
+            let kept = cache.select("h");
+            assert_eq!(kept.plan, Plan::Direct);
+            assert_eq!(kept.until, old.until);
+            cache.finish("h", kept, false);
+            cache.finish("h", old, true);
+            assert_eq!(cache.select("h").plan, Plan::LowerHost);
+        }
+    }
+
+    #[test]
+    fn bounded_cache_preserves_fallbacks_and_ignores_evicted_results() {
+        let cache = Cache::default();
+        let initial = cache.select("saved");
+        cache.finish("saved", initial, false);
+        let old = cache.select("oldest");
+        for i in 0..511 {
+            cache.select(&i.to_string());
+        }
+        assert_eq!(cache.0.lock().unwrap().entries.len(), 512);
+        assert_eq!(cache.select("saved").plan, Plan::LowerHost);
+        cache.finish("oldest", old, false);
+        assert_eq!(cache.select("oldest").plan, Plan::Direct);
+    }
+
+    #[test]
     fn parallel_resets_advance_once() {
         let cache = Cache::default();
         for plan in [
@@ -157,10 +252,10 @@ mod tests {
             Plan::Direct,
         ] {
             let old = cache.select("h");
-            cache.reset("h".into(), old);
-            cache.reset("h".into(), old);
-            assert_eq!(cache.select("h").0, plan);
-            assert_eq!(cache.select("other").0, Plan::Direct);
+            cache.finish("h", old, false);
+            cache.finish("h", old, false);
+            assert_eq!(cache.select("h").plan, plan);
+            assert_eq!(cache.select("other").plan, Plan::Direct);
         }
     }
 }

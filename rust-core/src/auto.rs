@@ -526,6 +526,11 @@ impl Prefix {
         &self.bytes[..self.len.min(6)]
     }
 
+    pub fn http_success(&self) -> bool {
+        matches!(&self.bytes[..self.len],
+            [b'H', b'T', b'T', b'P', b'/', b'1', b'.', b'0' | b'1', b' ', b'2' | b'3', b'0'..=b'9', b'0'..=b'9'])
+    }
+
     pub fn fatal_alert(&self) -> bool {
         matches!(&self.bytes[..self.len], [21, 3, 0..=3, 0, 2, 2, _, ..])
     }
@@ -576,7 +581,7 @@ impl Prefix {
         // Retain a complete alert or a second header after compatibility CCS.
         let kind = if prefix.len == 0 { buf.first().copied().unwrap_or(0) } else { prefix.bytes[0] };
         let limit = match kind {
-            20 => prefix.bytes.len(),
+            20 | b'H' => prefix.bytes.len(),
             21 => 7,
             _ => 6,
         };
