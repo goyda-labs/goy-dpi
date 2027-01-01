@@ -72,6 +72,8 @@ impl FromStr for Split {
             "tlsrec:first-dot" => Some(Marker::Record(Boundary::FirstDot)),
             "tlsrec:last-dot" => Some(Marker::Record(Boundary::LastDot)),
             "tlsrec:mid-first-label" => Some(Marker::Record(Boundary::MidFirstLabel)),
+            "tlsrec:sld-head" => Some(Marker::Record(Boundary::SldHead)),
+            "tlsrec:sld-tail" => Some(Marker::Record(Boundary::SldTail)),
             "tlsrec:mid-last-label" => Some(Marker::Record(Boundary::MidLastLabel)),
             "tlsrec:first-label" => Some(Marker::Record(Boundary::FirstLabel)),
             "tlsrec:last-label" => Some(Marker::Record(Boundary::LastLabel)),
@@ -360,7 +362,7 @@ mod tests {
         let hello = crate::tls::fixture();
         let tail = [23, 3, 3, 0, 2, 42, 43];
         for (plan, at) in [("tlsrec:1+s", 68), ("tlsrec:2+s", 69), ("tlsrec:3+s", 70), ("tlsrec:10+s", 77), ("tlsrec:mid-sni", 72), ("tlsrec:mid-sld", 70),
-            ("tlsrec:mid-first-label", 70), ("tlsrec:mid-last-label", 76), ("tlsrec:end-2", 76), ("tlsrec:first-dot", 74), ("tlsrec:first-label", 75), ("tlsrec:last-dot", 74), ("tlsrec:last-label", 75)] {
+            ("tlsrec:mid-first-label", 70), ("tlsrec:mid-last-label", 76), ("tlsrec:sld-head", 68), ("tlsrec:sld-tail", 73), ("tlsrec:end-2", 76), ("tlsrec:first-dot", 74), ("tlsrec:first-label", 75), ("tlsrec:last-dot", 74), ("tlsrec:last-label", 75)] {
             let rule = plan.parse::<Split>().unwrap();
             assert_eq!(rule.to_string(), plan);
             let input = [hello.as_slice(), &tail].concat();
@@ -415,7 +417,7 @@ mod tests {
     fn tail_positions_fail_closed_on_short_or_single_label_names() {
         let mut data = crate::tls::fixture();
         data[67..].copy_from_slice(b"singlelabel");
-        for raw in ["tlsrec:mid-first-label", "tlsrec:mid-last-label", "tlsrec:first-dot", "tlsrec:first-label", "tlsrec:last-dot", "tlsrec:last-label", "tlsrec:end-11", "tlsrec:end-252"] {
+        for raw in ["tlsrec:sld-head", "tlsrec:sld-tail", "tlsrec:mid-first-label", "tlsrec:mid-last-label", "tlsrec:first-dot", "tlsrec:first-label", "tlsrec:last-dot", "tlsrec:last-label", "tlsrec:end-11", "tlsrec:end-252"] {
             let rule = raw.parse::<Split>().unwrap();
             let mut out = Vec::new();
             rule.forward(&mut data.as_slice(), &mut out).unwrap();
@@ -573,6 +575,8 @@ impl std::fmt::Display for Split {
                 Marker::Record(Boundary::FirstDot) => "tlsrec:first-dot",
                 Marker::Record(Boundary::LastDot) => "tlsrec:last-dot",
                 Marker::Record(Boundary::MidFirstLabel) => "tlsrec:mid-first-label",
+                Marker::Record(Boundary::SldHead) => "tlsrec:sld-head",
+                Marker::Record(Boundary::SldTail) => "tlsrec:sld-tail",
                 Marker::Record(Boundary::MidLastLabel) => "tlsrec:mid-last-label",
                 Marker::Record(Boundary::FirstLabel) => "tlsrec:first-label",
                 Marker::Record(Boundary::LastLabel) => "tlsrec:last-label",

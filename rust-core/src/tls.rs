@@ -127,6 +127,8 @@ pub(crate) enum Boundary {
     FirstLabel,
     MidFirstLabel,
     MidLastLabel,
+    SldHead,
+    SldTail,
     LastDot,
     LastLabel,
     MidSni,
@@ -159,6 +161,11 @@ pub(crate) fn record_boundary(data: &[u8], position: Boundary) -> Result<Option<
                 let len = data[name.clone()].iter().position(|b| *b == b'.')?;
                 len / 2
             }
+            Boundary::SldHead | Boundary::SldTail => {
+                let label = penultimate(&data[name.clone()])?;
+                if label.len() < 2 { return None; }
+                if position == Boundary::SldHead { label.start + 1 } else { label.end - 1 }
+            }
             Boundary::MidLastLabel => {
                 let start = data[name.clone()].iter().rposition(|b| *b == b'.')? + 1;
                 let len = name.len() - start;
@@ -190,10 +197,15 @@ pub(crate) enum Scan {
 }
 
 // Literal penultimate DNS label, independent of public suffix databases.
-fn mid_sld(host: &[u8]) -> Option<usize> {
+pub(crate) fn penultimate(host: &[u8]) -> Option<Range<usize>> {
     let last = host.iter().rposition(|&b| b == b'.')?;
     let start = host[..last].iter().rposition(|&b| b == b'.').map_or(0, |i| i + 1);
-    (last - start >= 2).then_some(start + (last - start) / 2)
+    Some(start..last)
+}
+
+fn mid_sld(host: &[u8]) -> Option<usize> {
+    let label = penultimate(host)?;
+    (label.len() >= 2).then_some(label.start + label.len() / 2)
 }
 
 // Translate positions in the concatenated handshake to original TCP offsets.

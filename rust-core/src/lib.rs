@@ -401,6 +401,8 @@ async fn relay(
             Mode::RecordThree => "tlsrec:3+s".parse().unwrap(),
             Mode::FirstDot => "tlsrec:first-dot".parse().unwrap(),
             Mode::MidFirstLabel => "tlsrec:mid-first-label".parse().unwrap(),
+            Mode::SldHead => "tlsrec:sld-head".parse().unwrap(),
+            Mode::SldTail => "tlsrec:sld-tail".parse().unwrap(),
             Mode::MidLastLabel => "tlsrec:mid-last-label".parse().unwrap(),
             Mode::FirstLabel => "tlsrec:first-label".parse().unwrap(),
             Mode::FirstMidSld => "split:1,mid-sld".parse().unwrap(),
@@ -455,6 +457,8 @@ async fn relay(
                 Mode::RecordThree => "tlsrec:3+s",
                 Mode::FirstDot => "tlsrec:first-dot",
                 Mode::MidFirstLabel => "tlsrec:mid-first-label",
+                Mode::SldHead => "tlsrec:sld-head",
+                Mode::SldTail => "tlsrec:sld-tail",
                 Mode::MidLastLabel => "tlsrec:mid-last-label",
                 Mode::FirstLabel => "tlsrec:first-label",
                 Mode::FirstMidSld => "split:1,mid-sld",
@@ -587,8 +591,8 @@ async fn relay(
                     received.bytes(),
                     if !sni {
                         auto::Name::Missing
-                    } else if let Some((first, last)) = sent.labels {
-                        auto::Name::Dotted(first, last)
+                    } else if let Some((first, last, edges)) = sent.labels {
+                        auto::Name::Dotted(first, last, edges)
                     } else if sent.distinct_sld {
                         auto::Name::DistinctSld
                     } else {

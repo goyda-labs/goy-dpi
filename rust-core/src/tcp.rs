@@ -125,7 +125,10 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                                 let name = &buf[range];
                                 if let Some(first) = name.iter().position(|b| *b == b'.') {
                                     let last = name.iter().rev().take_while(|&&b| b != b'.').count();
-                                    prefix.labels = Some((first, last));
+                                    // Both cuts must be distinct from each other and offsets 1 and 3.
+                                    let edges = crate::tls::penultimate(name)
+                                        .is_some_and(|label| label.start >= 3 && label.len() >= 3);
+                                    prefix.labels = Some((first, last, edges));
                                 }
                             }
                         }
@@ -451,6 +454,8 @@ mod tests {
             "tlsrec:first-dot",
             "tlsrec:last-dot",
             "tlsrec:mid-first-label",
+            "tlsrec:sld-head",
+            "tlsrec:sld-tail",
             "tlsrec:mid-last-label",
             "tlsrec:first-label",
             "tlsrec:last-label",

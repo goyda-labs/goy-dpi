@@ -17,6 +17,8 @@ pub(crate) enum Mode {
     FirstLabel,
     MidFirstLabel,
     MidLastLabel,
+    SldHead,
+    SldTail,
     Split1,
     Split2,
     Packet,
@@ -28,12 +30,12 @@ pub(crate) enum Name {
     Missing,
     Present,
     DistinctSld,
-    Dotted(usize, usize),
+    Dotted(usize, usize, bool),
 }
 
 impl Mode {
     pub(crate) fn needs_name(self) -> bool {
-        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel)
+        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail)
     }
 }
 
@@ -218,9 +220,12 @@ impl Selector {
                 Mode::RecordThree if matches!(name, Name::Dotted(..)) => Mode::FirstDot,
                 Mode::FirstDot => Mode::FirstLabel,
                 // Offsets 1 and 3 have already been tried.
-                Mode::FirstLabel if matches!(name, Name::Dotted(n, _) if !matches!(n / 2, 0 | 1 | 3)) => Mode::MidFirstLabel,
-                Mode::FirstLabel | Mode::MidFirstLabel if matches!(name, Name::Dotted(_, 2..)) => Mode::MidLastLabel,
-                Mode::Direct | Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel => Mode::Split1,
+                Mode::FirstLabel if matches!(name, Name::Dotted(n, _, _) if !matches!(n / 2, 0 | 1 | 3)) => Mode::MidFirstLabel,
+                Mode::FirstLabel | Mode::MidFirstLabel if matches!(name, Name::Dotted(_, 2.., _)) => Mode::MidLastLabel,
+                Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel
+                    if matches!(name, Name::Dotted(_, _, true)) => Mode::SldHead,
+                Mode::SldHead => Mode::SldTail,
+                Mode::SldTail | Mode::Direct | Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel => Mode::Split1,
                 Mode::Split1 => Mode::Split2,
                 Mode::Split2 if packet => Mode::Packet,
                 Mode::Packet if sni && !self.early_sni => Mode::PacketSni,
@@ -271,7 +276,7 @@ pub(crate) struct Prefix {
     bytes: [u8; 6],
     len: usize,
     pub sni: bool,
-    pub labels: Option<(usize, usize)>,
+    pub labels: Option<(usize, usize, bool)>,
     pub distinct_sld: bool,
     pub cold_timeout: bool,
     pub input_ended: bool,
@@ -456,9 +461,9 @@ mod tests {
         assert_eq!(s.choose("other"), Mode::Sni);
         for mode in [Mode::Direct, Mode::PacketSni, Mode::Sni, Mode::MidSld,
                      Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::FirstDot, Mode::FirstLabel,
-                     Mode::MidFirstLabel, Mode::MidLastLabel, Mode::Split1, Mode::Split2, Mode::Packet] {
+                     Mode::MidFirstLabel, Mode::MidLastLabel, Mode::SldHead, Mode::SldTail, Mode::Split1, Mode::Split2, Mode::Packet] {
             assert_eq!(s.choose("h"), mode);
-            s.update("h", mode, true, &data, &[], if matches!(mode, Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel) { Name::Dotted(4, 3) } else { Name::DistinctSld });
+            s.update("h", mode, true, &data, &[], if matches!(mode, Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel) { Name::Dotted(4, 3, true) } else { Name::DistinctSld });
         }
         assert_eq!(s.choose("h"), Mode::Direct);
     }
@@ -606,16 +611,27 @@ mod loopback {
 
     #[test]
     fn auto_sld_loopback_preserves_bytes_and_learns_after_server_hello() {
+        exercise_sld(false);
+        exercise_sld(true);
+    }
+
+    fn exercise_sld(edges: bool) {
         use super::Mode;
         let policy = Policy::default().adaptive();
         let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         let selector = policy.selector.as_ref().unwrap();
-        for (attempt, expected) in [
+        let mut modes = vec![
             Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld,
-            Mode::RecordOne, Mode::RecordThree, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel, Mode::MidLastLabel,
-        ].into_iter().enumerate() {
+            Mode::RecordOne, Mode::RecordThree, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
+        ];
+        if edges {
+            modes.extend([Mode::SldHead, Mode::SldTail]);
+        }
+        let success = modes.len() - 1;
+        modes.push(modes[success]);
+        for (attempt, expected) in modes.into_iter().enumerate() {
             assert_eq!(selector.choose("4:127.0.0.1"), expected);
             thread::scope(|scope| {
                 scope.spawn(|| {
@@ -630,7 +646,10 @@ mod loopback {
                 client.read_exact(&mut reply).unwrap();
                 assert_eq!(&reply[..4], &[5, 0, 5, 0]);
                 let mut peer = server.accept().unwrap().0;
-                let data = crate::tls::fixture();
+                let mut data = crate::tls::fixture();
+                if edges {
+                    data[67..].copy_from_slice(b"ab.cde.test");
+                }
                 client.write_all(&data).unwrap();
                 client.shutdown(Shutdown::Write).unwrap();
                 let mut actual = Vec::new();
@@ -638,8 +657,10 @@ mod loopback {
                 if let Some(at) = match expected {
                     Mode::RecordOne => Some(68),
                     Mode::RecordThree => Some(70),
-                    Mode::FirstDot => Some(74),
-                    Mode::FirstLabel => Some(75),
+                    Mode::FirstDot => Some(if edges { 69 } else { 74 }),
+                    Mode::FirstLabel => Some(if edges { 70 } else { 75 }),
+                    Mode::SldHead => Some(71),
+                    Mode::SldTail => Some(72),
                     Mode::MidLastLabel => Some(76),
                     _ => None,
                 } {
@@ -649,7 +670,7 @@ mod loopback {
                 } else {
                     assert_eq!(actual, data);
                 }
-                if attempt >= 8 {
+                if attempt >= success {
                     peer.write_all(&[22, 3, 3, 0, 4, 2, 0, 0, 0]).unwrap();
                 }
                 peer.shutdown(Shutdown::Write).unwrap();

@@ -28,6 +28,8 @@ const MODES: &[(&str, &str)] = &[
     ("tlsrec:first-dot", "tlsrec:first-dot"),
     ("tlsrec:last-dot", "tlsrec:last-dot"),
     ("tlsrec:mid-first-label", "tlsrec:mid-first-label"),
+    ("tlsrec:sld-head", "tlsrec:sld-head"),
+    ("tlsrec:sld-tail", "tlsrec:sld-tail"),
     ("tlsrec:mid-last-label", "tlsrec:mid-last-label"),
     ("tlsrec:first-label", "tlsrec:first-label"),
     ("tlsrec:last-label", "tlsrec:last-label"),
