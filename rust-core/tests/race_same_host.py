@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 from queue import Queue
-from threading import Event
+from threading import Barrier, Event
 
 from race_after_reply import first_flight
 from race_shared import abort, connect, echo, exchange, main
@@ -148,6 +148,7 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
             peer = reserve(peer)
         if cancel_first:
             cancel()
+        seed_start = time.monotonic()
         finish(peer, request)
         learned = time.monotonic()
         if not cancel_first:
@@ -155,11 +156,14 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
         assert sends() == 1
         if ttl:
             # Close late enough to distinguish renewal from the original deadline.
-            time.sleep(max(0, learned + ttl / 2 - time.monotonic()))
+            overlap_at = learned + ttl / (3 if args.cancel == "both" else 2)
+            time.sleep(max(0, overlap_at - time.monotonic()))
             if args.mixed:
                 # Keep the full-SNI session open until the split session starts.
+                connect_start = time.monotonic()
                 full, fp = pair()
-                if args.cancel == "full":
+                connect_cost = time.monotonic() - connect_start
+                if args.cancel in ("full", "both"):
                     stop_full = pending(full, fp)
                 else:
                     normal = pool.submit(exchange, full, ctx, 42)
@@ -170,7 +174,7 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
                 assert sends() == 2
             wc, wp = pair()
             if args.renew:
-                if args.cancel == "split":
+                if args.cancel in ("split", "both"):
                     stop_split = pending(wc, wp, split_tcp=True)
                 elif args.sni_break == "tcp":
                     prefix, resume = Queue(), Event()
@@ -191,31 +195,50 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
                     warm_request = pool.submit(fragmented_exchange if args.records > 1 else exchange, wc, ctx, 42)
                     assert wp.recv(1, socket.MSG_PEEK) == bytes([22])
                 if args.mixed:
-                    if args.cancel != "split":
-                        assert wp.recv(1, socket.MSG_PEEK) == bytes([22])
-                    for is_full in (cancel_first, not cancel_first):
-                        if is_full:
-                            if args.cancel == "full":
-                                stop_full()
+                    # Independent processes keep the early probe from renewing the late one.
+                    early = args.cancel == "both" and cancel_first
+                    if args.cancel == "both":
+                        gate = Barrier(2, timeout=3)
+
+                        def simultaneous(stop):
+                            gate.wait()
+                            stop()
+
+                        jobs = [pool.submit(simultaneous, stop) for stop in (stop_full, stop_split)]
+                        for job in jobs:
+                            job.result(timeout=5)
+                    else:
+                        if args.cancel != "split":
+                            assert wp.recv(1, socket.MSG_PEEK) == bytes([22])
+                        for is_full in (cancel_first, not cancel_first):
+                            if is_full:
+                                if args.cancel == "full":
+                                    stop_full()
+                                else:
+                                    finish(fp, normal)
+                            elif args.cancel == "split":
+                                stop_split()
                             else:
-                                finish(fp, normal)
-                        elif args.cancel == "split":
-                            stop_split()
-                        else:
-                            finish(wp, warm_request)
+                                finish(wp, warm_request)
                     assert sends() == 2
-                    deadline = learned + ttl + 0.5
-                    assert time.monotonic() < deadline
-                    time.sleep(deadline - time.monotonic())
+                    # Selection follows upstream connect. Budget for localhost IPv6 fallback.
+                    deadline = seed_start + ttl - 0.8 - connect_cost if early else learned + ttl + 0.5
+                    time.sleep(max(0, deadline - time.monotonic()))
                     probe, target = pair()
+                    ready = time.monotonic()
+                    if early:
+                        assert ready < seed_start + ttl, "probe missed original TTL"
+                    if args.cancel == "both":
+                        print("probe ready after seed", round(ready - learned, 3), flush=True)
                     request = pool.submit(exchange, probe, ctx, 42)
-                    if args.cancel == "full":
-                        # Only the unmodified stream succeeded. Expect a cold race.
+                    if args.cancel in ("full", "both") and not early:
+                        # No successful reorder. Require a new cold race.
                         assert target.recv(1, socket.MSG_PEEK) == bytes([22])
                         target = stack.enter_context(listener.accept()[0])
                         target.settimeout(8)
                     finish(target, request)
-                    print("mixed cancel", args.cancel, "full_first", cancel_first, "sends", sends(), flush=True)
+                    label = ("before" if early else "after") if args.cancel == "both" else f"full_first={cancel_first}"
+                    print("mixed cancel", args.cancel, label, "sends", sends(), flush=True)
                     return sends() == 3
                 finish(wp, warm_request)
             else:
@@ -268,7 +291,7 @@ if __name__ == "__main__":
     parser.add_argument("--sni-break", choices=("tls", "tcp"))
     parser.add_argument("--before-expiry", action="store_true")
     parser.add_argument("--mixed", action="store_true", help="overlap full and split SNI on a warm key")
-    parser.add_argument("--cancel", choices=("full", "split"), help="cancel after ServerHello in --mixed")
+    parser.add_argument("--cancel", choices=("full", "split", "both"), help="cancel after ServerHello in --mixed")
     args = parser.parse_args()
     if args.cancel and not args.mixed:
         parser.error("--cancel requires --mixed")
