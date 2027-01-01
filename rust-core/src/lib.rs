@@ -390,16 +390,18 @@ async fn relay(
             String::new()
         };
         let cached = fallback.and_then(|cache| cache.lookup(&key));
-        let (mode, cold) = match adaptive {
-            None if cached.is_some() => (Mode::RecordOne, false),
-            Some(selector) => selector.selection(&key),
-            None if packet.is_some() => (Mode::Packet, false),
-            None => (Mode::Direct, false),
+        let (mode, cold, expires) = match adaptive {
+            None if cached.is_some() => (Mode::RecordOne, false, None),
+            Some(selector) => selector.select_until(&key),
+            None if packet.is_some() => (Mode::Packet, false, None),
+            None => (Mode::Direct, false, None),
         };
         let split = match mode {
             Mode::RecordOne => "tlsrec:1+s".parse().unwrap(),
             Mode::RecordThree => "tlsrec:3+s".parse().unwrap(),
             Mode::FirstDot => "tlsrec:first-dot".parse().unwrap(),
+            Mode::MidFirstLabel => "tlsrec:mid-first-label".parse().unwrap(),
+            Mode::MidLastLabel => "tlsrec:mid-last-label".parse().unwrap(),
             Mode::FirstLabel => "tlsrec:first-label".parse().unwrap(),
             Mode::FirstMidSld => "split:1,mid-sld".parse().unwrap(),
             Mode::MidSld => "split:mid-sld".parse().unwrap(),
@@ -452,6 +454,8 @@ async fn relay(
                 Mode::RecordOne => "tlsrec:1+s",
                 Mode::RecordThree => "tlsrec:3+s",
                 Mode::FirstDot => "tlsrec:first-dot",
+                Mode::MidFirstLabel => "tlsrec:mid-first-label",
+                Mode::MidLastLabel => "tlsrec:mid-last-label",
                 Mode::FirstLabel => "tlsrec:first-label",
                 Mode::FirstMidSld => "split:1,mid-sld",
                 Mode::MidSld => "split:mid-sld",
@@ -548,6 +552,10 @@ async fn relay(
             }
         }
         if let Some(selector) = adaptive {
+            // Long-lived streams must not renew an expired race decision.
+            if policy.race && expires.is_some_and(|end| std::time::Instant::now() >= end) {
+                return Ok(());
+            }
             // The client may half-close and still receive a valid response.
             // Silence after a client-side cancellation is not a server fault.
             if policy.race && sent.input_ended && received.bytes().is_empty() {
@@ -579,8 +587,8 @@ async fn relay(
                     received.bytes(),
                     if !sni {
                         auto::Name::Missing
-                    } else if sent.dotted {
-                        auto::Name::Dotted
+                    } else if let Some((first, last)) = sent.labels {
+                        auto::Name::Dotted(first, last)
                     } else if sent.distinct_sld {
                         auto::Name::DistinctSld
                     } else {

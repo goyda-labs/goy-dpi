@@ -15,6 +15,8 @@ pub(crate) enum Mode {
     RecordThree,
     FirstDot,
     FirstLabel,
+    MidFirstLabel,
+    MidLastLabel,
     Split1,
     Split2,
     Packet,
@@ -26,12 +28,12 @@ pub(crate) enum Name {
     Missing,
     Present,
     DistinctSld,
-    Dotted,
+    Dotted(usize, usize),
 }
 
 impl Mode {
     pub(crate) fn needs_name(self) -> bool {
-        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::FirstDot | Self::FirstLabel)
+        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel)
     }
 }
 
@@ -84,15 +86,22 @@ impl Selector {
     }
 
     // Decide under the same lock whether this is an uncached fast attempt.
-    pub fn selection(&self, host: &str) -> (Mode, bool) {
+    #[cfg(test)]
+    fn selection(&self, host: &str) -> (Mode, bool) {
+        let (mode, cold, _) = self.select_until(host);
+        (mode, cold)
+    }
+
+    pub fn select_until(&self, host: &str) -> (Mode, bool, Option<Instant>) {
+        const TTL: Duration = Duration::from_secs(900);
         let mut table = self.entries.lock().unwrap();
         if let Some(entry) = table.get(host) {
-            if entry.when.elapsed() < Duration::from_secs(900) {
-                return (entry.mode, entry.mode == Mode::DirectRetry);
+            if entry.when.elapsed() < TTL {
+                return (entry.mode, entry.mode == Mode::DirectRetry, Some(entry.when + TTL));
             }
             table.remove(host);
         }
-        (Mode::Direct, self.early_sni)
+        (Mode::Direct, self.early_sni, Some(Instant::now() + TTL))
     }
     // Only the first outstanding cold attempt may request a recheck. Never
     // overwrite a success or promote a second concurrent timeout to a failure.
@@ -206,9 +215,12 @@ impl Selector {
                 Mode::MidSld => Mode::FirstMidSld,
                 Mode::Sni | Mode::FirstMidSld => Mode::RecordOne,
                 Mode::RecordOne => Mode::RecordThree,
-                Mode::RecordThree if name == Name::Dotted => Mode::FirstDot,
+                Mode::RecordThree if matches!(name, Name::Dotted(..)) => Mode::FirstDot,
                 Mode::FirstDot => Mode::FirstLabel,
-                Mode::Direct | Mode::RecordThree | Mode::FirstLabel => Mode::Split1,
+                // Offsets 1 and 3 have already been tried.
+                Mode::FirstLabel if matches!(name, Name::Dotted(n, _) if !matches!(n / 2, 0 | 1 | 3)) => Mode::MidFirstLabel,
+                Mode::FirstLabel | Mode::MidFirstLabel if matches!(name, Name::Dotted(_, 2..)) => Mode::MidLastLabel,
+                Mode::Direct | Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel => Mode::Split1,
                 Mode::Split1 => Mode::Split2,
                 Mode::Split2 if packet => Mode::Packet,
                 Mode::Packet if sni && !self.early_sni => Mode::PacketSni,
@@ -259,7 +271,7 @@ pub(crate) struct Prefix {
     bytes: [u8; 6],
     len: usize,
     pub sni: bool,
-    pub dotted: bool,
+    pub labels: Option<(usize, usize)>,
     pub distinct_sld: bool,
     pub cold_timeout: bool,
     pub input_ended: bool,
@@ -444,9 +456,9 @@ mod tests {
         assert_eq!(s.choose("other"), Mode::Sni);
         for mode in [Mode::Direct, Mode::PacketSni, Mode::Sni, Mode::MidSld,
                      Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::FirstDot, Mode::FirstLabel,
-                     Mode::Split1, Mode::Split2, Mode::Packet] {
+                     Mode::MidFirstLabel, Mode::MidLastLabel, Mode::Split1, Mode::Split2, Mode::Packet] {
             assert_eq!(s.choose("h"), mode);
-            s.update("h", mode, true, &data, &[], if mode == Mode::RecordThree { Name::Dotted } else { Name::DistinctSld });
+            s.update("h", mode, true, &data, &[], if matches!(mode, Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel) { Name::Dotted(4, 3) } else { Name::DistinctSld });
         }
         assert_eq!(s.choose("h"), Mode::Direct);
     }
@@ -602,7 +614,7 @@ mod loopback {
         let selector = policy.selector.as_ref().unwrap();
         for (attempt, expected) in [
             Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld,
-            Mode::RecordOne, Mode::RecordThree, Mode::FirstDot, Mode::FirstLabel, Mode::FirstLabel,
+            Mode::RecordOne, Mode::RecordThree, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel, Mode::MidLastLabel,
         ].into_iter().enumerate() {
             assert_eq!(selector.choose("4:127.0.0.1"), expected);
             thread::scope(|scope| {
@@ -628,6 +640,7 @@ mod loopback {
                     Mode::RecordThree => Some(70),
                     Mode::FirstDot => Some(74),
                     Mode::FirstLabel => Some(75),
+                    Mode::MidLastLabel => Some(76),
                     _ => None,
                 } {
                     assert_eq!(actual.len(), data.len() + 5);
@@ -636,7 +649,7 @@ mod loopback {
                 } else {
                     assert_eq!(actual, data);
                 }
-                if attempt >= 7 {
+                if attempt >= 8 {
                     peer.write_all(&[22, 3, 3, 0, 4, 2, 0, 0, 0]).unwrap();
                 }
                 peer.shutdown(Shutdown::Write).unwrap();

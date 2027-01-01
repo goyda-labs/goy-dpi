@@ -121,8 +121,13 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                     if let Some(records) = split.records(&buf[..n], at) {
                         timeout(idle, dst.write_all(&records)).await??;
                         if let Some(prefix) = observe.as_deref_mut() {
-                            prefix.dotted = crate::tls::sni(&buf[..n])
-                                .is_some_and(|range| buf[range].contains(&b'.'));
+                            if let Some(range) = crate::tls::sni(&buf[..n]) {
+                                let name = &buf[range];
+                                if let Some(first) = name.iter().position(|b| *b == b'.') {
+                                    let last = name.iter().rev().take_while(|&&b| b != b'.').count();
+                                    prefix.labels = Some((first, last));
+                                }
+                            }
                         }
                     } else {
                         let mut start = 0;
@@ -445,6 +450,8 @@ mod tests {
             "tlsrec:end-2",
             "tlsrec:first-dot",
             "tlsrec:last-dot",
+            "tlsrec:mid-first-label",
+            "tlsrec:mid-last-label",
             "tlsrec:first-label",
             "tlsrec:last-label",
         ] {

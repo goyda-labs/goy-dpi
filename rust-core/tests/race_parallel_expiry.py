@@ -1,0 +1,75 @@
+"""Windows x64 loopback. A warm batch must not renew an expired direct decision."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import argparse
+import socket
+import subprocess
+import time
+
+from race_shared import HOST, N, abort, connect, echo, exchange, main
+
+
+def exercise(exe, listener, server, ctx):
+    proc = subprocess.Popen([exe, "serve", "rules.txt", "0", "auto-packet-race"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        address = proc.stdout.readline().strip()
+        assert address, proc.stderr.read()
+        port = int(address.split(":")[-1])
+        with ThreadPoolExecutor(2 * N) as pool:
+            def verify():
+                client, peer = connect(listener, port)
+                with client, peer:
+                    response = pool.submit(echo, peer, server)
+                    exchange(client, ctx, 42)
+                    assert response.result() == 42
+                time.sleep(0.35)
+
+            verify()
+            with ExitStack() as stack:
+                pairs = list(pool.map(lambda _: connect(listener, port), range(N)))
+                peers = [pool.submit(server.wrap_socket, p, server_side=True) for _, p in pairs]
+                clients = [pool.submit(ctx.wrap_socket, c, server_hostname=HOST) for c, _ in pairs]
+                streams = [stack.enter_context(f.result()) for f in clients + peers]
+                print("warm verified", len(streams) // 2, flush=True)
+                for _ in range(args.ttl):
+                    time.sleep(1)
+                    for stream in streams[:N]:
+                        stream.sendall(b"x")
+                    for stream in streams[N:]:
+                        assert stream.recv(1) == b"x"
+            time.sleep(0.5)
+            with ExitStack() as stack:
+                pairs = list(pool.map(lambda _: connect(listener, port), range(N)))
+                for c, p in pairs:
+                    stack.callback(c.close)
+                    stack.callback(p.close)
+                requests = [pool.submit(exchange, c, ctx, i) for i, (c, _) in enumerate(pairs)]
+                for _, p in pairs:
+                    assert p.recv(1, socket.MSG_PEEK) == b"\x16"
+                    abort(p)
+                replies = []
+                for _ in pairs:
+                    peer = stack.enter_context(listener.accept()[0])
+                    peer.settimeout(8)
+                    replies.append(pool.submit(echo, peer, server))
+                for f in requests:
+                    f.result()
+                assert sorted(f.result() for f in replies) == list(range(N))
+                print("expired verified", N, flush=True)
+            time.sleep(0.35)
+            verify()
+    finally:
+        proc.terminate()
+        _, log = proc.communicate(timeout=5)
+    assert log.count("packet: reordered ClientHello MidSni") == N + 1, log
+    assert "packet hook:" not in log and "incomplete send" not in log, log
+    print("repeat verified, packet sends", N + 1)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("exe")
+    parser.add_argument("--ttl", type=int, default=900)
+    args = parser.parse_args()
+    main(args.exe, exercise)
