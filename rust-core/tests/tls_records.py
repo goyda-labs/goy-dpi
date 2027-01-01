@@ -30,7 +30,9 @@ def check_wire(port, delta, three):
     host, offset = delta if isinstance(delta, tuple) else ("a.example.org", delta)
     data = hello(host)
     fixed = {"hello-body": 9, "random": 11, "session-id": 43}
-    if offset in fixed:
+    if isinstance(offset, list):
+        stops = [data.index(host.encode()) + n for n in offset] + [len(data)]
+    elif offset in fixed:
         boundary = fixed[offset]
     elif offset in ("suites", "compression", "extensions"):
         boundary = 44 + data[43]
@@ -44,7 +46,9 @@ def check_wire(port, delta, three):
         client.sendall(data)
         client.shutdown(socket.SHUT_WR)
         start = 5
-        for end in ([9, boundary, len(data)] if three else [boundary, len(data)]):
+        if not isinstance(offset, list):
+            stops = [9, boundary, len(data)] if three else [boundary, len(data)]
+        for end in stops:
             header = receive(peer, 5)
             assert header[:3] == data[:3]
             assert int.from_bytes(header[3:], "big") == end - start > 0
@@ -67,7 +71,8 @@ def main(exe):
                        check=True, timeout=20, stderr=subprocess.PIPE)
         server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server.load_cert_chain(cert, key)
-        modes = [("tlsrec:1+s", 1), ("tlsrec:2+s", 2), ("tlsrec:8+s", 8), ("tlsrec:3+s", 3), ("tlsrec:mid-sni", 6),
+        modes = [("tlsrec:1+s,3+s", [1, 3]), ("tlsrec:1+s,3+s,8+s", [1, 3, 8]),
+                 ("tlsrec:1+s", 1), ("tlsrec:2+s", 2), ("tlsrec:8+s", 8), ("tlsrec:3+s", 3), ("tlsrec:mid-sni", 6),
                  ("tlsrec:sni-start", 0), ("tlsrec:sni-length", -2), ("tlsrec:sni-type", -3), ("tlsrec:sni-list", -5),
                  ("tlsrec:body-sni", 0), ("tlsrec:body-mid-sni", 6),
                  ("tlsrec:body-sni-length", -2), ("tlsrec:body-extension-start", -9),

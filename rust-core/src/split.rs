@@ -62,8 +62,16 @@ impl FromStr for Split {
         }
         let marker = match raw {
             pos if pos.starts_with("tlsrec:") && pos.ends_with("+s") => {
-                let n = record_offset(&pos[7..]).ok_or("invalid TLS record offset")?;
-                Some(Marker::Record(Boundary::Offset(n)))
+                let mut offsets = Vec::new();
+                for token in pos[7..].split(',') {
+                    let n = record_offset(token).ok_or("invalid TLS record offset")?;
+                    if offsets.len() == 15 || offsets.last().is_some_and(|&last| last >= n) {
+                        return Err("expected up to 15 increasing SNI offsets");
+                    }
+                    offsets.push(n);
+                }
+                let last = offsets.pop().ok_or("missing TLS record offset")?;
+                return Ok(Self(offsets, Some(Marker::Record(Boundary::Offset(last)))));
             }
             pos if pos.starts_with("tlsrec:end-") => {
                 let n = distance(&pos["tlsrec:end-".len()..]).ok_or("invalid distance from SNI end")?;
@@ -169,10 +177,18 @@ impl Split {
         }
         let three = matches!(self.1, Some(Marker::Record(Boundary::BodySni | Boundary::BodyMidSni | Boundary::BodySniLength | Boundary::BodyExtensionStart | Boundary::BodySniList | Boundary::BodyExtensionLength | Boundary::BodySniType | Boundary::BodyExtensions | Boundary::BodySuites | Boundary::BodyCompression)));
         let end = 5 + usize::from(u16::from_be_bytes([data[3], data[4]]));
-        let mut out = Vec::with_capacity(data.len() + if three { 10 } else { 5 });
+        // The largest offset was validated against this SNI. Smaller offsets
+        // are relative to the same name, never to the growing output.
+        let base = match self.1 {
+            Some(Marker::Record(Boundary::Offset(n))) => at - n,
+            _ => 0,
+        };
+        let mut out = Vec::with_capacity(data.len() + 5 * (1 + self.0.len() + usize::from(three)));
         let mut start = 5;
-        let stops = [9, at, end];
-        for &stop in &stops[usize::from(!three)..] {
+        let stops = three.then_some(9).into_iter()
+            .chain(self.0.iter().map(|n| base + n))
+            .chain([at, end]);
+        for stop in stops {
             out.extend_from_slice(&data[..3]);
             out.extend_from_slice(&((stop - start) as u16).to_be_bytes());
             out.extend_from_slice(&data[start..stop]);
@@ -388,6 +404,35 @@ mod tests {
             assert_eq!(plain.1, [7]);
         }
     }
+    #[test]
+    fn multi_record_cuts_are_atomic_and_bounded() {
+        for bad in ["1+s,1+s", "3+s,2+s", "0+s,3+s", "1+s,253+s", "1+s,,3+s", "1+s,03+s"] {
+            assert!(format!("tlsrec:{bad}").parse::<Split>().is_err());
+        }
+        let list = (1..=15).map(|i| format!("{i}+s")).collect::<Vec<_>>().join(",");
+        let raw = format!("tlsrec:{list}");
+        assert_eq!(raw.parse::<Split>().unwrap().to_string(), raw);
+        assert!(format!("{raw},16+s").parse::<Split>().is_err());
+        let hello = crate::tls::fixture();
+        let rule = "tlsrec:1+s,3+s,8+s".parse::<Split>().unwrap();
+        let mut expected = Vec::new();
+        let mut start = 5;
+        for stop in [68, 70, 75, hello.len()] {
+            expected.extend_from_slice(&hello[..3]);
+            expected.extend_from_slice(&((stop - start) as u16).to_be_bytes());
+            expected.extend_from_slice(&hello[start..stop]);
+            start = stop;
+        }
+        for pos in 1..hello.len() {
+            let mut out = Vec::new();
+            rule.forward(&mut (&hello[..pos]).chain(&hello[pos..]), &mut out).unwrap();
+            assert_eq!(out, expected);
+        }
+        let mut out = Vec::new();
+        raw.parse::<Split>().unwrap().forward(&mut hello.as_slice(), &mut out).unwrap();
+        assert_eq!(out, hello);
+    }
+
     #[test]
     fn three_records_preserve_every_byte_across_reads() {
         let hello = crate::tls::fixture();
@@ -626,6 +671,11 @@ impl std::fmt::Display for Split {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(marker) = self.1 {
             if !self.0.is_empty() {
+                if let Marker::Record(Boundary::Offset(last)) = marker {
+                    f.write_str("tlsrec:")?;
+                    for n in &self.0 { write!(f, "{n}+s,")?; }
+                    return write!(f, "{last}+s");
+                }
                 f.write_str("split:")?;
                 for n in &self.0 { write!(f, "{n},")?; }
                 return f.write_str(match marker {

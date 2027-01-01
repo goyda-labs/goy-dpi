@@ -23,6 +23,7 @@ const MODES: &[(&str, &str)] = &[
     ("tlsrec:numeric+s", "tlsrec:2+s"),
     ("tlsrec:1+s", "tlsrec:1+s"),
     ("tlsrec:3+s", "tlsrec:3+s"),
+    ("tlsrec:1+s,3+s", "tlsrec:1+s,3+s"),
     ("tlsrec:mid-sni", "tlsrec:mid-sni"),
     ("tlsrec:end-N", "tlsrec:end-2"),
     ("tlsrec:sni-start", "tlsrec:sni-start"),

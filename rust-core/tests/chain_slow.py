@@ -16,7 +16,7 @@ from throughput import receive
 from torst_tls import peek_exact
 
 
-def run(exe, listener, server, ctx, cached, mixed=None):
+def run(exe, listener, server, ctx, cached, mixed=None, numeric=False):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         path = Path(tmp) / "trace"
         logs = stack.enter_context(path.open("wb"))
@@ -33,7 +33,7 @@ def run(exe, listener, server, ctx, cached, mixed=None):
             return peer
 
         def pair():
-            if mixed:
+            if mixed and not numeric:
                 client, peer = connect(listener, port)
                 stack.callback(client.close)
                 stack.callback(peer.close)

@@ -457,6 +457,7 @@ mod tests {
             "split:1,mid-sld",
             "tlsrec:1+s",
             "tlsrec:3+s",
+            "tlsrec:1+s,3+s,8+s",
             "tlsrec:end-2",
             "tlsrec:sni-start",
             "tlsrec:sni-length",
