@@ -129,7 +129,9 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             n += size;
             if let Ok((point, distinct_sld)) = split.offset(&buf[..n]) {
                 if let Some(at) = point {
-                    if let Some(records) = split.records(&buf[..n], at) {
+                    if split.prepare_http(&mut buf[..n], at) {
+                        timeout(idle, dst.write_all(&buf[..n])).await??;
+                    } else if let Some(records) = split.records(&buf[..n], at) {
                         timeout(idle, dst.write_all(&records)).await??;
                         if let Some(prefix) = observe.as_deref_mut() {
                             if let Some(range) = crate::tls::sni(&buf[..n]) {
@@ -152,7 +154,8 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                         timeout(idle, dst.write_all(&buf[at..n])).await??;
                     }
                     if let Some(prefix) = observe.as_deref_mut() {
-                        prefix.sni = true;
+                        prefix.http_request = split.is_http();
+                        prefix.sni = !prefix.http_request;
                         prefix.distinct_sld = distinct_sld;
                     }
                     // Dynamic record plans consume the hello before the regular pump.
@@ -210,6 +213,7 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             if matches!(result, Ok(0) | Err(_)) {
                 if let Some(prefix) = observe.as_deref_mut() {
                     prefix.input_ended = true;
+                    prefix.reset = matches!(&result, Err(e) if e.kind() == io::ErrorKind::ConnectionReset);
                 }
             }
             result?
@@ -430,6 +434,28 @@ mod tests {
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn http_plans_preserve_body_and_split_at_exact_offsets() {
+        let request = b"HEAD / HTTP/1.1\r\nHost: example.org\r\n\r\nHost: keep";
+        for (name, cut) in [("http:split-method", Some(1)), ("http:split-host", Some(28)), ("http:lower-host", None)] {
+            let split: Split = name.parse().unwrap();
+            assert_eq!(split.to_string(), name);
+            let mut sync = Capture::default();
+            split.forward(&mut request.as_slice(), &mut sync).unwrap();
+            let mut out = Capture::default();
+            let mut prefix = Prefix::default();
+            pump(request.as_slice(), &mut out, &split, Some(&mut prefix), None,
+                Duration::from_secs(2), |_, _| 65536).await.unwrap();
+            assert!(prefix.http_request && !prefix.sni);
+            assert_eq!(out.0, sync.0);
+            if let Some(at) = cut {
+                assert_eq!(out.0, [&request[..at], &request[at..]]);
+            } else {
+                assert_eq!(out.0.concat(), b"HEAD / HTTP/1.1\r\nhost: example.org\r\n\r\nHost: keep");
+            }
         }
     }
 

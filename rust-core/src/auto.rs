@@ -79,6 +79,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(crate) struct Selector {
+    pub http: crate::http::Cache,
     entries: Mutex<HashMap<String, Entry>>,
     early_sni: bool,
     chain: bool,
@@ -513,6 +514,8 @@ pub(crate) struct Prefix {
     pub distinct_sld: bool,
     pub cold_timeout: bool,
     pub input_ended: bool,
+    pub http_request: bool,
+    pub reset: bool,
     pub first_at: Option<Instant>,
     pending: Vec<u8>,
     reads: u8,

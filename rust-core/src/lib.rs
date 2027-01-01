@@ -2,6 +2,7 @@
 pub mod api;
 mod check_sites;
 mod auto;
+mod http;
 pub mod capabilities;
 pub mod catalog;
 pub mod catalog_store;
@@ -413,6 +414,13 @@ async fn relay(
             .as_ref()
             .map_or(true, |l| l.applies(&host, Some(ip)));
         let disorder = policy.disorder.filter(|_| selected);
+        let http = policy.selector.as_ref()
+            .filter(|_| selected && disorder.is_none() && port == 80 && port != tls_port)
+            .map(|selector| {
+                let key = format!("{host}:{addr}");
+                let choice = selector.http.select(&key);
+                (&selector.http, key, choice)
+            });
         let adaptive = policy
             .selector
             .as_ref()
@@ -479,7 +487,10 @@ async fn relay(
             Mode::Sni => "split:mid-sni".parse().unwrap(),
             Mode::Split1 => "split:1".parse().unwrap(),
             Mode::Split2 => "split:2".parse().unwrap(),
-            _ if selected => policy.port_chain.as_ref().map_or(split, |chain| chain.select(port)),
+            _ if selected => match &http {
+                Some((_, _, (plan, _))) => Split::http(*plan),
+                None => policy.port_chain.as_ref().map_or(split, |chain| chain.select(port)),
+            },
             _ => Split::default(),
         };
         let mut receipt = None;
@@ -520,7 +531,7 @@ async fn relay(
         if let Some(test) = &mut probe {
             test.strategy = match mode {
                 Mode::Chain(_) | Mode::ChainRetry(_) => "cached/chain",
-                Mode::Direct => "direct",
+                Mode::Direct => http.as_ref().map_or("direct", |(_, _, (plan, _))| plan.name()),
                 Mode::DirectRetry => "direct-retry",
                 Mode::RecordOne if cached.is_some() && policy.retry_offset != 1 => "cached/tlsrec",
                 Mode::RecordOne if cached.is_some() => "cached/tlsrec:1+s",
@@ -623,7 +634,7 @@ async fn relay(
                     test.strategy = "packet-sni";
                 }
             }
-            let observe = adaptive.is_some() || retried != 0 || cached.is_some();
+            let observe = http.is_some() || adaptive.is_some() || retried != 0 || cached.is_some();
             let watch_hello = cached.is_some() || matches!(mode, Mode::Chain(_) | Mode::ChainRetry(_)) || ((policy.race || !policy.stages.is_empty()) && start.is_none()
                 && matches!(mode, Mode::Direct | Mode::PacketSni | Mode::DirectRetry));
             let (sent, mut received) = tcp::transfer(
@@ -657,6 +668,12 @@ async fn relay(
             test.packet_sent |= confirmed == Some(true);
         }
         let (sent, received) = result?;
+        if let Some((cache, key, choice)) = http {
+            if sent.http_request && !sent.input_ended && received.reset && received.bytes().is_empty() {
+                cache.reset(key, choice);
+            }
+            return Ok(());
+        }
         if let Some(cache) = fallback {
             if (retried != 0 || (cached.is_some() && sent.sni))
                 && (!auto::hello(received.bytes(), 2) || race::client_continued(sent.continuation()))
@@ -708,7 +725,7 @@ async fn relay(
                     if selector.finish_chain(&key, mode, expires, stage, true) && !unconfirmed_reply {
                         selector.learn_latency(&sent, &received);
                     }
-                } else if !success && (!sent.input_ended || received.fatal_alert()) {
+                } else if !success && ((!sent.input_ended && received.bytes().first() != Some(&21)) || received.fatal_alert()) {
                     // A complete fatal TLS alert remains evidence after a clean FIN.
                     selector.finish_chain(&key, mode, expires, stage, false);
                 }

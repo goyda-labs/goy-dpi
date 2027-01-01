@@ -12,6 +12,7 @@ enum Marker {
     Sni,
     MidSni,
     StartMidSni,
+    Http(crate::http::Plan),
     MidSld,
     Record(Boundary),
 }
@@ -19,6 +20,9 @@ enum Marker {
 impl Marker {
     fn offset(self, bytes: &[u8]) -> Result<(Option<usize>, bool), ()> {
         use crate::tls::{scan, Scan};
+        if let Self::Http(plan) = self {
+            return plan.position(bytes).map(|pos| (pos, false));
+        }
         if let Self::Record(delta) = self {
             return crate::tls::record_boundary(bytes, delta).map(|at| (at, false));
         }
@@ -35,7 +39,7 @@ impl Marker {
                 Self::StartMidSni => (Some(mid).filter(|&m| m > start), false),
                 Self::MidSni => (Some(mid), mid_sld.is_some_and(|at| at != mid)),
                 Self::MidSld => (mid_sld, false),
-                Self::Tls | Self::Record(_) => unreachable!(),
+                Self::Tls | Self::Http(_) | Self::Record(_) => unreachable!(),
             }),
             Scan::More => Err(()),
             Scan::Skip => Ok((None, false)),
@@ -114,6 +118,9 @@ impl FromStr for Split {
             "tlsrec:last-label" => Some(Marker::Record(Boundary::LastLabel)),
             "tlsrec:mid-sni" => Some(Marker::Record(Boundary::MidSni)),
             "tlsrec:mid-sld" => Some(Marker::Record(Boundary::MidSld)),
+            "http:lower-host" => return Ok(Self::http(crate::http::Plan::LowerHost)),
+            "http:split-host" => return Ok(Self::http(crate::http::Plan::SplitHost)),
+            "http:split-method" => return Ok(Self::http(crate::http::Plan::SplitMethod)),
             "split:tls" => Some(Marker::Tls),
             "split:sni,mid-sni" => Some(Marker::StartMidSni),
             "split:sni" => Some(Marker::Sni),
@@ -169,6 +176,26 @@ fn copy_stream(src: &mut impl Read, dst: &mut impl Write) -> io::Result<u64> {
 }
 
 impl Split {
+    pub(crate) fn http(plan: crate::http::Plan) -> Self {
+        Self(Vec::new(), Some(Marker::Http(plan)))
+    }
+
+    pub(crate) fn prepare_http(&self, data: &mut [u8], at: usize) -> bool {
+        use crate::http::Plan;
+        match self.1 {
+            Some(Marker::Http(Plan::LowerHost)) => {
+                data[at..at + 4].make_ascii_lowercase();
+                true
+            }
+            Some(Marker::Http(Plan::Direct)) => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_http(&self) -> bool {
+        matches!(self.1, Some(Marker::Http(_)))
+    }
+
     pub(crate) fn retry_positions(&self) -> bool {
         matches!(self.1, Some(Marker::Record(Boundary::Offset(1..=252) | Boundary::FromEnd(1..=252))))
     }
@@ -304,9 +331,11 @@ impl Split {
             if n == 0 {
                 return Ok(0);
             }
-            let data = &first[..n];
+            let data = &mut first[..n];
             if let Some(at) = at {
-                if let Some(records) = self.records(data, at) {
+                if self.prepare_http(data, at) {
+                    dst.write_all(data)?;
+                } else if let Some(records) = self.records(data, at) {
                     dst.write_all(&records)?;
                 } else {
                     let mut start = 0;
@@ -762,6 +791,7 @@ impl std::fmt::Display for Split {
                 Marker::Record(Boundary::MidSld) => "tlsrec:mid-sld",
                 Marker::Tls => "split:tls",
                 Marker::StartMidSni => "split:sni,mid-sni",
+                Marker::Http(plan) => plan.name(),
                 Marker::Sni => "split:sni",
                 Marker::MidSld => "split:mid-sld",
                 Marker::MidSni => "split:mid-sni",

@@ -9,18 +9,19 @@ import sys
 import tempfile
 import time
 
-from chain_multi import check_cut
+from chain_multi import check_cut, check_records
 from race_after_reply import first_flight
 from race_shared import N, abort, connect, echo, exchange, main
 from throughput import receive
 from torst_tls import peek_exact
 
 
-def run(exe, listener, server, ctx, cached, mixed=None, numeric=False, switch=False):
+def run(exe, listener, server, ctx, cached, mixed=None, numeric=False, switch=False, composite=False):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         path = Path(tmp) / "trace"
         logs = stack.enter_context(path.open("wb"))
-        proc = subprocess.Popen([exe, "serve", "rules.txt", "0", "auto-chain:reset=3+s,reset=8+s"],
+        final = "1+s/3+s/8+s" if composite else "8+s"
+        proc = subprocess.Popen([exe, "serve", "rules.txt", "0", "auto-chain:reset=3+s,reset=" + final],
                                 stdout=subprocess.PIPE, stderr=logs, text=True)
         stack.callback(proc.wait, 5)
         stack.callback(proc.terminate)
@@ -66,7 +67,7 @@ def run(exe, listener, server, ctx, cached, mixed=None, numeric=False, switch=Fa
             check_cut(peer, 3)
             abort(peer)
             peer = accept()
-            check_cut(peer, 8)
+            check_records(peer, [1, 3, 8] if composite else [8])
             assert echo(peer, server) == 42
             job.result(timeout=5)
             time.sleep(0.35)
