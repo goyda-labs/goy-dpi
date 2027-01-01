@@ -11,12 +11,12 @@ import time
 
 from chain_multi import check_cut
 from race_after_reply import first_flight
-from race_shared import N, abort, echo, exchange, main
+from race_shared import N, abort, connect, echo, exchange, main
 from throughput import receive
 from torst_tls import peek_exact
 
 
-def run(exe, listener, server, ctx, cached):
+def run(exe, listener, server, ctx, cached, mixed=None):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         path = Path(tmp) / "trace"
         logs = stack.enter_context(path.open("wb"))
@@ -25,7 +25,7 @@ def run(exe, listener, server, ctx, cached):
         stack.callback(proc.wait, 5)
         stack.callback(proc.terminate)
         port = int(proc.stdout.readline().strip().split(":")[-1])
-        pool = stack.enter_context(ThreadPoolExecutor(N))
+        pool = stack.enter_context(ThreadPoolExecutor(2 * N))
 
         def accept():
             peer = stack.enter_context(listener.accept()[0])
@@ -33,6 +33,13 @@ def run(exe, listener, server, ctx, cached):
             return peer
 
         def pair():
+            if mixed:
+                client, peer = connect(listener, port)
+                stack.callback(client.close)
+                stack.callback(peer.close)
+                client.settimeout(15)
+                peer.settimeout(14)
+                return client, peer
             # Numeric IPv4 avoids a localhost IPv6 fallback affecting the RTT sample.
             client = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=15))
             client.sendall(bytes([5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 1, 187]))
@@ -63,6 +70,8 @@ def run(exe, listener, server, ctx, cached):
             assert echo(peer, server) == 42
             job.result(timeout=5)
             time.sleep(0.35)
+        if mixed:
+            return mixed(pair, pool, ctx, server, cached, path)
         for delay in (None, 5.2, 6.2):
             # All CONNECTs must select the same generation before any timer starts.
             pairs = [pair() for _ in range(N if delay is None else 1)]

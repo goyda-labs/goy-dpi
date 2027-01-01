@@ -670,12 +670,20 @@ async fn relay(
             if !policy.stages.is_empty() {
                 if received.cold_timeout {
                     if !sent.input_ended {
-                        selector.chain_timeout(&key, mode, expires);
+                        if let Some(started) = sent.first_at {
+                            selector.chain_timeout(&key, mode, expires, started);
+                        }
                     }
                     return Ok(());
                 }
                 if !unconfirmed_reply && race::client_continued(sent.continuation()) {
                     selector.learn_latency(&sent, &received);
+                    if matches!(mode, Mode::Direct | Mode::DirectRetry) && auto::hello(received.bytes(), 2) {
+                        if let Some(started) = sent.first_at {
+                            selector.confirm_direct(&key, expires, started);
+                            return Ok(());
+                        }
+                    }
                 }
             }
             if chain {

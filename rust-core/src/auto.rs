@@ -66,6 +66,9 @@ impl Mode {
 }
 
 struct Entry {
+    // Successful reuse protects this plan against overlapping timers without
+    // changing the original cache expiration.
+    last_hit: Option<Instant>,
     mode: Mode,
     when: Instant,
     confirmed: bool,
@@ -91,13 +94,22 @@ impl Selector {
         let mut table = self.entries.lock().unwrap();
         let Some(entry) = table.get_mut(host) else { return };
         let end = entry.when + Duration::from_secs(900);
-        if entry.mode != mode || expiry != Some(end) || Instant::now() >= end {
+        let concurrent_hit = success && mode == Mode::Chain(offset)
+            && entry.mode == Mode::ChainRetry(offset);
+        if (!concurrent_hit && entry.mode != mode) || expiry != Some(end) || Instant::now() >= end {
             return;
         }
         let next = if !success { Mode::Sni } else if offset == 0 { Mode::Packet } else { Mode::Chain(offset) };
+        if success && mode == next && matches!(mode, Mode::Chain(_)) {
+            entry.last_hit = Some(Instant::now());
+            entry.mode = next;
+            entry.confirmed = true;
+            return;
+        }
         if success && entry.confirmed && entry.mode == next {
             return;
         }
+        entry.last_hit = None;
         entry.mode = next;
         entry.confirmed = success;
         entry.when = Instant::now();
@@ -105,7 +117,7 @@ impl Selector {
 
     // A group of simultaneous short deadlines counts as one failure. Only a
     // later connection selected in retry mode can invalidate the saved plan.
-    pub fn chain_timeout(&self, host: &str, mode: Mode, expiry: Option<Instant>) {
+    pub fn chain_timeout(&self, host: &str, mode: Mode, expiry: Option<Instant>, started: Instant) {
         let mut table = self.entries.lock().unwrap();
         let now = Instant::now();
         if !self.chain || !expiry.is_some_and(|end| end > now) {
@@ -119,13 +131,36 @@ impl Selector {
             _ => return,
         };
         if let Some(entry) = table.get_mut(host) {
+            if entry.last_hit.is_some_and(|hit| hit >= started) {
+                return;
+            }
             if entry.mode == mode && expiry == Some(entry.when + Duration::from_secs(900)) {
                 entry.mode = next;
                 entry.confirmed = false;
             }
         } else if mode == Mode::Direct {
-            Self::insert(&mut table, host, Entry { mode: next, when: now, confirmed: false });
+            Self::insert(&mut table, host, Entry { last_hit: None, mode: next, when: now, confirmed: false });
         }
+    }
+
+    // A cold direct has no entry until the first result. A warm direct has
+    // the same expiry as its pending retry. Never replace a different plan.
+    pub fn confirm_direct(&self, host: &str, expiry: Option<Instant>, started: Instant) {
+        let mut table = self.entries.lock().unwrap();
+        let now = Instant::now();
+        if !self.chain || !expiry.is_some_and(|end| end > now) {
+            return;
+        }
+        if let Some(entry) = table.get(host) {
+            if !matches!(entry.mode, Mode::Direct | Mode::DirectRetry)
+                || (entry.when < started && expiry != Some(entry.when + Duration::from_secs(900)))
+            {
+                return;
+            }
+        }
+        Self::insert(&mut table, host, Entry {
+            last_hit: None, mode: Mode::Direct, confirmed: true, when: now,
+        });
     }
 
     pub fn cold_limit(&self, connect: Duration) -> Duration {
@@ -184,6 +219,7 @@ impl Selector {
         let mut table = self.entries.lock().unwrap();
         if self.early_sni && !table.contains_key(host) {
             Self::insert(&mut table, host, Entry {
+                last_hit: None,
                 mode: Mode::DirectRetry,
                 when: Instant::now(),
                 confirmed: false,
@@ -196,6 +232,7 @@ impl Selector {
     pub fn remember_race(&self, host: &str, packet: bool, started: Instant) {
         let mut table = self.entries.lock().unwrap();
         let winner = Entry {
+            last_hit: None,
             mode: if packet { Mode::PacketSni } else { Mode::Direct },
             when: Instant::now(),
             confirmed: true,
@@ -354,6 +391,7 @@ impl Selector {
             return;
         }
         let entry = Entry {
+            last_hit: None,
             mode: next,
             when: Instant::now(),
             confirmed: success,
@@ -366,7 +404,7 @@ impl Selector {
     }
 
     fn insert(table: &mut HashMap<String, Entry>, host: &str, entry: Entry) {
-        if table.len() >= 1024 {
+        if table.len() >= 1024 && !table.contains_key(host) {
             if let Some(old) = table
                 .iter()
                 .min_by_key(|(_, v)| v.when)
@@ -573,7 +611,7 @@ mod tests {
     #[test]
     fn chain_timeouts_require_an_independent_retry() {
         let s = Selector::with_chain();
-        let expire = |mode, end| s.chain_timeout("h", mode, end);
+        let expire = |mode, end| s.chain_timeout("h", mode, end, Instant::now());
         let cold = s.select_until("h");
         expire(cold.0, cold.2);
         expire(cold.0, cold.2);
@@ -594,6 +632,35 @@ mod tests {
         expire(current.0, current.2);
         expire(Mode::ChainRetry(8), current.2);
         assert_eq!(s.choose("h"), Mode::Sni);
+    }
+
+    #[test]
+    fn mixed_chain_success_wins_without_extending_cached_ttl() {
+        for late in [false, true] {
+            for mode in [Mode::Direct, Mode::Chain(8)] {
+                let s = Selector::with_chain();
+                let when = Instant::now() - Duration::from_secs(30);
+                s.entries.lock().unwrap().insert("h".into(), Entry {
+                    mode, when, confirmed: true, last_hit: None,
+                });
+                let end = s.select_until("h").2;
+                let start = Instant::now() - Duration::from_secs(1);
+                let hit = || match mode {
+                    Mode::Direct => s.confirm_direct("h", end, start),
+                    _ => s.finish_chain("h", mode, end, 8, true),
+                };
+                if !late { hit(); }
+                s.chain_timeout("h", mode, end, start);
+                if late { hit(); }
+                s.chain_timeout("h", mode, end, start);
+                assert_eq!(s.choose("h"), mode);
+                if mode == Mode::Chain(8) {
+                    assert_eq!(s.select_until("h").2, end);
+                }
+                s.chain_timeout("h", mode, s.select_until("h").2, Instant::now() + Duration::from_millis(1));
+                assert_ne!(s.choose("h"), mode);
+            }
+        }
     }
 
     #[test]
