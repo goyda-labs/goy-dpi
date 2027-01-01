@@ -70,6 +70,7 @@ def main(exe):
         modes = [("tlsrec:1+s", 1), ("tlsrec:2+s", 2), ("tlsrec:8+s", 8), ("tlsrec:3+s", 3), ("tlsrec:mid-sni", 6),
                  ("tlsrec:sni-start", 0), ("tlsrec:sni-length", -2), ("tlsrec:sni-type", -3), ("tlsrec:sni-list", -5),
                  ("tlsrec:body-sni", 0), ("tlsrec:body-mid-sni", 6),
+                 ("tlsrec:body-sni-length", -2), ("tlsrec:body-extension-start", -9),
                  ("tlsrec:hello-body", "hello-body"), ("tlsrec:random", "random"),
                  ("tlsrec:session-id", "session-id"), ("tlsrec:compression", "compression"),
                  ("tlsrec:suites", "suites"), ("tlsrec:extensions", "extensions"),

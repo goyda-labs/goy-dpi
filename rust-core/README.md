@@ -435,6 +435,8 @@ ClientHello не меняется. В авто эти позиции идут п
 Планы tlsrec:body-sni и tlsrec:body-mid-sni делят одну полную запись
 ClientHello с SNI на три. Первая содержит четыре байта заголовка рукопожатия.
 Вторая заканчивается перед именем или в его середине соответственно.
+В tlsrec:body-sni-length и tlsrec:body-extension-start вторая запись
+заканчивается перед полем длины имени или перед расширением SNI соответственно.
 Третья содержит остаток. Последующие данные передаются без изменений.
 
 План tlsrec:end-N оставляет N последних байт имени во второй записи
@@ -500,7 +502,7 @@ first-tail при длине первой метки 3 или от 5 байто�
 **auto** проверяет начало TLS на TCP/443 и ищет SNI в начале потока ClientHello без задержки прямой передачи.
 После ClientHello фатальный TLS Alert переключает стратегию для следующего
 соединения (direct → split:mid-sni → split:mid-sld →
-split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:extension-length → tlsrec:extension-start → tlsrec:suites → tlsrec:extensions → tlsrec:session-id → tlsrec:compression → tlsrec:hello-body → tlsrec:body-sni → tlsrec:body-mid-sni → tlsrec:random → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
+split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:extension-length → tlsrec:extension-start → tlsrec:suites → tlsrec:extensions → tlsrec:session-id → tlsrec:compression → tlsrec:hello-body → tlsrec:body-sni → tlsrec:body-mid-sni → tlsrec:body-sni-length → tlsrec:body-extension-start → tlsrec:random → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
 динамические позиции. Для имени без точки позиции по меткам пропускаются. Если граница
 перед первой точкой, сразу после неё или в середине первой метки совпадает
 с ранее проверенным смещением 1 или 3, авто её пропускает. Например, для
@@ -685,6 +687,14 @@ TLS и проверяет эхо. Для --sni-break tcp --renew добавьт�
 успешная передача без подтверждения перестановки WinDivert сохраняет ранее
 подтверждённый packet-sni до исходного срока. Она не продлевает срок и не
 подтверждает новый выбор. При ошибке действует обычный сброс.
+
+Для отдельной Windows-сборки с TTL 14 секунд запустите
+`python tests/race_same_host.py ./mixed14.exe --mixed --ttl 14`.
+Две сессии используют один подтверждённый packet-sni. Сначала стенд проверяет
+перестановку полного ClientHello, затем доставляет второе имя по частям.
+Ответы сервера задерживаются до получения обоих запросов. Проверяются оба
+порядка завершения TLS и эхо. После исходного срока кэша ещё один полный
+ClientHello должен вызвать перестановку без холодной гонки.
 
 В race_shared.py восемь клиентов одновременно запрашивают localhost:443
 через SOCKS5 по имени. Все используют один ключ кэша. При отмене клиентом

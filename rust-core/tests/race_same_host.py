@@ -156,6 +156,15 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
         if ttl:
             # Close late enough to distinguish renewal from the original deadline.
             time.sleep(max(0, learned + ttl / 2 - time.monotonic()))
+            if args.mixed:
+                # Hold both TLS responses until both ClientHellos arrive.
+                full, fp = pair()
+                normal = pool.submit(exchange, full, ctx, 42)
+                assert fp.recv(1, socket.MSG_PEEK) == bytes([22])
+                until = time.monotonic() + 1
+                while sends() == 1 and time.monotonic() < until:
+                    time.sleep(0.005)
+                assert sends() == 2
             wc, wp = pair()
             if args.renew:
                 if args.sni_break == "tcp":
@@ -176,6 +185,21 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
                 else:
                     warm_request = pool.submit(fragmented_exchange if args.records > 1 else exchange, wc, ctx, 42)
                     assert wp.recv(1, socket.MSG_PEEK) == bytes([22])
+                if args.mixed:
+                    assert wp.recv(1, socket.MSG_PEEK) == bytes([22])
+                    if cancel_first:
+                        finish(fp, normal)
+                    finish(wp, warm_request)
+                    if not cancel_first:
+                        finish(fp, normal)
+                    assert sends() == 2
+                    deadline = learned + ttl + 0.5
+                    assert time.monotonic() < deadline
+                    time.sleep(deadline - time.monotonic())
+                    probe, target = pair()
+                    finish(target, pool.submit(exchange, probe, ctx, 42))
+                    print("mixed full_first", cancel_first, "sends", sends(), flush=True)
+                    return sends() == 3
                 finish(wp, warm_request)
             else:
                 pending(wc, wp, records=args.records, split_tcp=args.sni_break == "tcp")()
@@ -209,6 +233,10 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
 
 def exercise(exe, listener, server, ctx):
     server.minimum_version = ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    if args.mixed:
+        for first in (True, False):
+            assert run(exe, listener, server, ctx, True, first, args.ttl)
+        return
     results = [run(exe, listener, server, ctx, packet, first, args.ttl)
                for packet in (False, True) for first in ((True,) if args.ttl else (True, False))]
     assert all(results), results
@@ -222,7 +250,12 @@ if __name__ == "__main__":
     parser.add_argument("--records", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--sni-break", choices=("tls", "tcp"))
     parser.add_argument("--before-expiry", action="store_true")
+    parser.add_argument("--mixed", action="store_true", help="overlap full and split SNI on a warm key")
     args = parser.parse_args()
+    if args.mixed:
+        if args.ttl < 10 or args.before_expiry or args.sni_break or args.records != 1:
+            parser.error("--mixed requires --ttl >= 10 and no fragmentation options")
+        args.sni_break, args.renew = "tcp", True
     if args.before_expiry and not args.ttl:
         parser.error("--before-expiry requires --ttl")
     if args.sni_break:

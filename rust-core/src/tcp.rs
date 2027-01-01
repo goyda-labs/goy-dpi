@@ -465,6 +465,8 @@ mod tests {
             "tlsrec:hello-body",
             "tlsrec:body-sni",
             "tlsrec:body-mid-sni",
+            "tlsrec:body-sni-length",
+            "tlsrec:body-extension-start",
             "tlsrec:random",
             "tlsrec:first-dot",
             "tlsrec:last-dot",

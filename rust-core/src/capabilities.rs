@@ -38,6 +38,8 @@ const MODES: &[(&str, &str)] = &[
     ("tlsrec:hello-body", "tlsrec:hello-body"),
     ("tlsrec:body-sni", "tlsrec:body-sni"),
     ("tlsrec:body-mid-sni", "tlsrec:body-mid-sni"),
+    ("tlsrec:body-sni-length", "tlsrec:body-sni-length"),
+    ("tlsrec:body-extension-start", "tlsrec:body-extension-start"),
     ("tlsrec:random", "tlsrec:random"),
     ("tlsrec:first-dot", "tlsrec:first-dot"),
     ("tlsrec:last-dot", "tlsrec:last-dot"),
