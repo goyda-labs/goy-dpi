@@ -70,6 +70,7 @@ async fn send(stream: &mut TcpStream, data: &[u8], counters: Option<&Counters>) 
 
 pub(super) struct Retry<'a> {
     pub wait: Duration,
+    pub shared: bool,
     pub stages: &'a [(crate::Trigger, u8)],
 }
 
@@ -82,7 +83,7 @@ pub(super) async fn first_exchange(
     guard: &mut Option<Box<dyn Send>>,
     receipt: &mut Receiver<()>,
     counters: Option<&Counters>,
-    Retry { wait, stages }: Retry<'_>,
+    Retry { wait, shared, stages }: Retry<'_>,
     mut probe: Option<&mut crate::Probe<'_>>,
 ) -> io::Result<u8> {
     let mut first = vec![0; 16389];
@@ -107,61 +108,84 @@ pub(super) async fn first_exchange(
     }
     first.truncate(n);
     let addr = upstream.peer_addr()?;
-    send(upstream, &first, counters).await?;
-    if n < 5 || n != 5 + usize::from(u16::from_be_bytes([first[3], first[4]])) {
-        return Ok(0);
-    }
-    let mut used = 0;
-    for &(trigger, offset) in stages {
-        let Ok(Some(at)) = tls::record_boundary(&first, tls::Boundary::Offset(offset.into())) else {
-            break;
-        };
-        let mut other = [0];
-        let response = tokio::select! {
-            biased;
-            result = client.peek(&mut other) => { result?; break; }
-            result = upstream.peek(&mut byte) => result,
-            _ = tokio::time::sleep(wait) => Err(io::ErrorKind::TimedOut.into()),
-        };
-        let error = match response {
-            Ok(_) => break,
-            Err(e) if trigger.accepts(e.kind()) => e,
-            Err(e) => return Err(e),
-        };
-        if used == 0 {
-            if let Some(active) = guard.take() {
-                tokio::task::spawn_blocking(move || drop(active)).await?;
-            }
-            if receipt.try_recv().is_err() {
-                return Err(error);
-            }
+    let end = tokio::time::Instant::now() + wait;
+    let attempts = async move {
+        send(upstream, &first, counters).await?;
+        if n < 5 || n != 5 + usize::from(u16::from_be_bytes([first[3], first[4]])) {
+            return Ok(0);
         }
-        let records = Split::retry_record(offset.into())
-            .records(&first, at).ok_or(io::ErrorKind::InvalidData)?;
-        let mut next = tokio::select! {
-            biased;
-            _ = client.peek(&mut other) => return Err(error),
-            result = timeout(Duration::from_secs(4), TcpStream::connect(addr)) => result??,
-        };
-        next.set_nodelay(true)?;
-        tokio::select! {
-            biased;
-            _ = client.peek(&mut other) => return Err(error),
-            result = send(&mut next, &records, counters) => result?,
-        }
-        if let Some(test) = &mut probe {
-            test.packet_sent = true;
-            test.strategy = match (error.kind(), offset) {
-                (io::ErrorKind::ConnectionReset, 1) => "reset/tlsrec:1+s",
-                (io::ErrorKind::ConnectionReset, _) => "reset/tlsrec",
-                (_, 1) => "timeout/tlsrec:1+s",
-                _ => "timeout/tlsrec",
+        let mut used = 0;
+        for (i, &(trigger, offset)) in stages.iter().enumerate() {
+            let Ok(Some(at)) = tls::record_boundary(&first, tls::Boundary::Offset(offset.into())) else {
+                break;
             };
+            let mut other = [0];
+            // Keep one share for the last server. Fast resets leave more for later stages.
+            let slice = if shared {
+                end.saturating_duration_since(tokio::time::Instant::now()) / (stages.len() - i + 1) as u32
+            } else {
+                wait
+            };
+            let response = tokio::select! {
+                biased;
+                result = client.peek(&mut other) => { result?; return Ok(used); }
+                result = upstream.peek(&mut byte) => result,
+                _ = tokio::time::sleep(slice) => Err(io::ErrorKind::TimedOut.into()),
+            };
+            let error = match response {
+                Ok(_) => return Ok(used),
+                Err(e) if trigger.accepts(e.kind()) => e,
+                Err(e) => return Err(e),
+            };
+            if used == 0 {
+                if let Some(active) = guard.take() {
+                    tokio::task::spawn_blocking(move || drop(active)).await?;
+                }
+                if receipt.try_recv().is_err() {
+                    return Err(error);
+                }
+            }
+            let records = Split::retry_record(offset.into())
+                .records(&first, at).ok_or(io::ErrorKind::InvalidData)?;
+            let mut next = tokio::select! {
+                biased;
+                _ = client.peek(&mut other) => return Err(io::ErrorKind::ConnectionAborted.into()),
+                result = timeout(Duration::from_secs(4), TcpStream::connect(addr)) => result??,
+            };
+            next.set_nodelay(true)?;
+            tokio::select! {
+                biased;
+                _ = client.peek(&mut other) => return Err(io::ErrorKind::ConnectionAborted.into()),
+                result = send(&mut next, &records, counters) => result?,
+            }
+            if let Some(test) = &mut probe {
+                test.packet_sent = true;
+                test.strategy = match (error.kind(), offset) {
+                    (io::ErrorKind::ConnectionReset, 1) => "reset/tlsrec:1+s",
+                    (io::ErrorKind::ConnectionReset, _) => "reset/tlsrec",
+                    (_, 1) => "timeout/tlsrec:1+s",
+                    _ => "timeout/tlsrec",
+                };
+            }
+            *upstream = next;
+            used = offset;
         }
-        *upstream = next;
-        used = offset;
+        if shared && used != 0 {
+            // The last attempt has no further trigger but still shares the deadline.
+            let mut other = [0];
+            tokio::select! {
+                biased;
+                result = client.peek(&mut other) => { result?; }
+                result = upstream.peek(&mut byte) => { result?; }
+            }
+        }
+        Ok(used)
+    };
+    if shared {
+        tokio::time::timeout_at(end, attempts).await?
+    } else {
+        attempts.await
     }
-    Ok(used)
 }
 
 #[cfg(test)]
@@ -211,6 +235,45 @@ mod tests {
         (client, listener.accept().await.unwrap().0)
     }
 
+    #[tokio::test]
+    async fn shared_deadline_includes_last_silent_reserve() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut client, mut proxy) = pair(&server).await;
+        let (mut upstream, _silent) = pair(&server).await;
+        let (tx, mut rx) = std::sync::mpsc::channel();
+        tx.send(()).unwrap();
+        let data = crate::tls::fixture();
+        client.write_all(&data).await.unwrap();
+        let mut guard = None;
+        let budget = Duration::from_millis(600);
+        let start = tokio::time::Instant::now();
+        let attempts = first_exchange(
+            &mut proxy, &mut upstream, &mut guard, &mut rx, None,
+            Retry {
+                shared: true,
+                wait: budget,
+                stages: &[(crate::Trigger::Timeout, 1), (crate::Trigger::Timeout, 3)],
+            },
+            None,
+        );
+        let silent = async {
+            let mut peers = Vec::new();
+            for offset in [1, 3] {
+                let mut peer = server.accept().await.unwrap().0;
+                let mut wire = vec![0; data.len() + 5];
+                peer.read_exact(&mut wire).await.unwrap();
+                assert_eq!(wire[4], 62 + offset);
+                peers.push(peer);
+            }
+            peers
+        };
+        let (result, _peers) = timeout(Duration::from_secs(2), async {
+            tokio::join!(attempts, silent)
+        }).await.unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() >= budget);
+    }
+
     async fn scenario(event: Event) {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (mut client, mut proxy) = pair(&server).await;
@@ -242,7 +305,7 @@ mod tests {
             &mut guard,
             &mut rx,
             Some(&counters),
-            Retry { wait: Duration::from_millis(100), stages: &[(crate::Trigger::Torst, 1)] },
+            Retry { shared: false, wait: Duration::from_millis(100), stages: &[(crate::Trigger::Torst, 1)] },
             Some(&mut probe),
         );
         let remote = async {

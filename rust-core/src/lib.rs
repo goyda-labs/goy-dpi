@@ -570,10 +570,16 @@ async fn relay(
             reply(&mut client, 0, Some(upstream.local_addr()?)).await?;
             let explicit = [(policy.trigger, policy.retry_offset as u8)];
             if (fallback.is_some() && cached.is_none()) || (chain && mode == Mode::Packet && guard.is_some()) {
-                retried = torst::first_exchange(
+                let attempt = torst::first_exchange(
                     &mut client, &mut upstream, &mut guard, receipt.as_mut().ok_or_else(invalid)?,
-                    policy.counters.as_deref(), torst::Retry { wait: Duration::from_secs(10), stages: if chain { &policy.stages } else { &explicit } }, probe.as_deref_mut(),
-                ).await?;
+                    policy.counters.as_deref(), torst::Retry { wait: Duration::from_secs(10), shared: chain, stages: if chain { &policy.stages } else { &explicit } }, probe.as_deref_mut(),
+                ).await;
+                if chain && attempt.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::TimedOut) {
+                    if let Some(selector) = adaptive {
+                        selector.finish_chain(&key, mode, expires, 0, false);
+                    }
+                }
+                retried = attempt?;
             }
             let limit = adaptive.filter(|_| cold && packet.is_some() && !split.enabled())
                 .map(|selector| if mode == Mode::DirectRetry {
