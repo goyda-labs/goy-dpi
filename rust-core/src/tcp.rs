@@ -455,6 +455,8 @@ mod tests {
             "tlsrec:last-dot",
             "tlsrec:mid-first-label",
             "tlsrec:sld-head",
+            "tlsrec:first-tail",
+            "tlsrec:last-head",
             "tlsrec:sld-tail",
             "tlsrec:mid-last-label",
             "tlsrec:first-label",

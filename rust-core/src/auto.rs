@@ -19,6 +19,8 @@ pub(crate) enum Mode {
     MidLastLabel,
     SldHead,
     SldTail,
+    FirstTail,
+    LastHead,
     Split1,
     Split2,
     Packet,
@@ -35,7 +37,7 @@ pub(crate) enum Name {
 
 impl Mode {
     pub(crate) fn needs_name(self) -> bool {
-        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail)
+        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
     }
 }
 
@@ -225,7 +227,12 @@ impl Selector {
                 Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel
                     if matches!(name, Name::Dotted(_, _, true)) => Mode::SldHead,
                 Mode::SldHead => Mode::SldTail,
-                Mode::SldTail | Mode::Direct | Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel => Mode::Split1,
+                // Skip positions equal to offsets 1, 3 or the label midpoint.
+                Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel | Mode::SldTail
+                    if matches!(name, Name::Dotted(3 | 5.., _, _)) => Mode::FirstTail,
+                Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel | Mode::SldTail | Mode::FirstTail
+                    if matches!(name, Name::Dotted(_, 4.., _)) => Mode::LastHead,
+                Mode::FirstTail | Mode::LastHead | Mode::SldTail | Mode::Direct | Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel => Mode::Split1,
                 Mode::Split1 => Mode::Split2,
                 Mode::Split2 if packet => Mode::Packet,
                 Mode::Packet if sni && !self.early_sni => Mode::PacketSni,
@@ -461,9 +468,9 @@ mod tests {
         assert_eq!(s.choose("other"), Mode::Sni);
         for mode in [Mode::Direct, Mode::PacketSni, Mode::Sni, Mode::MidSld,
                      Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::FirstDot, Mode::FirstLabel,
-                     Mode::MidFirstLabel, Mode::MidLastLabel, Mode::SldHead, Mode::SldTail, Mode::Split1, Mode::Split2, Mode::Packet] {
+                     Mode::MidFirstLabel, Mode::MidLastLabel, Mode::SldHead, Mode::SldTail, Mode::FirstTail, Mode::LastHead, Mode::Split1, Mode::Split2, Mode::Packet] {
             assert_eq!(s.choose("h"), mode);
-            s.update("h", mode, true, &data, &[], if matches!(mode, Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel) { Name::Dotted(4, 3, true) } else { Name::DistinctSld });
+            s.update("h", mode, true, &data, &[], if matches!(mode, Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel | Mode::SldTail | Mode::FirstTail) { Name::Dotted(5, 4, true) } else { Name::DistinctSld });
         }
         assert_eq!(s.choose("h"), Mode::Direct);
     }
@@ -627,7 +634,9 @@ mod loopback {
             Mode::RecordOne, Mode::RecordThree, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
         ];
         if edges {
-            modes.extend([Mode::SldHead, Mode::SldTail]);
+            modes.extend([Mode::SldHead, Mode::SldTail, Mode::LastHead]);
+        } else {
+            modes.push(Mode::FirstTail);
         }
         let success = modes.len() - 1;
         modes.push(modes[success]);
@@ -661,6 +670,8 @@ mod loopback {
                     Mode::FirstLabel => Some(if edges { 70 } else { 75 }),
                     Mode::SldHead => Some(71),
                     Mode::SldTail => Some(72),
+                    Mode::FirstTail => Some(73),
+                    Mode::LastHead => Some(75),
                     Mode::MidLastLabel => Some(76),
                     _ => None,
                 } {

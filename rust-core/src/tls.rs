@@ -129,6 +129,8 @@ pub(crate) enum Boundary {
     MidLastLabel,
     SldHead,
     SldTail,
+    FirstTail,
+    LastHead,
     LastDot,
     LastLabel,
     MidSni,
@@ -157,20 +159,21 @@ pub(crate) fn record_boundary(data: &[u8], position: Boundary) -> Result<Option<
         let delta = match position {
             Boundary::Offset(n) => n,
             Boundary::FromEnd(n) => name.len().checked_sub(n)?,
-            Boundary::MidFirstLabel => {
+            Boundary::MidFirstLabel | Boundary::FirstTail => {
                 let len = data[name.clone()].iter().position(|b| *b == b'.')?;
-                len / 2
+                if len < 2 { return None; }
+                if position == Boundary::FirstTail { len - 1 } else { len / 2 }
             }
             Boundary::SldHead | Boundary::SldTail => {
                 let label = penultimate(&data[name.clone()])?;
                 if label.len() < 2 { return None; }
                 if position == Boundary::SldHead { label.start + 1 } else { label.end - 1 }
             }
-            Boundary::MidLastLabel => {
+            Boundary::MidLastLabel | Boundary::LastHead => {
                 let start = data[name.clone()].iter().rposition(|b| *b == b'.')? + 1;
                 let len = name.len() - start;
                 if len < 2 { return None; }
-                start + len / 2
+                start + if position == Boundary::LastHead { 1 } else { len / 2 }
             }
             Boundary::FirstDot | Boundary::FirstLabel => {
                 let dot = data[name.clone()].iter().position(|b| *b == b'.')?;
