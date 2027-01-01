@@ -23,15 +23,17 @@ def check(ok, reason):
 
 
 @contextmanager
-def proxy(exe, folder):
+def proxy(exe, folder, offset, trigger):
     source = folder / "command.txt"
-    source.write_text(COMMAND + "\n", encoding="utf-8")
+    source.write_text(COMMAND.replace("1+s", f"{offset}+s") + "\n", encoding="utf-8")
     db = folder / "catalog"
     subprocess.run([exe, "catalog-build-strict", db, source], check=True, timeout=10)
     rules = folder / "rules.txt"
     rules.write_text("", encoding="utf-8")
     with tempfile.TemporaryFile() as logs:
-        proc = subprocess.Popen([exe, "serve", rules, "0", "--catalog", db, KEY],
+        key = KEY.replace("1+s", f"{offset}+s")
+        options = ["--catalog", db, key] if trigger == "torst" else [key.replace("torst", trigger)]
+        proc = subprocess.Popen([exe, "serve", rules, "0", *options],
                                 stdout=subprocess.PIPE, stderr=logs, text=True)
         try:
             line = proc.stdout.readline()
@@ -76,7 +78,7 @@ def peek_exact(sock, size):
     raise TimeoutError("incomplete TLS records")
 
 
-def trial(port, cert, server, version, event):
+def trial(port, cert, server, version, event, offset, mismatch):
     with ThreadPoolExecutor(1) as pool, socket.socket() as listener:
         listener.bind((LOCAL, 0))
         listener.listen()
@@ -87,12 +89,27 @@ def trial(port, cert, server, version, event):
             header = peek_exact(first, 5)
             check(header[0] == 22, "expected handshake")
             original = peek_exact(first, 5 + int.from_bytes(header[3:], "big"))
-            boundary = original.index(HOST.encode()) + 1
+            boundary = original.index(HOST.encode()) + offset
             start = time.perf_counter()
             if event == "reset":
                 first.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("HH", 1, 0))
                 first.close()
             # For timeout, leave the first socket open and completely silent.
+            if mismatch:
+                try:
+                    result.result(timeout=14)
+                except (ssl.SSLError, ConnectionError):
+                    pass
+                else:
+                    raise AssertionError("unexpected handshake success")
+                listener.settimeout(0.5)
+                try:
+                    extra, _ = listener.accept()
+                except socket.timeout:
+                    print(f"PASS {event} {version.name} unmatched condition, no retry", flush=True)
+                    return
+                extra.close()
+                raise AssertionError("unexpected retry")
             peer, _ = listener.accept()
             elapsed = time.perf_counter() - start
             with peer:
@@ -119,7 +136,7 @@ def trial(port, cert, server, version, event):
                 cut = 5 + int.from_bytes(header[3:], "big")
                 data = peek_exact(cached, cut + 5)
                 check(data[:3] == data[cut:cut+3], "missing cached second TLS record")
-                check(data[cut-1:cut] == HOST[:1].encode(), "unexpected cached record cut")
+                check(data[cut-offset:cut] == HOST[:offset].encode(), "unexpected cached record cut")
                 with server.wrap_socket(cached, server_side=True) as tls:
                     tls.sendall(receive(tls, 8192))
                     check(warm.result(timeout=6) == tls.version(), "cached TLS version mismatch")
@@ -131,6 +148,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("exe", type=Path)
     parser.add_argument("--event", choices=["reset", "timeout"], required=True)
+    parser.add_argument("--offset", type=int, choices=range(1, len(HOST)), default=1)
+    conditions = parser.add_mutually_exclusive_group()
+    conditions.add_argument("--mismatch", action="store_true", help="use the opposite trigger and require no retry")
+    conditions.add_argument("--specific", action="store_true", help="use only the requested trigger")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -141,9 +162,12 @@ def main():
                        stderr=subprocess.PIPE)
         server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server.load_cert_chain(cert, key)
-        with proxy(args.exe.resolve(), folder) as port:
+        trigger = args.event if args.specific else "torst"
+        if args.mismatch:
+            trigger = "timeout" if args.event == "reset" else "reset"
+        with proxy(args.exe.resolve(), folder, args.offset, trigger) as port:
             for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
-                trial(port, cert, server, version, args.event)
+                trial(port, cert, server, version, args.event, args.offset, args.mismatch)
 
 
 if __name__ == "__main__":

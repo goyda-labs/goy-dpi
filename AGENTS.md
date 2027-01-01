@@ -4,6 +4,12 @@
 
 Цель — общее ядро Rust для Linux, macOS, Windows, Android и Android TV. Сохраняй работоспособность клиентов 1.x. Не меняй main без отдельного запроса.
 
+## Условные цепочки после e99d0b9
+
+- serve FILE PORT --chain COMMAND исполняет полные поддерживаемые команды, включая первый подходящий блок --filter-tcp с --new. На Windows и macOS tests/chain_runtime.py проверил 5/8 локальных команд с эхо и 3 отказа. Строгий каталог одиночных планов отдельно 3/8. Повторный strategy_corpus.py --archive дал 1/21. Не засчитывать частичный разбор.
+- Цепочка disorder:1/torst/tlsrec:N+s с N от 1 до 252 в строгом каталоге и профилях. В нативном формате также reset и timeout. Windows WinDivert tests/torst_tls.py --event reset --offset 3 и --event timeout --offset 8 с --specific и без него, TLS 1.2/1.3, сертификат, эхо, кэш. Внешний сервис не прошёл проверку с 3+s. Для медленных сетей учитывать цену первого таймаута.
+- Обе ОС по 112 тестов Rust и 19 feedback, Mac Universal, Windows packet-check. На Windows с --mismatch проверены оба несовпадения события и условия в TLS 1.2 и 1.3, лишних повторов нет. Далее проверить отмены при выборе резерва. Без CI, клиентов и длительного теста.
+
 ## Поздняя отмена после cebb8a6
 
 - Windows с WinDivert и both14.exe на базе cebb8a6. tests/race_parallel_expiry.py ./both14.exe --ttl 14 --abort-old с --reverse и без него. В обоих направлениях direct ↔ packet-sni прошли 8 старых и 8 новых TLS, одновременный RST восьми старых после проверки нового выбора и повторная проверка. В --dual direct прошёл вариант с четырьмя поздними сбросами. Исправлена ссылка на недоступный seed в стенде.

@@ -43,6 +43,10 @@ impl Settings {
                 policy = policy.adaptive();
                 Split::default()
             }
+            Plan::DisorderChain(trigger, n) => {
+                policy = policy.disorder_chain(trigger, n)?;
+                Split::default()
+            }
             Plan::Disorder | Plan::DisorderTorst => {
                 policy = policy.disorder(config.plan == Plan::DisorderTorst)?;
                 Split::default()

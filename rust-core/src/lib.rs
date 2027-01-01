@@ -7,7 +7,7 @@ pub mod catalog;
 pub mod catalog_store;
 mod config;
 pub mod profile_store;
-pub use config::{Plan, ServeConfig};
+pub use config::{Plan, ServeConfig, Trigger};
 #[cfg(feature = "tcp-profile")]
 mod profile;
 mod events;
@@ -76,6 +76,9 @@ pub struct Policy {
     selector: Option<Arc<Selector>>,
     disorder: Option<torst::Strategy>,
     fallback: Option<Arc<torst::Cache>>,
+    retry_offset: usize,
+    trigger: Trigger,
+    port_chain: Option<Arc<catalog::Preview>>,
     packet: Option<Hook>,
     sni_hook: Option<VerifiedPacketHook>,
 }
@@ -84,6 +87,11 @@ impl Policy {
     /// Enable bounded first-pair reordering for UDP ASSOCIATE.
     pub fn with_quic_pair(mut self) -> Self {
         self.quic_pair = true;
+        self
+    }
+
+    pub fn with_port_chain(mut self, chain: catalog::Preview) -> Self {
+        self.port_chain = Some(Arc::new(chain));
         self
     }
 
@@ -127,9 +135,21 @@ impl Policy {
         if !matches!(self.packet, Some(Hook::Verified(_))) || self.selector.is_some() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        self.retry_offset = 1;
+        self.trigger = Trigger::Torst;
         self.fallback = torst.then(|| Arc::new(torst::Cache::default()));
         self.disorder = Some(if torst { torst::Strategy::Retry } else { torst::Strategy::Once });
         Ok(self)
+    }
+
+    pub fn disorder_chain(self, trigger: Trigger, offset: u8) -> io::Result<Self> {
+        if !(1..=252).contains(&offset) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut policy = self.disorder(true)?;
+        policy.trigger = trigger;
+        policy.retry_offset = usize::from(offset);
+        Ok(policy)
     }
 
     pub fn with_sni_packet_hook(mut self, hook: VerifiedPacketHook) -> Self {
@@ -397,6 +417,7 @@ async fn relay(
             None => (Mode::Direct, false, None),
         };
         let split = match mode {
+            Mode::RecordOne if cached.is_some() => Split::retry_record(policy.retry_offset),
             Mode::RecordOne => "tlsrec:1+s".parse().unwrap(),
             Mode::RecordThree => "tlsrec:3+s".parse().unwrap(),
             Mode::SniStart => "tlsrec:sni-start".parse().unwrap(),
@@ -434,7 +455,7 @@ async fn relay(
             Mode::Sni => "split:mid-sni".parse().unwrap(),
             Mode::Split1 => "split:1".parse().unwrap(),
             Mode::Split2 => "split:2".parse().unwrap(),
-            _ if selected => split,
+            _ if selected => policy.port_chain.as_ref().map_or(split, |chain| chain.select(port)),
             _ => Split::default(),
         };
         let mut receipt = None;
@@ -476,6 +497,7 @@ async fn relay(
             test.strategy = match mode {
                 Mode::Direct => "direct",
                 Mode::DirectRetry => "direct-retry",
+                Mode::RecordOne if cached.is_some() && policy.retry_offset != 1 => "cached/tlsrec",
                 Mode::RecordOne if cached.is_some() => "cached/tlsrec:1+s",
                 Mode::RecordOne => "tlsrec:1+s",
                 Mode::RecordThree => "tlsrec:3+s",
@@ -531,7 +553,7 @@ async fn relay(
             if fallback.is_some() && cached.is_none() {
                 retried = torst::first_exchange(
                     &mut client, &mut upstream, &mut guard, receipt.as_mut().ok_or_else(invalid)?,
-                    policy.counters.as_deref(), Duration::from_secs(10), probe.as_deref_mut(),
+                    policy.counters.as_deref(), torst::Retry { wait: Duration::from_secs(10), offset: policy.retry_offset, trigger: policy.trigger }, probe.as_deref_mut(),
                 ).await?;
             }
             let limit = adaptive.filter(|_| cold && packet.is_some() && !split.enabled())

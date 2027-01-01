@@ -241,7 +241,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert before.splitlines() == ["split:5,mid-sld refs=1", "tlsrec:1+s refs=2", "tlsrec:3+s refs=1", "tlsrec:8+s refs=1"]
     for invalid in ["nfqws --tlsrec 1+s", "--tlsrec 0+s", "--tlsrec 253+s", "--tlsrec 01+s", "--tlsrec 1+s --unknown",
                     "ciadpi --disorder 2 --auto=torst --tlsrec 1+s",
-                    "ciadpi --disorder 1 --auto=torst --tlsrec 3+s",
+                    "ciadpi --disorder 1 --auto=torst --tlsrec 253+s",
                     "ciadpi --disorder 1 --auto=none --tlsrec 1+s",
                     "ciadpi --disorder 1 --auto=torst --tlsrec 1+s --private",
                     "ciadpi --auto=torst --tlsrec 1+s"]:
@@ -250,10 +250,10 @@ with tempfile.TemporaryDirectory() as tmp:
         assert cli("catalog-list", db) == before
         row, = json.loads(cli("strategy-audit", path))["rows"]
         assert row["status"] != "single"
-    path.write_text("ciadpi --disorder 1 --auto=torst --tlsrec 1+s\nciadpi --disorder 1\n", encoding="utf-8")
+    path.write_text("ciadpi --disorder 1 --auto=torst --tlsrec 1+s\nciadpi --disorder 1 --auto=torst --tlsrec 3+s\nciadpi --disorder 1\n", encoding="utf-8")
     cli("catalog-build-strict", db, path)
     assert set(cli("catalog-list", db).splitlines()) == {
-        "disorder:1 refs=1", "disorder:1/torst/tlsrec:1+s refs=1"}
+        "disorder:1/torst/tlsrec:3+s refs=1", "disorder:1 refs=1", "disorder:1/torst/tlsrec:1+s refs=1"}
     assert report(path)["total"]["accepted"] == 0
     cli("catalog-rollback", db)
     assert cli("catalog-list", db) == before

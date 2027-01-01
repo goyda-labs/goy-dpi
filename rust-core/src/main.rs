@@ -97,7 +97,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("OK");
         }
         ["serve", file, port, options @ ..] => {
+            let mut chain = None;
             let config = match (*port, options) {
+                (_, ["--chain", command, flags @ ..]) => {
+                    if !matches!(flags, [] | ["--max-sessions", _]) {
+                        return Err("only --max-sessions may follow a chain".into());
+                    }
+                    let mut cfg = ServeConfig::parse(port, flags)?;
+                    match goydpi_core::catalog::Preview::parse(command) {
+                        Ok(parsed) => chain = Some(parsed),
+                        Err(reason) => {
+                            cfg.plan = goydpi_core::catalog::single_chain(command).ok_or(reason)?;
+                        }
+                    }
+                    cfg
+                }
                 ("--profile", [path]) => ServeConfig::from_profile(&fs::read_to_string(path)?)?,
                 ("--profile", _) => return Err("expected --profile FILE without overrides".into()),
                 (_, ["--catalog", dir, key, flags @ ..]) => {
@@ -113,9 +127,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             config.check_platform()?;
             let policy = load(file)?;
+            let policy = if let Some(chain) = chain { policy.with_port_chain(chain) } else { policy };
             let policy = if config.quic_pair { policy.with_quic_pair() } else { policy };
             let (policy, split) = match config.plan {
                 Plan::Auto => (policy.adaptive(), Split::default()),
+                Plan::DisorderChain(trigger, n) => (packet_policy(policy)?.disorder_chain(trigger, n)?, Split::default()),
                 Plan::Disorder | Plan::DisorderTorst => {
                     let policy = packet_policy(policy)?.disorder(config.plan == Plan::DisorderTorst)?;
                     (policy, Split::default())
@@ -131,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("SOCKS5 {}", socket.local_addr()?);
             serve_limited(socket, policy, split, config.max_sessions)?;
         }
-        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | capabilities | compare [--install-driver|--strategies|--cold] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | catalog-build DIR FILE... | catalog-build-strict DIR FILE... | strategy-preview PORT COMMAND | preview-coverage COMMAND | preview-coverage-load DIR | preview-save DIR COMMAND | preview-load DIR PORT | preview-rollback DIR | strategy-audit FILE... | catalog-import DIR | catalog-status DIR | catalog-list DIR | catalog-rollback DIR | compatibility FILE... | audit FILE... | check-profile PROFILE | apply-profile PROFILE DIR | rollback-profile DIR | serve FILE --profile PROFILE | serve FILE PORT --catalog DIR KEY [--max-sessions N] | serve FILE PORT [direct|split:N,N|split:N[,N...],sni|split:N[,N...],mid-sni|split:N[,N...],mid-sld|split:tls|split:sni|split:mid-sni|split:mid-sld|split:1,5,sni|split:5,sni|split:1,5,mid-sni|split:5,mid-sni|split:1,5,mid-sld|split:5,mid-sld|split:1,sni|split:1,mid-sni|split:1,mid-sld|tlsrec:N+s|tlsrec:end-N|tlsrec:sni-start|tlsrec:sni-length|tlsrec:sni-type|tlsrec:sni-list|tlsrec:extension-length|tlsrec:extension-start|tlsrec:suites|tlsrec:extensions|tlsrec:session-id|tlsrec:compression|tlsrec:hello-body|tlsrec:body-sni|tlsrec:body-mid-sni|tlsrec:body-sni-length|tlsrec:body-extension-start|tlsrec:body-sni-list|tlsrec:body-extension-length|tlsrec:body-sni-type|tlsrec:body-extensions|tlsrec:body-suites|tlsrec:body-compression|tlsrec:random|tlsrec:first-dot|tlsrec:first-label|tlsrec:mid-first-label|tlsrec:mid-last-label|tlsrec:sld-head|tlsrec:sld-tail|tlsrec:first-tail|tlsrec:last-head|tlsrec:last-dot|tlsrec:last-label|tlsrec:mid-sni|tlsrec:mid-sld|disorder:1|disorder:1/torst/tlsrec:1+s|auto|packet|packet-sni|auto-packet|auto-packet-fast|auto-packet-race] [--quic-pair] [--max-sessions N]"),
+        [] | ["--help"] => println!("goydpi-core [--lists DIR] --version | capabilities | compare [--install-driver|--strategies|--cold] | packet-check [--install-driver] | plan PLAN | selftest PLAN | check FILE | route FILE HOST [PLAN] | catalog-build DIR FILE... | catalog-build-strict DIR FILE... | strategy-preview PORT COMMAND | preview-coverage COMMAND | preview-coverage-load DIR | preview-save DIR COMMAND | preview-load DIR PORT | preview-rollback DIR | strategy-audit FILE... | catalog-import DIR | catalog-status DIR | catalog-list DIR | catalog-rollback DIR | compatibility FILE... | audit FILE... | check-profile PROFILE | apply-profile PROFILE DIR | rollback-profile DIR | serve FILE --profile PROFILE | serve FILE PORT --chain COMMAND [--max-sessions N] | serve FILE PORT --catalog DIR KEY [--max-sessions N] | serve FILE PORT [direct|split:N,N|split:N[,N...],sni|split:N[,N...],mid-sni|split:N[,N...],mid-sld|split:tls|split:sni|split:mid-sni|split:mid-sld|split:1,5,sni|split:5,sni|split:1,5,mid-sni|split:5,mid-sni|split:1,5,mid-sld|split:5,mid-sld|split:1,sni|split:1,mid-sni|split:1,mid-sld|tlsrec:N+s|tlsrec:end-N|tlsrec:sni-start|tlsrec:sni-length|tlsrec:sni-type|tlsrec:sni-list|tlsrec:extension-length|tlsrec:extension-start|tlsrec:suites|tlsrec:extensions|tlsrec:session-id|tlsrec:compression|tlsrec:hello-body|tlsrec:body-sni|tlsrec:body-mid-sni|tlsrec:body-sni-length|tlsrec:body-extension-start|tlsrec:body-sni-list|tlsrec:body-extension-length|tlsrec:body-sni-type|tlsrec:body-extensions|tlsrec:body-suites|tlsrec:body-compression|tlsrec:random|tlsrec:first-dot|tlsrec:first-label|tlsrec:mid-first-label|tlsrec:mid-last-label|tlsrec:sld-head|tlsrec:sld-tail|tlsrec:first-tail|tlsrec:last-head|tlsrec:last-dot|tlsrec:last-label|tlsrec:mid-sni|tlsrec:mid-sld|disorder:1|disorder:1/{{torst|reset|timeout}}/tlsrec:N+s|auto|packet|packet-sni|auto-packet|auto-packet-fast|auto-packet-race] [--quic-pair] [--max-sessions N]"),
         _ => return Err("invalid arguments, see --help".into()),
     }
     Ok(())

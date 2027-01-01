@@ -48,10 +48,10 @@ impl Stages {
         ))
     }
 
-    pub(super) fn plan(&self) -> Option<&'static str> {
+    pub(super) fn plan(&self) -> Option<String> {
         match (&self.0, &self.1) {
-            (Action::Disorder(1), Action::Native(plan)) if plan == "tlsrec:1+s" => {
-                Some("disorder:1/torst/tlsrec:1+s")
+            (Action::Disorder(1), Action::Native(plan)) if plan.strip_prefix("tlsrec:").and_then(crate::split::record_offset).is_some() => {
+                Some(format!("disorder:1/torst/{plan}"))
             }
             _ => None,
         }

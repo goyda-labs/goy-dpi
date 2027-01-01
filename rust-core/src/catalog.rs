@@ -212,7 +212,7 @@ fn scan(data: &[u8], markdown: bool, source: usize, result: &mut Inventory, stri
                     block[0] = launcher_path(block[0]);
                     let staged = stages::Stages::parse(block);
                     let compiled = match staged.as_ref().and_then(stages::Stages::plan) {
-                        Some(plan) => Ok(("byedpi", plan.to_owned())),
+                        Some(plan) => Ok(("byedpi", plan)),
                         None => compile(block, strict),
                     };
                     if blocks == 1 { stages = staged; }
@@ -423,4 +423,20 @@ pub fn strategy_audit(paths: &[&str]) -> Result<String, Box<dyn std::error::Erro
         r#"{{"schema":1,"scope":"commands","commands":{},"unique_plans":{},"counts":{{{}}},"reasons":{{{}}},"rows":[{}]}}"#,
         rows.len(), inv.plans.len(), object(counts.into_iter()), object(totals.into_iter()), rows.join(",")
     ))
+}
+
+/// Compile one complete non-conditional command without executing its launcher.
+pub fn single_chain(command: &str) -> Option<crate::Plan> {
+    if command.len() > 16384 || command.contains(['\n', '\r']) {
+        return None;
+    }
+    let words: Vec<_> = command.split_whitespace().collect();
+    if let Some(stages) = stages::Stages::parse(&words) {
+        return stages.plan()?.parse().ok();
+    }
+    let (kind, plan) = compile(&words, true).ok()?;
+    if !matches!(kind, "byedpi" | "tpws") || !compatible_launcher(&words, kind) {
+        return None;
+    }
+    plan.parse().ok()
 }

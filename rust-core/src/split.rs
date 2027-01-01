@@ -157,6 +157,10 @@ fn copy_stream(src: &mut impl Read, dst: &mut impl Write) -> io::Result<u64> {
 }
 
 impl Split {
+    pub(crate) fn retry_record(offset: usize) -> Self {
+        Self(Vec::new(), Some(Marker::Record(Boundary::Offset(offset))))
+    }
+
     // The final boundary is validated in the original single record.
     // Allocate on the first rewritten record only, never on a plain TCP split.
     pub(super) fn records(&self, data: &[u8], at: usize) -> Option<Vec<u8>> {

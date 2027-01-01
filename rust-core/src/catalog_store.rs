@@ -34,7 +34,7 @@ fn validate(rows: &str) -> Result<BTreeMap<&str, usize>> {
         let [plan, kind, line, part, source] = fields.as_slice() else {
             return Err("invalid record".into());
         };
-        let packet = *kind == "byedpi" && matches!(*plan, "disorder:1" | "disorder:1/torst/tlsrec:1+s");
+        let packet = *kind == "byedpi" && matches!(plan.parse::<crate::Plan>(), Ok(crate::Plan::Disorder | crate::Plan::DisorderTorst | crate::Plan::DisorderChain(crate::Trigger::Torst, _)));
         if !matches!(*kind, "zapret" | "zapret2" | "tpws" | "byedpi")
             || line.parse::<u32>()? == 0 || part.parse::<u32>()? == 0
             || source.is_empty() || source.len() > 4096 || source.chars().any(char::is_control)

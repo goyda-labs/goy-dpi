@@ -68,6 +68,12 @@ async fn send(stream: &mut TcpStream, data: &[u8], counters: Option<&Counters>) 
     Ok(())
 }
 
+pub(super) struct Retry {
+    pub wait: Duration,
+    pub offset: usize,
+    pub trigger: crate::Trigger,
+}
+
 // Keep the original ClientHello only until the first server byte, client
 // activity, or timeout. Never replay application data, early data or a partial
 // handshake. An ordinary EOF is not a reset.
@@ -77,7 +83,7 @@ pub(super) async fn first_exchange(
     guard: &mut Option<Box<dyn Send>>,
     receipt: &mut Receiver<()>,
     counters: Option<&Counters>,
-    wait: Duration,
+    Retry { wait, offset, trigger }: Retry,
     mut probe: Option<&mut crate::Probe<'_>>,
 ) -> io::Result<bool> {
     let mut first = vec![0; 16389];
@@ -92,7 +98,7 @@ pub(super) async fn first_exchange(
     }
     let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
     for _ in 1..64 {
-        if tls::record_boundary(&first[..n], tls::Boundary::Offset(1)).is_ok() || n == first.len() {
+        if tls::record_boundary(&first[..n], tls::Boundary::Offset(offset)).is_ok() || n == first.len() {
             break;
         }
         match tokio::time::timeout_at(deadline, client.read(&mut first[n..])).await {
@@ -103,7 +109,7 @@ pub(super) async fn first_exchange(
     first.truncate(n);
     let addr = upstream.peer_addr()?;
     send(upstream, &first, counters).await?;
-    let Ok(Some(at)) = tls::record_boundary(&first, tls::Boundary::Offset(1)) else {
+    let Ok(Some(at)) = tls::record_boundary(&first, tls::Boundary::Offset(offset)) else {
         return Ok(false);
     };
     if n != 5 + usize::from(u16::from_be_bytes([first[3], first[4]])) {
@@ -118,14 +124,7 @@ pub(super) async fn first_exchange(
     };
     let error = match response {
         Ok(_) => return Ok(false),
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::ConnectionReset | io::ErrorKind::TimedOut
-            ) =>
-        {
-            e
-        }
+        Err(e) if trigger.accepts(e.kind()) => e,
         Err(e) => return Err(e),
     };
     // Finish draining the original hook before reading its acknowledgement.
@@ -144,7 +143,7 @@ pub(super) async fn first_exchange(
             "torst-timeout"
         };
     }
-    let fallback: Split = "tlsrec:1+s".parse().expect("fixed TLS plan");
+    let fallback = Split::retry_record(offset);
     let records = fallback
         .records(&first, at)
         .ok_or(io::ErrorKind::InvalidData)?;
@@ -156,7 +155,9 @@ pub(super) async fn first_exchange(
     next.set_nodelay(true)?;
     send(&mut next, &records, counters).await?;
     if let Some(test) = probe {
-        test.strategy = if reset {
+        test.strategy = if offset != 1 {
+            if reset { "reset/tlsrec" } else { "timeout/tlsrec" }
+        } else if reset {
             "reset/tlsrec:1+s"
         } else {
             "timeout/tlsrec:1+s"
@@ -244,7 +245,7 @@ mod tests {
             &mut guard,
             &mut rx,
             Some(&counters),
-            Duration::from_millis(100),
+            Retry { wait: Duration::from_millis(100), offset: 1, trigger: crate::Trigger::Torst },
             Some(&mut probe),
         );
         let remote = async {
@@ -335,5 +336,20 @@ mod tests {
                 .await
                 .expect("scenario hung");
         }
+    }
+}
+
+#[test]
+fn retry_conditions_are_exclusive_and_bounded() {
+    use crate::{Plan, Trigger};
+    use io::ErrorKind::{ConnectionReset, TimedOut, UnexpectedEof};
+    for (name, trigger) in [("reset", Trigger::Reset), ("timeout", Trigger::Timeout), ("torst", Trigger::Torst)] {
+        assert_eq!(trigger.accepts(ConnectionReset), trigger != Trigger::Timeout);
+        assert_eq!(trigger.accepts(TimedOut), trigger != Trigger::Reset);
+        assert!(!trigger.accepts(UnexpectedEof));
+        assert_eq!(format!("disorder:1/{name}/tlsrec:252+s").parse(), Ok(Plan::DisorderChain(trigger, 252)));
+    }
+    for bad in ["reset/tlsrec:0+s", "timeout/tlsrec:253+s", "none/tlsrec:3+s", "torst/tlsrec:1+s/extra"] {
+        assert!(format!("disorder:1/{bad}").parse::<Plan>().is_err());
     }
 }

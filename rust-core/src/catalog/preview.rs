@@ -1,4 +1,4 @@
-//! Offline, ordered selection for a limited subset of zapret command lines.
+//! Ordered selection for a limited subset of zapret command lines.
 use super::{compatible_launcher, compile, launcher_path};
 use std::ops::RangeInclusive;
 
@@ -6,6 +6,7 @@ use std::ops::RangeInclusive;
 struct Rule {
     ports: Vec<PortFilter>,
     plan: String,
+    split: crate::Split,
 }
 
 #[derive(Debug)]
@@ -83,9 +84,16 @@ impl Preview {
                 return Err(error("unsupported or mixed dialect"));
             }
             dialect = Some(kind);
-            rules.push(Rule { ports: ports.unwrap_or_default(), plan });
+            let split = plan.parse().map_err(error)?;
+            rules.push(Rule { ports: ports.unwrap_or_default(), plan, split });
         }
         Ok(Self(rules))
+    }
+
+    pub(crate) fn select(&self, port: u16) -> crate::Split {
+        self.matches(port).next()
+            .map(|(index, _)| self.0[index - 1].split.clone())
+            .unwrap_or_default()
     }
 
     /// One-based block numbers in source order. The first match wins.
@@ -191,6 +199,9 @@ mod tests {
         for n in [1, 10, 11, 12] {
             assert_eq!(p.matches(n).next(), Some((1, "split:1")));
         }
+        assert_eq!(p.select(12).to_string(), "split:1");
+        assert_eq!(p.select(65535).to_string(), "split:2");
+        assert!(!p.select(13).enabled());
         assert_eq!(p.matches(12).count(), 2);
         assert_eq!(p.matches(65535).next(), Some((2, "split:2")));
         assert_eq!(p.matches(13).next(), None);

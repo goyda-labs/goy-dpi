@@ -2,6 +2,22 @@
 use crate::Split;
 use std::str::FromStr;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Trigger {
+    #[default]
+    Torst,
+    Reset,
+    Timeout,
+}
+
+impl Trigger {
+    pub(crate) fn accepts(self, error: std::io::ErrorKind) -> bool {
+        use std::io::ErrorKind::{ConnectionReset, TimedOut};
+        matches!((self, error), (Self::Torst | Self::Reset, ConnectionReset)
+            | (Self::Torst | Self::Timeout, TimedOut))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Plan {
     Stream(Split),
@@ -13,11 +29,12 @@ pub enum Plan {
     AutoPacketRace,
     Disorder,
     DisorderTorst,
+    DisorderChain(Trigger, u8),
 }
 
 impl Plan {
     pub fn requires_driver(&self) -> bool {
-        matches!(self, Self::Packet | Self::PacketSni | Self::AutoPacket | Self::AutoPacketFast | Self::AutoPacketRace | Self::Disorder | Self::DisorderTorst)
+        matches!(self, Self::Packet | Self::PacketSni | Self::AutoPacket | Self::AutoPacketFast | Self::AutoPacketRace | Self::Disorder | Self::DisorderTorst | Self::DisorderChain(..))
     }
 }
 
@@ -28,6 +45,18 @@ impl FromStr for Plan {
         Ok(match raw {
             "disorder:1" => Self::Disorder,
             "disorder:1/torst/tlsrec:1+s" => Self::DisorderTorst,
+            s if s.starts_with("disorder:1/") => {
+                let (event, position) = s["disorder:1/".len()..].split_once("/tlsrec:")
+                    .ok_or("expected trigger and TLS record plan")?;
+                let trigger = match event {
+                    "torst" => Trigger::Torst,
+                    "reset" => Trigger::Reset,
+                    "timeout" => Trigger::Timeout,
+                    _ => return Err("unsupported retry condition"),
+                };
+                let n = crate::split::record_offset(position).ok_or("invalid fallback offset")?;
+                Self::DisorderChain(trigger, n as u8)
+            }
             "auto" => Self::Auto,
             "packet" => Self::Packet,
             "packet-sni" => Self::PacketSni,
