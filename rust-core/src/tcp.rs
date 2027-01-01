@@ -451,6 +451,8 @@ mod tests {
             "tlsrec:1+s",
             "tlsrec:3+s",
             "tlsrec:end-2",
+            "tlsrec:sni-start",
+            "tlsrec:sni-length",
             "tlsrec:first-dot",
             "tlsrec:last-dot",
             "tlsrec:mid-first-label",

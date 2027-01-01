@@ -58,6 +58,7 @@ def main(exe):
         server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server.load_cert_chain(cert, key)
         modes = [("tlsrec:1+s", 1), ("tlsrec:2+s", 2), ("tlsrec:8+s", 8), ("tlsrec:3+s", 3), ("tlsrec:mid-sni", 6),
+                 ("tlsrec:sni-start", 0), ("tlsrec:sni-length", -2),
                  ("tlsrec:first-tail", ("alpha.example.test", 4)), ("tlsrec:last-head", ("alpha.example.test", 15)),
                  ("tlsrec:sld-head", 3), ("tlsrec:sld-tail", 8), ("tlsrec:mid-first-label", ("test.example.org", 2)), ("tlsrec:mid-last-label", 11), ("tlsrec:first-dot", 1), ("tlsrec:first-label", 2), ("tlsrec:end-2", 11), ("tlsrec:last-dot", 9), ("tlsrec:last-label", 10),
                  ("tlsrec:mid-sld", 5), ("split:1,sni", None), ("split:1,mid-sni", None),

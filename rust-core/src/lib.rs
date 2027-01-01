@@ -399,6 +399,8 @@ async fn relay(
         let split = match mode {
             Mode::RecordOne => "tlsrec:1+s".parse().unwrap(),
             Mode::RecordThree => "tlsrec:3+s".parse().unwrap(),
+            Mode::SniStart => "tlsrec:sni-start".parse().unwrap(),
+            Mode::SniLength => "tlsrec:sni-length".parse().unwrap(),
             Mode::FirstDot => "tlsrec:first-dot".parse().unwrap(),
             Mode::MidFirstLabel => "tlsrec:mid-first-label".parse().unwrap(),
             Mode::SldHead => "tlsrec:sld-head".parse().unwrap(),
@@ -457,6 +459,8 @@ async fn relay(
                 Mode::RecordOne if cached.is_some() => "cached/tlsrec:1+s",
                 Mode::RecordOne => "tlsrec:1+s",
                 Mode::RecordThree => "tlsrec:3+s",
+                Mode::SniStart => "tlsrec:sni-start",
+                Mode::SniLength => "tlsrec:sni-length",
                 Mode::FirstDot => "tlsrec:first-dot",
                 Mode::MidFirstLabel => "tlsrec:mid-first-label",
                 Mode::SldHead => "tlsrec:sld-head",

@@ -123,6 +123,8 @@ fn parse_name(data: &[u8], fresh: bool) -> Option<Range<usize>> {
 pub(crate) enum Boundary {
     Offset(usize),
     FromEnd(usize),
+    SniStart,
+    SniLength,
     FirstDot,
     FirstLabel,
     MidFirstLabel,
@@ -157,6 +159,9 @@ pub(crate) fn record_boundary(data: &[u8], position: Boundary) -> Result<Option<
     }
     Ok(sni(&data[..end]).and_then(|name| {
         let delta = match position {
+            // parse_name validated the two-byte HostName vector length.
+            Boundary::SniStart => return Some(name.start),
+            Boundary::SniLength => return name.start.checked_sub(2).filter(|&at| at > 5),
             Boundary::Offset(n) => n,
             Boundary::FromEnd(n) => name.len().checked_sub(n)?,
             Boundary::MidFirstLabel | Boundary::FirstTail => {

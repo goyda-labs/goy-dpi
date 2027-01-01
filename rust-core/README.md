@@ -407,6 +407,11 @@ SNI. Допустимы десятичные позиции 1–252 без ве�
 длины имени, данные передаются без изменений. Доступны также позиции
 посередине имени и предпоследней метки.
 
+tlsrec:sni-start начинает вторую запись с первого байта имени,
+tlsrec:sni-length — с двухбайтового поля длины имени непосредственно перед ним.
+Обе позиции вычисляются только для разобранного ClientHello с открытым SNI.
+В автовыборе они следуют за tlsrec:3+s при наличии точки в имени.
+
 План tlsrec:end-N оставляет N последних байт имени во второй записи
 (1–252). tlsrec:last-dot выбирает позицию перед последней точкой,
 tlsrec:last-label — сразу после неё. Для a.example.org вторая часть
@@ -470,7 +475,7 @@ first-tail при длине первой метки 3 или от 5 байто�
 **auto** проверяет начало TLS на TCP/443 и ищет SNI в начале потока ClientHello без задержки прямой передачи.
 После ClientHello фатальный TLS Alert переключает стратегию для следующего
 соединения (direct → split:mid-sni → split:mid-sld →
-split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
+split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
 динамические позиции. Для имени без точки позиции по меткам пропускаются. Середина первой метки
 пропускается при совпадении со смещением 1 или 3. Середина метки из одного
 байта пропускается. Обе пробы mid-sld добавляются после неудачи mid-sni,
@@ -523,6 +528,8 @@ Rust открывает фильтр на исходящий поток само
     python tests/race_parallel_expiry.py goydpi-core.exe
     python tests/race_parallel_expiry.py goydpi-core.exe --late-close
     python tests/race_parallel_expiry.py goydpi-core.exe --late-close --reverse
+    python tests/race_parallel_expiry.py goydpi-core.exe --mixed
+    python tests/race_parallel_expiry.py goydpi-core.exe --mixed --reverse
 
 race_parallel_expiry.py удерживает восемь проверенных TLS-соединений
 дольше срока записи (по умолчанию 900 с). После закрытия старых потоков
@@ -532,6 +539,13 @@ race_parallel_expiry.py удерживает восемь проверенных
 С --late-close старые соединения передают данные и закрываются уже после
 контрольного повтора новой стратегии. Второй повтор проверяет сохранение
 выбора. После прогрева ожидаемые накопленные счётчики WinDivert равны 0, 8, 9 и 10.
+
+С --mixed стенд сопоставляет концы старых потоков по переданному идентификатору.
+Первые четыре новых ответа задерживаются на 0, 50, 120 и 200 мс. Когда эти
+обмены завершены, стенд закрывает половину старых потоков и через 100 мс
+разрешает оставшиеся четыре ответа с дополнительными задержками 20, 90,
+180 и 320 мс. Остальные старые соединения закрываются после контрольного
+повтора. Это задержки сервера в тесте loopback, а не измерения сети.
 
 В обратном сценарии --reverse первая попытка direct получает сброс.
 После успешного резерва открываются восемь packet-sni. По истечении кэша

@@ -13,6 +13,8 @@ pub(crate) enum Mode {
     FirstMidSld,
     RecordOne,
     RecordThree,
+    SniStart,
+    SniLength,
     FirstDot,
     FirstLabel,
     MidFirstLabel,
@@ -37,7 +39,7 @@ pub(crate) enum Name {
 
 impl Mode {
     pub(crate) fn needs_name(self) -> bool {
-        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
+        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::SniStart | Self::SniLength | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
     }
 }
 
@@ -219,7 +221,9 @@ impl Selector {
                 Mode::MidSld => Mode::FirstMidSld,
                 Mode::Sni | Mode::FirstMidSld => Mode::RecordOne,
                 Mode::RecordOne => Mode::RecordThree,
-                Mode::RecordThree if matches!(name, Name::Dotted(..)) => Mode::FirstDot,
+                Mode::RecordThree if matches!(name, Name::Dotted(..)) => Mode::SniStart,
+                Mode::SniStart => Mode::SniLength,
+                Mode::SniLength => Mode::FirstDot,
                 Mode::FirstDot => Mode::FirstLabel,
                 // Offsets 1 and 3 have already been tried.
                 Mode::FirstLabel if matches!(name, Name::Dotted(n, _, _) if !matches!(n / 2, 0 | 1 | 3)) => Mode::MidFirstLabel,
@@ -467,7 +471,7 @@ mod tests {
         s.reset_packet("other");
         assert_eq!(s.choose("other"), Mode::Sni);
         for mode in [Mode::Direct, Mode::PacketSni, Mode::Sni, Mode::MidSld,
-                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::FirstDot, Mode::FirstLabel,
+                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::FirstDot, Mode::FirstLabel,
                      Mode::MidFirstLabel, Mode::MidLastLabel, Mode::SldHead, Mode::SldTail, Mode::FirstTail, Mode::LastHead, Mode::Split1, Mode::Split2, Mode::Packet] {
             assert_eq!(s.choose("h"), mode);
             s.update("h", mode, true, &data, &[], if matches!(mode, Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel | Mode::SldTail | Mode::FirstTail) { Name::Dotted(5, 4, true) } else { Name::DistinctSld });
@@ -618,11 +622,17 @@ mod loopback {
 
     #[test]
     fn auto_sld_loopback_preserves_bytes_and_learns_after_server_hello() {
-        exercise_sld(false);
-        exercise_sld(true);
+        exercise_sld(false, None);
+        exercise_sld(true, None);
     }
 
-    fn exercise_sld(edges: bool) {
+    #[test]
+    fn auto_remembers_sni_field_boundaries() {
+        exercise_sld(false, Some(super::Mode::SniStart));
+        exercise_sld(false, Some(super::Mode::SniLength));
+    }
+
+    fn exercise_sld(edges: bool, stop: Option<super::Mode>) {
         use super::Mode;
         let policy = Policy::default().adaptive();
         let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -631,12 +641,16 @@ mod loopback {
         let selector = policy.selector.as_ref().unwrap();
         let mut modes = vec![
             Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld,
-            Mode::RecordOne, Mode::RecordThree, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
+            Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
         ];
         if edges {
             modes.extend([Mode::SldHead, Mode::SldTail, Mode::LastHead]);
         } else {
             modes.push(Mode::FirstTail);
+        }
+        if let Some(mode) = stop {
+            let at = modes.iter().position(|&candidate| candidate == mode).unwrap();
+            modes.truncate(at + 1);
         }
         let success = modes.len() - 1;
         modes.push(modes[success]);
@@ -666,6 +680,8 @@ mod loopback {
                 if let Some(at) = match expected {
                     Mode::RecordOne => Some(68),
                     Mode::RecordThree => Some(70),
+                    Mode::SniStart => Some(67),
+                    Mode::SniLength => Some(65),
                     Mode::FirstDot => Some(if edges { 69 } else { 74 }),
                     Mode::FirstLabel => Some(if edges { 70 } else { 75 }),
                     Mode::SldHead => Some(71),

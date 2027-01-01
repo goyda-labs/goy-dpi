@@ -69,6 +69,8 @@ impl FromStr for Split {
                 let n = distance(&pos["tlsrec:end-".len()..]).ok_or("invalid distance from SNI end")?;
                 Some(Marker::Record(Boundary::FromEnd(n)))
             }
+            "tlsrec:sni-start" => Some(Marker::Record(Boundary::SniStart)),
+            "tlsrec:sni-length" => Some(Marker::Record(Boundary::SniLength)),
             "tlsrec:first-dot" => Some(Marker::Record(Boundary::FirstDot)),
             "tlsrec:last-dot" => Some(Marker::Record(Boundary::LastDot)),
             "tlsrec:mid-first-label" => Some(Marker::Record(Boundary::MidFirstLabel)),
@@ -364,6 +366,7 @@ mod tests {
         let hello = crate::tls::fixture();
         let tail = [23, 3, 3, 0, 2, 42, 43];
         for (plan, at) in [("tlsrec:1+s", 68), ("tlsrec:2+s", 69), ("tlsrec:3+s", 70), ("tlsrec:10+s", 77), ("tlsrec:mid-sni", 72), ("tlsrec:mid-sld", 70),
+            ("tlsrec:sni-start", 67), ("tlsrec:sni-length", 65),
             ("tlsrec:mid-first-label", 70), ("tlsrec:mid-last-label", 76), ("tlsrec:sld-head", 68), ("tlsrec:sld-tail", 73), ("tlsrec:first-tail", 73), ("tlsrec:last-head", 76), ("tlsrec:end-2", 76), ("tlsrec:first-dot", 74), ("tlsrec:first-label", 75), ("tlsrec:last-dot", 74), ("tlsrec:last-label", 75)] {
             let rule = plan.parse::<Split>().unwrap();
             assert_eq!(rule.to_string(), plan);
@@ -574,6 +577,8 @@ impl std::fmt::Display for Split {
             return f.write_str(match marker {
                 Marker::Record(Boundary::Offset(n)) => return write!(f, "tlsrec:{n}+s"),
                 Marker::Record(Boundary::FromEnd(n)) => return write!(f, "tlsrec:end-{n}"),
+                Marker::Record(Boundary::SniStart) => "tlsrec:sni-start",
+                Marker::Record(Boundary::SniLength) => "tlsrec:sni-length",
                 Marker::Record(Boundary::FirstDot) => "tlsrec:first-dot",
                 Marker::Record(Boundary::LastDot) => "tlsrec:last-dot",
                 Marker::Record(Boundary::MidFirstLabel) => "tlsrec:mid-first-label",
