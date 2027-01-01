@@ -104,14 +104,23 @@ impl Selector {
         }
     }
 
-    pub fn remember_race(&self, host: &str) {
+    // On overlapping cold connections, prefer a successful direct response
+    // over a reserve that completed first. A late reserve never demotes direct.
+    pub fn remember_race(&self, host: &str, packet: bool, started: Instant) {
         let mut table = self.entries.lock().unwrap();
-        if !table.contains_key(host) {
-            Self::insert(&mut table, host, Entry {
-                mode: Mode::PacketSni,
-                when: Instant::now(),
-                confirmed: true,
-            });
+        let winner = Entry {
+            mode: if packet { Mode::PacketSni } else { Mode::Direct },
+            when: Instant::now(),
+            confirmed: true,
+        };
+        match table.get_mut(host) {
+            None => Self::insert(&mut table, host, winner),
+            Some(entry) if entry.when >= started
+                && (entry.mode == Mode::DirectRetry || (!packet && entry.mode == Mode::PacketSni)) =>
+            {
+                *entry = winner;
+            }
+            _ => {}
         }
     }
 
@@ -247,6 +256,7 @@ pub(crate) struct Prefix {
     pub sni: bool,
     pub distinct_sld: bool,
     pub cold_timeout: bool,
+    pub input_ended: bool,
     pub first_at: Option<Instant>,
     pending: Vec<u8>,
     reads: u8,
@@ -310,6 +320,19 @@ impl<R: Read> Read for Observe<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn simultaneous_race_success_prefers_direct_in_both_orders() {
+        for first in [true, false] {
+            let selector = Selector::early_packet_sni();
+            let start = Instant::now();
+            selector.remember_race("host", first, start);
+            selector.remember_race("host", !first, start);
+            assert_eq!(selector.choose("host"), Mode::Direct);
+            selector.remember_race("other", true, start);
+            assert_eq!(selector.choose("other"), Mode::PacketSni);
+        }
+    }
+
     #[test]
     fn observe_fragmented_hello_and_tolerate_direct_disconnect() {
         let hello = crate::tls::fixture();

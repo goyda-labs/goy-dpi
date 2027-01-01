@@ -43,7 +43,10 @@ impl Marker {
 
 // A DNS name is at most 253 bytes. Both sides must be nonempty.
 pub(crate) fn record_offset(position: &str) -> Option<usize> {
-    let n = position.strip_suffix("+s")?;
+    distance(position.strip_suffix("+s")?)
+}
+
+fn distance(n: &str) -> Option<usize> {
     if n.starts_with('0') || n.len() > 3 || !n.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -62,6 +65,12 @@ impl FromStr for Split {
                 let n = record_offset(&pos[7..]).ok_or("invalid TLS record offset")?;
                 Some(Marker::Record(Boundary::Offset(n)))
             }
+            pos if pos.starts_with("tlsrec:end-") => {
+                let n = distance(&pos["tlsrec:end-".len()..]).ok_or("invalid distance from SNI end")?;
+                Some(Marker::Record(Boundary::FromEnd(n)))
+            }
+            "tlsrec:last-dot" => Some(Marker::Record(Boundary::LastDot)),
+            "tlsrec:last-label" => Some(Marker::Record(Boundary::LastLabel)),
             "tlsrec:mid-sni" => Some(Marker::Record(Boundary::MidSni)),
             "tlsrec:mid-sld" => Some(Marker::Record(Boundary::MidSld)),
             "split:tls" => Some(Marker::Tls),
@@ -346,7 +355,8 @@ mod tests {
     fn tls_records_preserve_handshake_and_opaque_tail() {
         let hello = crate::tls::fixture();
         let tail = [23, 3, 3, 0, 2, 42, 43];
-        for (plan, at) in [("tlsrec:1+s", 68), ("tlsrec:2+s", 69), ("tlsrec:3+s", 70), ("tlsrec:10+s", 77), ("tlsrec:mid-sni", 72), ("tlsrec:mid-sld", 70)] {
+        for (plan, at) in [("tlsrec:1+s", 68), ("tlsrec:2+s", 69), ("tlsrec:3+s", 70), ("tlsrec:10+s", 77), ("tlsrec:mid-sni", 72), ("tlsrec:mid-sld", 70),
+            ("tlsrec:end-2", 76), ("tlsrec:last-dot", 74), ("tlsrec:last-label", 75)] {
             let rule = plan.parse::<Split>().unwrap();
             assert_eq!(rule.to_string(), plan);
             let input = [hello.as_slice(), &tail].concat();
@@ -394,6 +404,21 @@ mod tests {
         }
         for bad in ["0", "00", "01", "253", "999", "+1", "-1", "", "2.0"] {
             assert!(format!("tlsrec:{bad}+s").parse::<Split>().is_err());
+        }
+    }
+
+    #[test]
+    fn tail_positions_fail_closed_on_short_or_single_label_names() {
+        let mut data = crate::tls::fixture();
+        data[67..].copy_from_slice(b"singlelabel");
+        for raw in ["tlsrec:last-dot", "tlsrec:last-label", "tlsrec:end-11", "tlsrec:end-252"] {
+            let rule = raw.parse::<Split>().unwrap();
+            let mut out = Vec::new();
+            rule.forward(&mut data.as_slice(), &mut out).unwrap();
+            assert_eq!(out, data);
+        }
+        for bad in ["0", "01", "253", "1+s", "-2", ""] {
+            assert!(format!("tlsrec:end-{bad}").parse::<Split>().is_err());
         }
     }
 
@@ -540,6 +565,9 @@ impl std::fmt::Display for Split {
             }
             return f.write_str(match marker {
                 Marker::Record(Boundary::Offset(n)) => return write!(f, "tlsrec:{n}+s"),
+                Marker::Record(Boundary::FromEnd(n)) => return write!(f, "tlsrec:end-{n}"),
+                Marker::Record(Boundary::LastDot) => "tlsrec:last-dot",
+                Marker::Record(Boundary::LastLabel) => "tlsrec:last-label",
                 Marker::Record(Boundary::MidSni) => "tlsrec:mid-sni",
                 Marker::Record(Boundary::MidSld) => "tlsrec:mid-sld",
                 Marker::Tls => "split:tls",

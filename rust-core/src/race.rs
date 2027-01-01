@@ -121,7 +121,10 @@ pub(super) async fn start(
     loop {
         tokio::select! {
             biased;
-            _ = client.peek(&mut other) => break,
+            read = client.peek(&mut other) => {
+                result.sent.input_ended = !matches!(read, Ok(1));
+                break;
+            },
             read = upstream.peek(&mut byte), if !result.failed => {
                 if matches!(read, Ok(1)) {
                     result.response = Some(Instant::now());

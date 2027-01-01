@@ -395,6 +395,9 @@ split:1,sni, split:1,mid-sni и split:1,mid-sld добавляют к выбра
 
     ./target/release/goydpi-core serve rules.txt 10808 tlsrec:1+s
     ./target/release/goydpi-core serve rules.txt 10808 tlsrec:3+s
+    ./target/release/goydpi-core serve rules.txt 10808 tlsrec:end-2
+    ./target/release/goydpi-core serve rules.txt 10808 tlsrec:last-dot
+    ./target/release/goydpi-core serve rules.txt 10808 tlsrec:last-label
     ./target/release/goydpi-core serve rules.txt 10808 tlsrec:mid-sni
     ./target/release/goydpi-core serve rules.txt 10808 tlsrec:mid-sld
     python3 tests/tls_records.py target/release/goydpi-core
@@ -403,6 +406,13 @@ split:1,sni, split:1,mid-sni и split:1,mid-sld добавляют к выбра
 SNI. Допустимы десятичные позиции 1–252 без ведущих нулей. Если N не меньше
 длины имени, данные передаются без изменений. Доступны также позиции
 посередине имени и предпоследней метки.
+
+План tlsrec:end-N оставляет N последних байт имени во второй записи
+(1–252). tlsrec:last-dot выбирает позицию перед последней точкой,
+tlsrec:last-label — сразу после неё. Для a.example.org вторая часть
+имени начинается соответственно с .org и org. Если позиции нет внутри
+имени, исходная запись остаётся целой. Эти режимы выбираются явно через serve.
+
 Для mid-sld не используется список публичных суффиксов. Два режима mid
 доступны явно и не удлиняют цикл auto. Оба заголовка получают длину своей части.
 Сообщение рукопожатия остаётся побайтно прежним. В поток добавляется
@@ -484,6 +494,7 @@ Rust открывает фильтр на исходящий поток само
     goydpi-core.exe serve rules.txt 10808 auto-packet-race
     python tests/race_tls.py goydpi-core.exe
     python tests/race_load.py goydpi-core.exe
+    python tests/race_shared.py goydpi-core.exe
 
 Режим включается явно. На холодном IPv4-подключении direct идёт первым.
 Если ответ задерживается, ядро может открыть ещё одно TCP-соединение
@@ -516,6 +527,13 @@ direct, сброс резерва, сброс обеих сторон и оче�
 Для каждой серии используется новый процесс, затем повтор в том же процессе.
 При двойном сбросе ожидается отказ первой попытки и успех после восстановления.
 Проверяются сертификат, эхо 8192 байт и число подтверждений WinDivert.
+
+В race_shared.py восемь клиентов одновременно запрашивают localhost:443
+через SOCKS5 по имени. Все используют один ключ кэша. При отмене клиентом
+до ответа пустой результат не меняет стратегию. После FIN клиента прокси
+сохраняет обратное направление. Если в пересекающихся холодных соединениях
+с одним ключом успешны и резерв, и direct, для следующего соединения
+предпочтение получает direct. Текущие соединения продолжаются на своих сокетах.
 
 ### Последовательные пакетные режимы
 

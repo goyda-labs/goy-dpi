@@ -510,8 +510,9 @@ async fn relay(
                     if start.is_some() { None } else { limit },
                     policy.counters.as_deref(),
                 ).await;
-            if let Some(first) = start {
+            if let Some(mut first) = start {
                 received.first_at = first.response;
+                first.sent.input_ended |= sent.input_ended;
                 Ok::<_, io::Error>((first.sent, received))
             } else {
                 Ok((sent, received))
@@ -543,14 +544,22 @@ async fn relay(
             }
         }
         if let Some(selector) = adaptive {
-            if packet_won {
-                if auto::hello(received.bytes(), 2) {
-                    selector.remember_race(&key);
-                }
+            // The client may half-close and still receive a valid response.
+            // Silence after a client-side cancellation is not a server fault.
+            if policy.race && sent.input_ended && received.bytes().is_empty() {
                 return Ok(());
             }
-            if cold {
+            if cold && !packet_won {
                 selector.learn_latency(&sent, &received);
+            }
+            if policy.race && cold && auto::hello(received.bytes(), 2) {
+                if let Some(started) = sent.first_at {
+                    selector.remember_race(&key, packet_won, started);
+                    return Ok(());
+                }
+            }
+            if packet_won {
+                return Ok(());
             }
             if received.cold_timeout && mode == Mode::Direct {
                 selector.recheck_direct(&key);

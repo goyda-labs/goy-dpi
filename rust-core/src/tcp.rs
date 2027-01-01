@@ -181,7 +181,13 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 }
             }
         } else {
-            read.await?
+            let result = read.await;
+            if matches!(result, Ok(0) | Err(_)) {
+                if let Some(prefix) = observe.as_deref_mut() {
+                    prefix.input_ended = true;
+                }
+            }
+            result?
         };
         #[cfg(feature = "tcp-profile")]
         stats.read(started, n);
@@ -432,6 +438,9 @@ mod tests {
             "split:1,mid-sld",
             "tlsrec:1+s",
             "tlsrec:3+s",
+            "tlsrec:end-2",
+            "tlsrec:last-dot",
+            "tlsrec:last-label",
         ] {
             let split: Split = plan.parse().unwrap();
             let mut expected = Capture::default();
