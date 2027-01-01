@@ -30,11 +30,12 @@ pub enum Plan {
     Disorder,
     DisorderTorst,
     DisorderChain(Trigger, u8),
+    AutoChain(Vec<(Trigger, u8)>),
 }
 
 impl Plan {
     pub fn requires_driver(&self) -> bool {
-        matches!(self, Self::Packet | Self::PacketSni | Self::AutoPacket | Self::AutoPacketFast | Self::AutoPacketRace | Self::Disorder | Self::DisorderTorst | Self::DisorderChain(..))
+        matches!(self, Self::Packet | Self::PacketSni | Self::AutoPacket | Self::AutoPacketFast | Self::AutoPacketRace | Self::Disorder | Self::DisorderTorst | Self::DisorderChain(..) | Self::AutoChain(_))
     }
 }
 
@@ -56,6 +57,24 @@ impl FromStr for Plan {
                 };
                 let n = crate::split::record_offset(position).ok_or("invalid fallback offset")?;
                 Self::DisorderChain(trigger, n as u8)
+            }
+            s if s.starts_with("auto-chain:") => {
+                let mut stages = Vec::new();
+                for step in s["auto-chain:".len()..].split(',') {
+                    let (event, pos) = step.split_once('=').ok_or("expected trigger=N+s")?;
+                    let trigger = match event {
+                        "torst" => Trigger::Torst,
+                        "reset" => Trigger::Reset,
+                        "timeout" => Trigger::Timeout,
+                        _ => return Err("unsupported retry condition"),
+                    };
+                    let n = crate::split::record_offset(pos).ok_or("invalid fallback offset")? as u8;
+                    if stages.len() >= 4 || stages.iter().any(|&(_, old)| old == n) {
+                        return Err("expected up to four distinct offsets");
+                    }
+                    stages.push((trigger, n));
+                }
+                Self::AutoChain(stages)
             }
             "auto" => Self::Auto,
             "packet" => Self::Packet,

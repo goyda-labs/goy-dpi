@@ -1,4 +1,4 @@
-//! First-response handling for the explicit two-stage TLS policy only.
+//! First-response handling for the bounded TLS retry policy only.
 use crate::{stats::Counters, tls, Split};
 use std::{
     io,
@@ -68,10 +68,9 @@ async fn send(stream: &mut TcpStream, data: &[u8], counters: Option<&Counters>) 
     Ok(())
 }
 
-pub(super) struct Retry {
+pub(super) struct Retry<'a> {
     pub wait: Duration,
-    pub offset: usize,
-    pub trigger: crate::Trigger,
+    pub stages: &'a [(crate::Trigger, u8)],
 }
 
 // Keep the original ClientHello only until the first server byte, client
@@ -83,22 +82,22 @@ pub(super) async fn first_exchange(
     guard: &mut Option<Box<dyn Send>>,
     receipt: &mut Receiver<()>,
     counters: Option<&Counters>,
-    Retry { wait, offset, trigger }: Retry,
+    Retry { wait, stages }: Retry<'_>,
     mut probe: Option<&mut crate::Probe<'_>>,
-) -> io::Result<bool> {
+) -> io::Result<u8> {
     let mut first = vec![0; 16389];
     let mut byte = [0];
     let mut n = tokio::select! {
-        result = upstream.peek(&mut byte) => { result?; return Ok(false); }
+        result = upstream.peek(&mut byte) => { result?; return Ok(0); }
         result = client.read(&mut first) => result?,
         _ = tokio::time::sleep(Duration::from_secs(300)) => return Err(io::ErrorKind::TimedOut.into()),
     };
     if n == 0 {
-        return Ok(false);
+        return Ok(0);
     }
     let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
     for _ in 1..64 {
-        if tls::record_boundary(&first[..n], tls::Boundary::Offset(offset)).is_ok() || n == first.len() {
+        if tls::record_boundary(&first[..n], tls::Boundary::Offset(1)).is_ok() || n == first.len() {
             break;
         }
         match tokio::time::timeout_at(deadline, client.read(&mut first[n..])).await {
@@ -109,62 +108,60 @@ pub(super) async fn first_exchange(
     first.truncate(n);
     let addr = upstream.peer_addr()?;
     send(upstream, &first, counters).await?;
-    let Ok(Some(at)) = tls::record_boundary(&first, tls::Boundary::Offset(offset)) else {
-        return Ok(false);
-    };
-    if n != 5 + usize::from(u16::from_be_bytes([first[3], first[4]])) {
-        return Ok(false);
+    if n < 5 || n != 5 + usize::from(u16::from_be_bytes([first[3], first[4]])) {
+        return Ok(0);
     }
-    let mut other = [0];
-    let response = tokio::select! {
-        biased;
-        result = client.peek(&mut other) => { result?; return Ok(false); }
-        result = upstream.peek(&mut byte) => result,
-        _ = tokio::time::sleep(wait) => Err(io::ErrorKind::TimedOut.into()),
-    };
-    let error = match response {
-        Ok(_) => return Ok(false),
-        Err(e) if trigger.accepts(e.kind()) => e,
-        Err(e) => return Err(e),
-    };
-    // Finish draining the original hook before reading its acknowledgement.
-    if let Some(active) = guard.take() {
-        tokio::task::spawn_blocking(move || drop(active)).await?;
-    }
-    if receipt.try_recv().is_err() {
-        return Err(error);
-    }
-    let reset = error.kind() == io::ErrorKind::ConnectionReset;
-    if let Some(test) = &mut probe {
-        test.packet_sent = true;
-        test.strategy = if reset {
-            "torst-reset"
-        } else {
-            "torst-timeout"
+    let mut used = 0;
+    for &(trigger, offset) in stages {
+        let Ok(Some(at)) = tls::record_boundary(&first, tls::Boundary::Offset(offset.into())) else {
+            break;
         };
-    }
-    let fallback = Split::retry_record(offset);
-    let records = fallback
-        .records(&first, at)
-        .ok_or(io::ErrorKind::InvalidData)?;
-    let mut next = tokio::select! {
-        biased;
-        _ = client.peek(&mut other) => return Err(error),
-        result = timeout(Duration::from_secs(4), TcpStream::connect(addr)) => result??,
-    };
-    next.set_nodelay(true)?;
-    send(&mut next, &records, counters).await?;
-    if let Some(test) = probe {
-        test.strategy = if offset != 1 {
-            if reset { "reset/tlsrec" } else { "timeout/tlsrec" }
-        } else if reset {
-            "reset/tlsrec:1+s"
-        } else {
-            "timeout/tlsrec:1+s"
+        let mut other = [0];
+        let response = tokio::select! {
+            biased;
+            result = client.peek(&mut other) => { result?; break; }
+            result = upstream.peek(&mut byte) => result,
+            _ = tokio::time::sleep(wait) => Err(io::ErrorKind::TimedOut.into()),
         };
+        let error = match response {
+            Ok(_) => break,
+            Err(e) if trigger.accepts(e.kind()) => e,
+            Err(e) => return Err(e),
+        };
+        if used == 0 {
+            if let Some(active) = guard.take() {
+                tokio::task::spawn_blocking(move || drop(active)).await?;
+            }
+            if receipt.try_recv().is_err() {
+                return Err(error);
+            }
+        }
+        let records = Split::retry_record(offset.into())
+            .records(&first, at).ok_or(io::ErrorKind::InvalidData)?;
+        let mut next = tokio::select! {
+            biased;
+            _ = client.peek(&mut other) => return Err(error),
+            result = timeout(Duration::from_secs(4), TcpStream::connect(addr)) => result??,
+        };
+        next.set_nodelay(true)?;
+        tokio::select! {
+            biased;
+            _ = client.peek(&mut other) => return Err(error),
+            result = send(&mut next, &records, counters) => result?,
+        }
+        if let Some(test) = &mut probe {
+            test.packet_sent = true;
+            test.strategy = match (error.kind(), offset) {
+                (io::ErrorKind::ConnectionReset, 1) => "reset/tlsrec:1+s",
+                (io::ErrorKind::ConnectionReset, _) => "reset/tlsrec",
+                (_, 1) => "timeout/tlsrec:1+s",
+                _ => "timeout/tlsrec",
+            };
+        }
+        *upstream = next;
+        used = offset;
     }
-    *upstream = next;
-    Ok(true)
+    Ok(used)
 }
 
 #[cfg(test)]
@@ -245,7 +242,7 @@ mod tests {
             &mut guard,
             &mut rx,
             Some(&counters),
-            Retry { wait: Duration::from_millis(100), offset: 1, trigger: crate::Trigger::Torst },
+            Retry { wait: Duration::from_millis(100), stages: &[(crate::Trigger::Torst, 1)] },
             Some(&mut probe),
         );
         let remote = async {
@@ -284,7 +281,7 @@ mod tests {
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
         } else {
             assert_eq!(
-                result.unwrap(),
+                result.unwrap() != 0,
                 matches!(event, Event::Reset | Event::Timeout)
             );
         }

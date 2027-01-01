@@ -76,6 +76,7 @@ pub struct Policy {
     selector: Option<Arc<Selector>>,
     disorder: Option<torst::Strategy>,
     fallback: Option<Arc<torst::Cache>>,
+    stages: Vec<(Trigger, u8)>,
     retry_offset: usize,
     trigger: Trigger,
     port_chain: Option<Arc<catalog::Preview>>,
@@ -139,6 +140,20 @@ impl Policy {
         self.trigger = Trigger::Torst;
         self.fallback = torst.then(|| Arc::new(torst::Cache::default()));
         self.disorder = Some(if torst { torst::Strategy::Retry } else { torst::Strategy::Once });
+        Ok(self)
+    }
+
+    pub fn adaptive_chain(mut self, stages: Vec<(Trigger, u8)>) -> io::Result<Self> {
+        if !matches!(self.packet, Some(Hook::Verified(_))) || self.disorder.is_some()
+            || !(1..=4).contains(&stages.len())
+            || stages.iter().enumerate().any(|(i, (_, n))| !(1..=252).contains(n)
+                || stages[..i].iter().any(|(_, prev)| prev == n))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.race = false;
+        self.stages = stages;
+        self.selector = Some(Arc::new(Selector::with_chain()));
         Ok(self)
     }
 
@@ -402,7 +417,7 @@ async fn relay(
             .packet
             .filter(|_| selected && (port == tls_port || disorder.is_some()) && ip.is_ipv4());
         let fallback = policy.fallback.as_ref().filter(|_| disorder == Some(torst::Strategy::Retry));
-        let key = if fallback.is_some() {
+        let key = if fallback.is_some() || !policy.stages.is_empty() {
             format!("{host}:{addr}")
         } else if adaptive.is_some() {
             format!("{}:{host}", if ip.is_ipv4() { 4 } else { 6 })
@@ -416,7 +431,9 @@ async fn relay(
             None if packet.is_some() => (Mode::Packet, false, None),
             None => (Mode::Direct, false, None),
         };
+        let chain = !policy.stages.is_empty() && matches!(mode, Mode::Packet | Mode::Chain(_));
         let split = match mode {
+            Mode::Chain(n) => Split::retry_record(n.into()),
             Mode::RecordOne if cached.is_some() => Split::retry_record(policy.retry_offset),
             Mode::RecordOne => "tlsrec:1+s".parse().unwrap(),
             Mode::RecordThree => "tlsrec:3+s".parse().unwrap(),
@@ -495,6 +512,7 @@ async fn relay(
         }
         if let Some(test) = &mut probe {
             test.strategy = match mode {
+                Mode::Chain(_) => "cached/chain",
                 Mode::Direct => "direct",
                 Mode::DirectRetry => "direct-retry",
                 Mode::RecordOne if cached.is_some() && policy.retry_offset != 1 => "cached/tlsrec",
@@ -545,15 +563,16 @@ async fn relay(
         if split.enabled() {
             upstream.set_nodelay(true)?;
         }
-        let mut retried = false;
+        let mut retried = 0u8;
         let mut packet_won = false;
         let mut unconfirmed_reply = false;
         let result = async {
             reply(&mut client, 0, Some(upstream.local_addr()?)).await?;
-            if fallback.is_some() && cached.is_none() {
+            let explicit = [(policy.trigger, policy.retry_offset as u8)];
+            if (fallback.is_some() && cached.is_none()) || (chain && mode == Mode::Packet && guard.is_some()) {
                 retried = torst::first_exchange(
                     &mut client, &mut upstream, &mut guard, receipt.as_mut().ok_or_else(invalid)?,
-                    policy.counters.as_deref(), torst::Retry { wait: Duration::from_secs(10), offset: policy.retry_offset, trigger: policy.trigger }, probe.as_deref_mut(),
+                    policy.counters.as_deref(), torst::Retry { wait: Duration::from_secs(10), stages: if chain { &policy.stages } else { &explicit } }, probe.as_deref_mut(),
                 ).await?;
             }
             let limit = adaptive.filter(|_| cold && packet.is_some() && !split.enabled())
@@ -584,9 +603,9 @@ async fn relay(
                     test.strategy = "packet-sni";
                 }
             }
-            let observe = adaptive.is_some() || retried || cached.is_some();
-            let watch_hello = policy.race && start.is_none()
-                && matches!(mode, Mode::Direct | Mode::PacketSni | Mode::DirectRetry);
+            let observe = adaptive.is_some() || retried != 0 || cached.is_some();
+            let watch_hello = cached.is_some() || matches!(mode, Mode::Chain(_)) || ((policy.race || !policy.stages.is_empty()) && start.is_none()
+                && matches!(mode, Mode::Direct | Mode::PacketSni | Mode::DirectRetry));
             let (sent, mut received) = tcp::transfer(
                     &mut client,
                     &mut upstream,
@@ -619,7 +638,10 @@ async fn relay(
         }
         let (sent, received) = result?;
         if let Some(cache) = fallback {
-            if retried || (cached.is_some() && sent.sni) {
+            if (retried != 0 || (cached.is_some() && sent.sni))
+                && (!auto::hello(received.bytes(), 2) || race::client_continued(sent.continuation()))
+                && !(sent.input_ended && received.bytes().is_empty())
+            {
                 cache.finish(&key, cached, received.bytes());
             }
         }
@@ -635,6 +657,20 @@ async fn relay(
             }
         }
         if let Some(selector) = adaptive {
+            if chain {
+                let success = auto::hello(received.bytes(), 2);
+                let offset = match mode {
+                    Mode::Chain(n) if sent.sni => n,
+                    Mode::Packet if retried != 0 || confirmed == Some(true) => retried,
+                    _ => return Ok(()),
+                };
+                if success && race::client_continued(sent.continuation()) {
+                    selector.finish_chain(&key, mode, expires, offset, true);
+                } else if !success && !sent.input_ended {
+                    selector.finish_chain(&key, mode, expires, offset, false);
+                }
+                return Ok(());
+            }
             if unconfirmed_reply {
                 return Ok(());
             }
@@ -644,7 +680,7 @@ async fn relay(
             }
             // The client may half-close and still receive a valid response.
             // Silence after a client-side cancellation is not a server fault.
-            if policy.race && sent.input_ended && received.bytes().is_empty() {
+            if (policy.race || !policy.stages.is_empty()) && sent.input_ended && received.bytes().is_empty() {
                 return Ok(());
             }
             if cold && !packet_won {

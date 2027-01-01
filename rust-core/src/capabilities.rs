@@ -63,6 +63,7 @@ const MODES: &[(&str, &str)] = &[
     ("disorder:1/torst/tlsrec:numeric+s", "disorder:1/torst/tlsrec:2+s"),
     ("disorder:1/reset/tlsrec:numeric+s", "disorder:1/reset/tlsrec:2+s"),
     ("disorder:1/timeout/tlsrec:numeric+s", "disorder:1/timeout/tlsrec:2+s"),
+    ("auto-chain:torst=3+s,reset=8+s", "auto-chain:torst=3+s,reset=8+s"),
     ("auto", "auto"),
     ("packet", "packet"),
     ("packet-sni", "packet-sni"),

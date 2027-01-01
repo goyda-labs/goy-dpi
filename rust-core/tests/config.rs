@@ -55,3 +55,15 @@ fn cli_options_before_bind() {
         assert!(line.starts_with("SOCKS5 127.0.0.1:"));
     }
 }
+
+#[test]
+fn bounded_auto_chain() {
+    use goydpi_core::{Plan, Trigger};
+    let plan = "auto-chain:torst=3+s,reset=8+s,timeout=12+s".parse::<Plan>().unwrap();
+    assert!(plan.requires_driver());
+    assert_eq!(plan, Plan::AutoChain(vec![(Trigger::Torst, 3), (Trigger::Reset, 8), (Trigger::Timeout, 12)]));
+    for args in ["", "none=3+s", "reset=0+s", "torst=253+s", "reset=1+s,",
+                 "torst=1+s,timeout=1+s", "reset=1+s,reset=2+s,reset=3+s,reset=4+s,reset=5+s"] {
+        assert!(format!("auto-chain:{args}").parse::<Plan>().is_err());
+    }
+}

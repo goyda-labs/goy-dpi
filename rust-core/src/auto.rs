@@ -6,6 +6,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Mode {
+    Chain(u8),
     Direct,
     DirectRetry,
     Sni,
@@ -73,12 +74,34 @@ struct Entry {
 pub(crate) struct Selector {
     entries: Mutex<HashMap<String, Entry>>,
     early_sni: bool,
+    chain: bool,
     // Per policy, no destination identifiers. Keep the slowest recent sample
     // so one fast local endpoint cannot immediately shrink the next budget.
     latency: Mutex<std::collections::VecDeque<(Instant, Duration)>>,
 }
 
 impl Selector {
+    pub fn with_chain() -> Self {
+        Self { chain: true, ..Self::default() }
+    }
+
+    // Only the generation which selected the packet stage may commit a result.
+    pub fn finish_chain(&self, host: &str, mode: Mode, expiry: Option<Instant>, offset: u8, success: bool) {
+        let mut table = self.entries.lock().unwrap();
+        let Some(entry) = table.get_mut(host) else { return };
+        let end = entry.when + Duration::from_secs(900);
+        if entry.mode != mode || expiry != Some(end) || Instant::now() >= end {
+            return;
+        }
+        let next = if !success { Mode::Sni } else if offset == 0 { Mode::Packet } else { Mode::Chain(offset) };
+        if success && entry.confirmed && entry.mode == next {
+            return;
+        }
+        entry.mode = next;
+        entry.confirmed = success;
+        entry.when = Instant::now();
+    }
+
     pub fn cold_limit(&self, connect: Duration) -> Duration {
         let recent = self.latency.lock().unwrap();
         let peak = recent.iter()
@@ -248,6 +271,7 @@ impl Selector {
                 _ => mode,
             };
             match mode {
+                Mode::Direct if sni && packet && self.chain => Mode::Packet,
                 Mode::Direct if sni && packet && self.early_sni => Mode::PacketSni,
                 Mode::PacketSni if self.early_sni && sni => Mode::Sni,
                 Mode::PacketSni if self.early_sni => Mode::Split1,
@@ -501,6 +525,25 @@ impl<R: Read> Read for Observe<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chain_remembers_final_cut_without_refresh_or_stale_overwrite() {
+        let s = Selector::with_chain();
+        s.update("h", Mode::Direct, true, &[22, 3, 3, 0, 9, 1], &[], Name::Present);
+        let (mode, _, expiry) = s.select_until("h");
+        assert_eq!(mode, Mode::Packet);
+        s.finish_chain("h", mode, expiry, 0, true);
+        let packet = s.select_until("h");
+        s.finish_chain("h", packet.0, packet.2, 8, true);
+        let cached = s.select_until("h");
+        assert_eq!(cached.0, Mode::Chain(8));
+        s.finish_chain("h", mode, expiry, 3, true);
+        s.finish_chain("h", cached.0, cached.2, 8, true);
+        assert_eq!(s.select_until("h"), cached);
+        s.entries.lock().unwrap().get_mut("h").unwrap().when -= Duration::from_secs(901);
+        s.finish_chain("h", cached.0, cached.2, 8, false);
+        assert_eq!(s.choose("h"), Mode::Direct);
+    }
+
     #[test]
     fn expired_packet_selection_returns_to_cold_direct() {
         let selector = Selector::early_packet_sni();

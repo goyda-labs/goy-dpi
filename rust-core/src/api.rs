@@ -39,6 +39,10 @@ impl Settings {
         let mut policy = base.clone();
         policy.quic_pair |= config.quic_pair;
         let split = match config.plan {
+            Plan::AutoChain(stages) => {
+                policy = policy.adaptive_chain(stages)?;
+                Split::default()
+            }
             Plan::Auto => {
                 policy = policy.adaptive();
                 Split::default()
