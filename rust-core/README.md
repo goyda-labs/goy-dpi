@@ -437,6 +437,8 @@ ClientHello с SNI на три. Первая содержит четыре ба�
 Вторая заканчивается перед именем или в его середине соответственно.
 В tlsrec:body-sni-length и tlsrec:body-extension-start вторая запись
 заканчивается перед полем длины имени или перед расширением SNI соответственно.
+В tlsrec:body-sni-list и tlsrec:body-extension-length вторая граница стоит
+перед длиной списка имён или длиной данных расширения SNI соответственно.
 Третья содержит остаток. Последующие данные передаются без изменений.
 
 План tlsrec:end-N оставляет N последних байт имени во второй записи
@@ -502,7 +504,7 @@ first-tail при длине первой метки 3 или от 5 байто�
 **auto** проверяет начало TLS на TCP/443 и ищет SNI в начале потока ClientHello без задержки прямой передачи.
 После ClientHello фатальный TLS Alert переключает стратегию для следующего
 соединения (direct → split:mid-sni → split:mid-sld →
-split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:extension-length → tlsrec:extension-start → tlsrec:suites → tlsrec:extensions → tlsrec:session-id → tlsrec:compression → tlsrec:hello-body → tlsrec:body-sni → tlsrec:body-mid-sni → tlsrec:body-sni-length → tlsrec:body-extension-start → tlsrec:random → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
+split:1,mid-sld → tlsrec:1+s → tlsrec:3+s → tlsrec:sni-start → tlsrec:sni-length → tlsrec:sni-type → tlsrec:sni-list → tlsrec:extension-length → tlsrec:extension-start → tlsrec:suites → tlsrec:extensions → tlsrec:session-id → tlsrec:compression → tlsrec:hello-body → tlsrec:body-sni → tlsrec:body-mid-sni → tlsrec:body-sni-length → tlsrec:body-extension-start → tlsrec:body-sni-list → tlsrec:body-extension-length → tlsrec:random → tlsrec:first-dot → tlsrec:first-label → tlsrec:mid-first-label → tlsrec:mid-last-label → tlsrec:sld-head → tlsrec:sld-tail → tlsrec:first-tail → tlsrec:last-head → split:1 → split:2 → direct). Без полного SNI пропускаются
 динамические позиции. Для имени без точки позиции по меткам пропускаются. Если граница
 перед первой точкой, сразу после неё или в середине первой метки совпадает
 с ранее проверенным смещением 1 или 3, авто её пропускает. Например, для
@@ -695,6 +697,13 @@ TLS и проверяет эхо. Для --sni-break tcp --renew добавьт�
 Ответы сервера задерживаются до получения обоих запросов. Проверяются оба
 порядка завершения TLS и эхо. После исходного срока кэша ещё один полный
 ClientHello должен вызвать перестановку без холодной гонки.
+
+Добавьте к --mixed параметр --cancel split или --cancel full для отмены
+после ServerHello. Каждая команда проверяет оба порядка завершения.
+При отмене сессии с разделённым именем успешная перестановка в другой
+сессии продлевает кэш. При отмене сессии с полным именем успешная передача
+без перестановки не продлевает кэш. После исходного срока стенд удерживает
+ответ direct и ожидает отдельное резервное подключение.
 
 В race_shared.py восемь клиентов одновременно запрашивают localhost:443
 через SOCKS5 по имени. Все используют один ключ кэша. При отмене клиентом

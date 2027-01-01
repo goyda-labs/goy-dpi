@@ -84,6 +84,8 @@ impl FromStr for Split {
             "tlsrec:body-mid-sni" => Some(Marker::Record(Boundary::BodyMidSni)),
             "tlsrec:body-sni-length" => Some(Marker::Record(Boundary::BodySniLength)),
             "tlsrec:body-extension-start" => Some(Marker::Record(Boundary::BodyExtensionStart)),
+            "tlsrec:body-sni-list" => Some(Marker::Record(Boundary::BodySniList)),
+            "tlsrec:body-extension-length" => Some(Marker::Record(Boundary::BodyExtensionLength)),
             "tlsrec:random" => Some(Marker::Record(Boundary::Random)),
             "tlsrec:first-dot" => Some(Marker::Record(Boundary::FirstDot)),
             "tlsrec:last-dot" => Some(Marker::Record(Boundary::LastDot)),
@@ -157,7 +159,7 @@ impl Split {
         if !matches!(self.1, Some(Marker::Record(_))) {
             return None;
         }
-        let three = matches!(self.1, Some(Marker::Record(Boundary::BodySni | Boundary::BodyMidSni | Boundary::BodySniLength | Boundary::BodyExtensionStart)));
+        let three = matches!(self.1, Some(Marker::Record(Boundary::BodySni | Boundary::BodyMidSni | Boundary::BodySniLength | Boundary::BodyExtensionStart | Boundary::BodySniList | Boundary::BodyExtensionLength)));
         let end = 5 + usize::from(u16::from_be_bytes([data[3], data[4]]));
         let mut out = Vec::with_capacity(data.len() + if three { 10 } else { 5 });
         let mut start = 5;
@@ -383,7 +385,7 @@ mod tests {
         let hello = crate::tls::fixture();
         let tail = [23, 3, 3, 0, 2, 42, 43];
         let input = [hello.as_slice(), &tail].concat();
-        for (plan, cut) in [("tlsrec:body-sni", 67), ("tlsrec:body-mid-sni", 72), ("tlsrec:body-sni-length", 65), ("tlsrec:body-extension-start", 58)] {
+        for (plan, cut) in [("tlsrec:body-sni", 67), ("tlsrec:body-mid-sni", 72), ("tlsrec:body-sni-length", 65), ("tlsrec:body-extension-start", 58), ("tlsrec:body-sni-list", 62), ("tlsrec:body-extension-length", 60)] {
             let rule = plan.parse::<Split>().unwrap();
             assert_eq!(rule.to_string(), plan);
             let mut expected = Vec::new();
@@ -643,6 +645,8 @@ impl std::fmt::Display for Split {
                 Marker::Record(Boundary::BodyMidSni) => "tlsrec:body-mid-sni",
                 Marker::Record(Boundary::BodySniLength) => "tlsrec:body-sni-length",
                 Marker::Record(Boundary::BodyExtensionStart) => "tlsrec:body-extension-start",
+                Marker::Record(Boundary::BodySniList) => "tlsrec:body-sni-list",
+                Marker::Record(Boundary::BodyExtensionLength) => "tlsrec:body-extension-length",
                 Marker::Record(Boundary::Random) => "tlsrec:random",
                 Marker::Record(Boundary::FirstDot) => "tlsrec:first-dot",
                 Marker::Record(Boundary::LastDot) => "tlsrec:last-dot",

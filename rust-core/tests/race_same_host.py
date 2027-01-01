@@ -157,17 +157,22 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
             # Close late enough to distinguish renewal from the original deadline.
             time.sleep(max(0, learned + ttl / 2 - time.monotonic()))
             if args.mixed:
-                # Hold both TLS responses until both ClientHellos arrive.
+                # Keep the full-SNI session open until the split session starts.
                 full, fp = pair()
-                normal = pool.submit(exchange, full, ctx, 42)
-                assert fp.recv(1, socket.MSG_PEEK) == bytes([22])
+                if args.cancel == "full":
+                    stop_full = pending(full, fp)
+                else:
+                    normal = pool.submit(exchange, full, ctx, 42)
+                    assert fp.recv(1, socket.MSG_PEEK) == bytes([22])
                 until = time.monotonic() + 1
                 while sends() == 1 and time.monotonic() < until:
                     time.sleep(0.005)
                 assert sends() == 2
             wc, wp = pair()
             if args.renew:
-                if args.sni_break == "tcp":
+                if args.cancel == "split":
+                    stop_split = pending(wc, wp, split_tcp=True)
+                elif args.sni_break == "tcp":
                     prefix, resume = Queue(), Event()
                     warm_request = pool.submit(fragmented_exchange, wc, ctx, 42, (prefix, resume))
                     try:
@@ -186,19 +191,31 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
                     warm_request = pool.submit(fragmented_exchange if args.records > 1 else exchange, wc, ctx, 42)
                     assert wp.recv(1, socket.MSG_PEEK) == bytes([22])
                 if args.mixed:
-                    assert wp.recv(1, socket.MSG_PEEK) == bytes([22])
-                    if cancel_first:
-                        finish(fp, normal)
-                    finish(wp, warm_request)
-                    if not cancel_first:
-                        finish(fp, normal)
+                    if args.cancel != "split":
+                        assert wp.recv(1, socket.MSG_PEEK) == bytes([22])
+                    for is_full in (cancel_first, not cancel_first):
+                        if is_full:
+                            if args.cancel == "full":
+                                stop_full()
+                            else:
+                                finish(fp, normal)
+                        elif args.cancel == "split":
+                            stop_split()
+                        else:
+                            finish(wp, warm_request)
                     assert sends() == 2
                     deadline = learned + ttl + 0.5
                     assert time.monotonic() < deadline
                     time.sleep(deadline - time.monotonic())
                     probe, target = pair()
-                    finish(target, pool.submit(exchange, probe, ctx, 42))
-                    print("mixed full_first", cancel_first, "sends", sends(), flush=True)
+                    request = pool.submit(exchange, probe, ctx, 42)
+                    if args.cancel == "full":
+                        # Only the unmodified stream succeeded. Expect a cold race.
+                        assert target.recv(1, socket.MSG_PEEK) == bytes([22])
+                        target = stack.enter_context(listener.accept()[0])
+                        target.settimeout(8)
+                    finish(target, request)
+                    print("mixed cancel", args.cancel, "full_first", cancel_first, "sends", sends(), flush=True)
                     return sends() == 3
                 finish(wp, warm_request)
             else:
@@ -251,7 +268,10 @@ if __name__ == "__main__":
     parser.add_argument("--sni-break", choices=("tls", "tcp"))
     parser.add_argument("--before-expiry", action="store_true")
     parser.add_argument("--mixed", action="store_true", help="overlap full and split SNI on a warm key")
+    parser.add_argument("--cancel", choices=("full", "split"), help="cancel after ServerHello in --mixed")
     args = parser.parse_args()
+    if args.cancel and not args.mixed:
+        parser.error("--cancel requires --mixed")
     if args.mixed:
         if args.ttl < 10 or args.before_expiry or args.sni_break or args.records != 1:
             parser.error("--mixed requires --ttl >= 10 and no fragmentation options")
