@@ -29,10 +29,13 @@ def pair(port):
 def check_wire(port, delta):
     host, offset = delta if isinstance(delta, tuple) else ("a.example.org", delta)
     data = hello(host)
-    if offset in ("suites", "extensions"):
+    if offset == "session-id":
+        boundary = 43
+    elif offset in ("suites", "compression", "extensions"):
         boundary = 44 + data[43]
-        if offset == "extensions":
+        if offset != "suites":
             boundary += 2 + int.from_bytes(data[boundary:boundary+2], "big")
+        if offset == "extensions":
             boundary += 1 + data[boundary]
     else:
         boundary = data.index(host.encode()) + offset
@@ -65,6 +68,7 @@ def main(exe):
         server.load_cert_chain(cert, key)
         modes = [("tlsrec:1+s", 1), ("tlsrec:2+s", 2), ("tlsrec:8+s", 8), ("tlsrec:3+s", 3), ("tlsrec:mid-sni", 6),
                  ("tlsrec:sni-start", 0), ("tlsrec:sni-length", -2), ("tlsrec:sni-type", -3), ("tlsrec:sni-list", -5),
+                 ("tlsrec:session-id", "session-id"), ("tlsrec:compression", "compression"),
                  ("tlsrec:suites", "suites"), ("tlsrec:extensions", "extensions"),
                  ("tlsrec:extension-length", -7), ("tlsrec:extension-start", -9),
                  ("tlsrec:first-tail", ("alpha.example.test", 4)), ("tlsrec:last-head", ("alpha.example.test", 15)),

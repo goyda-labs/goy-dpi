@@ -29,6 +29,7 @@ pub(crate) fn fresh_name(data: &[u8]) -> Option<Range<usize>> {
 struct Fields {
     name: Range<usize>,
     suites: usize,
+    compression: usize,
     extensions: usize,
 }
 
@@ -60,6 +61,7 @@ fn parse_fields(data: &[u8], fresh: bool) -> Option<Fields> {
     if suites.is_empty() || suites.len() % 2 != 0 {
         return None;
     }
+    let compression_at = 9 + len - missing - body.len();
     let methods = take(&mut body, 1)?[0] as usize;
     if methods == 0 {
         return None;
@@ -123,6 +125,7 @@ fn parse_fields(data: &[u8], fresh: bool) -> Option<Fields> {
         found = Some(Fields {
             name: offset..offset + name.len(),
             suites: suites_at,
+            compression: compression_at,
             extensions: extensions_at,
         });
     }
@@ -143,6 +146,8 @@ pub(crate) enum Boundary {
     ExtensionStart,
     Suites,
     Extensions,
+    SessionId,
+    Compression,
     FirstDot,
     FirstLabel,
     MidFirstLabel,
@@ -187,6 +192,8 @@ pub(crate) fn record_boundary(data: &[u8], position: Boundary) -> Result<Option<
             Boundary::ExtensionStart => return name.start.checked_sub(9).filter(|&at| at > 5),
             Boundary::Suites => return Some(fields.suites),
             Boundary::Extensions => return Some(fields.extensions),
+            Boundary::SessionId => return Some(5 + 4 + 2 + 32),
+            Boundary::Compression => return Some(fields.compression),
             Boundary::Offset(n) => n,
             Boundary::FromEnd(n) => name.len().checked_sub(n)?,
             Boundary::MidFirstLabel | Boundary::FirstTail => {

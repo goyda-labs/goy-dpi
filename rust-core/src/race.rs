@@ -188,6 +188,22 @@ mod tests {
     }
 
     #[test]
+    fn cached_hello_is_not_client_progress() {
+        let hello = tls::fixture();
+        let ccs = [20, 3, 3, 0, 1, 1];
+        let next = [23, 3, 3, 0, 8, 42];
+        let data = [hello.as_slice(), &ccs, &next].concat();
+        for split in 0..=data.len() {
+            let mut observed = Prefix::upload(true);
+            observed.record(&data[..split], &mut false);
+            assert_eq!(client_continued(observed.continuation()), split == data.len());
+            observed.record(&data[split..], &mut false);
+            assert!(client_continued(observed.continuation()));
+            assert_eq!(observed.bytes(), &hello[..6]);
+        }
+    }
+
+    #[test]
     fn only_a_single_fresh_named_record_is_eligible() {
         let data = tls::fixture();
         assert!(eligible(&data));

@@ -262,7 +262,7 @@ pub(super) async fn transfer(
     client: &mut TcpStream,
     upstream: &mut TcpStream,
     split: &Split,
-    observe: bool,
+    upload_prefix: Option<Prefix>,
     probe: bool,
     cold: Option<Duration>,
     counters: Option<&crate::stats::Counters>,
@@ -285,7 +285,8 @@ pub(super) async fn transfer(
     let (mut up, mut down) = (None, None);
     let (cr, cw) = client.split();
     let (ur, uw) = upstream.split();
-    let (mut sent, mut received) = (Prefix::default(), Prefix::default());
+    let observe = upload_prefix.is_some();
+    let (mut sent, mut received) = (upload_prefix.unwrap_or_default(), Prefix::default());
     {
         let direct = Split::default();
         let uw = Meter(uw, counters.map(|c| &c.tcp_up));
@@ -459,6 +460,8 @@ mod tests {
             "tlsrec:extension-start",
             "tlsrec:suites",
             "tlsrec:extensions",
+            "tlsrec:session-id",
+            "tlsrec:compression",
             "tlsrec:first-dot",
             "tlsrec:last-dot",
             "tlsrec:mid-first-label",

@@ -407,6 +407,8 @@ async fn relay(
             Mode::ExtensionStart => "tlsrec:extension-start".parse().unwrap(),
             Mode::Suites => "tlsrec:suites".parse().unwrap(),
             Mode::Extensions => "tlsrec:extensions".parse().unwrap(),
+            Mode::SessionId => "tlsrec:session-id".parse().unwrap(),
+            Mode::Compression => "tlsrec:compression".parse().unwrap(),
             Mode::FirstDot => "tlsrec:first-dot".parse().unwrap(),
             Mode::MidFirstLabel => "tlsrec:mid-first-label".parse().unwrap(),
             Mode::SldHead => "tlsrec:sld-head".parse().unwrap(),
@@ -473,6 +475,8 @@ async fn relay(
                 Mode::ExtensionStart => "tlsrec:extension-start",
                 Mode::Suites => "tlsrec:suites",
                 Mode::Extensions => "tlsrec:extensions",
+                Mode::SessionId => "tlsrec:session-id",
+                Mode::Compression => "tlsrec:compression",
                 Mode::FirstDot => "tlsrec:first-dot",
                 Mode::MidFirstLabel => "tlsrec:mid-first-label",
                 Mode::SldHead => "tlsrec:sld-head",
@@ -534,20 +538,24 @@ async fn relay(
                     test.strategy = "packet-sni";
                 }
             }
+            let observe = adaptive.is_some() || retried || cached.is_some();
+            let watch_hello = policy.race && start.is_none()
+                && matches!(mode, Mode::Direct | Mode::PacketSni | Mode::DirectRetry);
             let (sent, mut received) = tcp::transfer(
                     &mut client,
                     &mut upstream,
                     &split,
-                    adaptive.is_some() || retried || cached.is_some(),
+                    observe.then(|| auto::Prefix::upload(watch_hello)),
                     probe.is_some(),
                     if start.is_some() { None } else { limit },
                     policy.counters.as_deref(),
                 ).await;
+            // The cold path already consumed ClientHello. Cached paths skip it
+            // in the upload observer so cancellation cannot refresh their TTL.
+            unconfirmed_reply = (start.is_some() || watch_hello)
+                && auto::hello(received.bytes(), 2)
+                && !race::client_continued(sent.continuation());
             if let Some(mut first) = start {
-                // start() consumed the entire ClientHello. A ServerHello alone
-                // says nothing about whether the client continued this race.
-                unconfirmed_reply = auto::hello(received.bytes(), 2)
-                    && !race::client_continued(sent.continuation());
                 received.first_at = first.response;
                 first.sent.input_ended |= sent.input_ended;
                 Ok::<_, io::Error>((first.sent, received))
