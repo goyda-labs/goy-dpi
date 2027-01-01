@@ -35,13 +35,16 @@ def run(exe, listener, server, ctx, path, stream):
         assert address, path.read_bytes()
         port = int(address.split(":")[-1])
         with ThreadPoolExecutor(3 * N) as pool, ExitStack() as old:
-            def verify(seed=False, delay=0):
+            def verify(seed=False, delay=0, expect_cold=False):
                 client, peer = connect(listener, port)
                 with client, peer:
                     request = pool.submit(exchange, client, ctx, 42)
-                    if seed:
+                    if seed or expect_cold:
                         assert peer.recv(1, socket.MSG_PEEK) == b"\x16"
-                        abort(peer)
+                        if seed:
+                            abort(peer)
+                        # A silent, still-open direct socket only gets a second
+                        # connection if the selector is back in a cold race.
                         with listener.accept()[0] as reserve:
                             reserve.settimeout(8)
                             assert echo(reserve, server) == 42
@@ -80,7 +83,23 @@ def run(exe, listener, server, ctx, path, stream):
                 for c, p in pairs:
                     stack.callback(c.close)
                     stack.callback(p.close)
-                requests = [pool.submit(exchange, c, ctx, i) for i, (c, _) in enumerate(pairs)]
+                # Keep the raw sockets for requests that will be reset after both
+                # paths have received the same ClientHello, before either replies.
+                cancelled = {}
+                for client, _ in pairs[:args.cancel]:
+                    out = ssl.MemoryBIO()
+                    tls = ctx.wrap_bio(ssl.MemoryBIO(), out, server_hostname=HOST)
+                    try:
+                        tls.do_handshake()
+                    except ssl.SSLWantReadError:
+                        pass
+                    hello = out.read()
+                    assert len(hello) >= 43 and hello[0] == 22
+                    cancelled[hello[11:43]] = client
+                    client.sendall(hello)
+                assert len(cancelled) == args.cancel
+                requests = [pool.submit(exchange, c, ctx, i)
+                            for i, (c, _) in enumerate(pairs) if i >= args.cancel]
                 release = Event()
 
                 def delayed(peer, index):
@@ -96,13 +115,18 @@ def run(exe, listener, server, ctx, path, stream):
                 if paired:
                     # Match each reserve to its original ClientHello, independent of accept order.
                     def hello_id(peer):
+                        deadline = time.monotonic() + 3
                         head = peer.recv(43, socket.MSG_PEEK)
+                        while head and len(head) < 43 and time.monotonic() < deadline:
+                            time.sleep(0.001)
+                            head = peer.recv(43, socket.MSG_PEEK)
                         assert len(head) == 43 and head[0] == 22
                         return head[11:43]
 
                     by_id = {hello_id(peer): peer for _, peer in pairs}
                     assert len(by_id) == N
                     gates = [Barrier(N), Barrier(N)]
+                    aborted = set()
 
                     def compete(peer, group):
                         if group:
@@ -121,17 +145,24 @@ def run(exe, listener, server, ctx, path, stream):
                     for i in range(N):
                         peer = stack.enter_context(listener.accept()[0])
                         peer.settimeout(8)
-                        original = by_id.pop(hello_id(peer))
+                        key = hello_id(peer)
+                        original = by_id.pop(key)
+                        if key in cancelled:
+                            abort(cancelled.pop(key))
+                            aborted.add(i)
                         for stream in (original, peer):
                             replies.append(pool.submit(compete, stream, i // (N // 2)))
-                    assert not by_id
+                    assert not by_id and not cancelled
                 elif args.dual:
                     # All eight cold requests must start before any server replies.
                     for _, peer in pairs:
                         assert peer.recv(1, socket.MSG_PEEK) == b"\x16"
                     direct = [peer for _, peer in pairs[:N // 2]]
                     for _, peer in pairs[N // 2:]:
-                        abort(peer)
+                        if seed:
+                            abort(peer)
+                        # A silent, still-open direct socket only gets a second
+                        # connection if the selector is back in a cold race.
                     reserve = []
                     for _ in direct:
                         peer = stack.enter_context(listener.accept()[0])
@@ -173,19 +204,23 @@ def run(exe, listener, server, ctx, path, stream):
                     f.result()
                 results = [f.result() for f in replies]
                 if paired:
-                    assert all((a is None) != (b is None) for a, b in zip(results[::2], results[1::2]))
+                    for i, (a, b) in enumerate(zip(results[::2], results[1::2])):
+                        assert int(a is not None) + int(b is not None) == int(i not in aborted), (i, a, b)
                     direct_wins = sum(x is not None for x in results[::2])
-                    print("paired direct", direct_wins, "reserve", N - direct_wins, flush=True)
-                assert sorted(x for x in results if x is not None) == list(range(N))
-                print("expired verified", N, flush=True)
+                    print("paired direct", direct_wins, "reserve", N - args.cancel - direct_wins, "cancelled", args.cancel, flush=True)
+                assert sorted(x for x in results if x is not None) == list(range(args.cancel, N))
+                print("expired verified", N - args.cancel, flush=True)
             time.sleep(0.35)
             expected = (N + 1 if args.reverse else 0) + (
                 N if paired else N // 2 if args.dual else (0 if args.reverse else N)
             )
-            use_packet = direct_wins == 0 if paired else not args.reverse and not args.dual
+            use_packet = (direct_wins == 0 and args.cancel < N) if paired else not args.reverse and not args.dual
             check_sends(expected)
             if args.late_close:
-                verify()
+                verify(expect_cold=args.cancel == N)
+                if args.cancel == N:
+                    print("cold reserve verified after full cancellation", flush=True)
+                    use_packet = True
                 expected += int(use_packet)
                 check_sends(expected)
                 remaining = N // 2 if args.mixed else 0
@@ -216,7 +251,10 @@ if __name__ == "__main__":
     parser.add_argument("--reverse", action="store_true")
     parser.add_argument("--mixed", action="store_true", help="stagger replies and close old streams in halves")
     parser.add_argument("--dual", choices=["direct", "reserve", "together", "paired"])
+    parser.add_argument("--cancel", type=int, choices=range(N + 1), default=0)
     args = parser.parse_args()
+    if args.cancel and args.dual != "paired":
+        parser.error("--cancel requires --dual paired")
     if args.dual:
         args.mixed = True
     if args.mixed:

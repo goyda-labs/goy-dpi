@@ -127,6 +127,8 @@ pub(crate) enum Boundary {
     SniLength,
     SniType,
     SniList,
+    ExtensionLength,
+    ExtensionStart,
     FirstDot,
     FirstLabel,
     MidFirstLabel,
@@ -161,11 +163,13 @@ pub(crate) fn record_boundary(data: &[u8], position: Boundary) -> Result<Option<
     }
     Ok(sni(&data[..end]).and_then(|name| {
         let delta = match position {
-            // parse_name validated the list length, name type and HostName length.
+            // parse_name validated the extension header and the single HostName entry.
             Boundary::SniStart => return Some(name.start),
             Boundary::SniLength => return name.start.checked_sub(2).filter(|&at| at > 5),
             Boundary::SniType => return name.start.checked_sub(3).filter(|&at| at > 5),
             Boundary::SniList => return name.start.checked_sub(5).filter(|&at| at > 5),
+            Boundary::ExtensionLength => return name.start.checked_sub(7).filter(|&at| at > 5),
+            Boundary::ExtensionStart => return name.start.checked_sub(9).filter(|&at| at > 5),
             Boundary::Offset(n) => n,
             Boundary::FromEnd(n) => name.len().checked_sub(n)?,
             Boundary::MidFirstLabel | Boundary::FirstTail => {
