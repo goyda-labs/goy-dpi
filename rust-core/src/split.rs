@@ -80,6 +80,8 @@ impl FromStr for Split {
             "tlsrec:session-id" => Some(Marker::Record(Boundary::SessionId)),
             "tlsrec:compression" => Some(Marker::Record(Boundary::Compression)),
             "tlsrec:hello-body" => Some(Marker::Record(Boundary::HelloBody)),
+            "tlsrec:body-sni" => Some(Marker::Record(Boundary::BodySni)),
+            "tlsrec:body-mid-sni" => Some(Marker::Record(Boundary::BodyMidSni)),
             "tlsrec:random" => Some(Marker::Record(Boundary::Random)),
             "tlsrec:first-dot" => Some(Marker::Record(Boundary::FirstDot)),
             "tlsrec:last-dot" => Some(Marker::Record(Boundary::LastDot)),
@@ -147,21 +149,24 @@ fn copy_stream(src: &mut impl Read, dst: &mut impl Write) -> io::Result<u64> {
 }
 
 impl Split {
-    // Called only after record_boundary validates both non-empty parts.
+    // The final boundary is validated in the original single record.
     // Allocate on the first rewritten record only, never on a plain TCP split.
     pub(super) fn records(&self, data: &[u8], at: usize) -> Option<Vec<u8>> {
         if !matches!(self.1, Some(Marker::Record(_))) {
             return None;
         }
-        let left = (at - 5) as u16;
-        let right = u16::from_be_bytes([data[3], data[4]]) - left;
-        let mut out = Vec::with_capacity(data.len() + 5);
-        out.extend_from_slice(&data[..3]);
-        out.extend_from_slice(&left.to_be_bytes());
-        out.extend_from_slice(&data[5..at]);
-        out.extend_from_slice(&data[..3]);
-        out.extend_from_slice(&right.to_be_bytes());
-        out.extend_from_slice(&data[at..]);
+        let three = matches!(self.1, Some(Marker::Record(Boundary::BodySni | Boundary::BodyMidSni)));
+        let end = 5 + usize::from(u16::from_be_bytes([data[3], data[4]]));
+        let mut out = Vec::with_capacity(data.len() + if three { 10 } else { 5 });
+        let mut start = 5;
+        let stops = [9, at, end];
+        for &stop in &stops[usize::from(!three)..] {
+            out.extend_from_slice(&data[..3]);
+            out.extend_from_slice(&((stop - start) as u16).to_be_bytes());
+            out.extend_from_slice(&data[start..stop]);
+            start = stop;
+        }
+        out.extend_from_slice(&data[end..]);
         Some(out)
     }
 
@@ -371,6 +376,35 @@ mod tests {
             assert_eq!(plain.1, [7]);
         }
     }
+    #[test]
+    fn three_records_preserve_every_byte_across_reads() {
+        let hello = crate::tls::fixture();
+        let tail = [23, 3, 3, 0, 2, 42, 43];
+        let input = [hello.as_slice(), &tail].concat();
+        for (plan, cut) in [("tlsrec:body-sni", 67), ("tlsrec:body-mid-sni", 72)] {
+            let rule = plan.parse::<Split>().unwrap();
+            assert_eq!(rule.to_string(), plan);
+            let mut expected = Vec::new();
+            for bytes in [&hello[5..9], &hello[9..cut], &hello[cut..]] {
+                expected.extend_from_slice(&hello[..3]);
+                expected.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+                expected.extend_from_slice(bytes);
+            }
+            expected.extend_from_slice(&tail);
+            for pos in 1..=input.len() {
+                let mut src = (&input[..pos]).chain(&input[pos..]);
+                let mut out = Vec::new();
+                assert_eq!(rule.forward(&mut src, &mut out).unwrap(), input.len() as u64);
+                assert_eq!(out, expected);
+            }
+            for len in 0..hello.len() {
+                let mut out = Vec::new();
+                rule.forward(&mut &hello[..len], &mut out).unwrap();
+                assert_eq!(out, hello[..len]);
+            }
+        }
+    }
+
     #[test]
     fn tls_records_preserve_handshake_and_opaque_tail() {
         let hello = crate::tls::fixture();
@@ -603,6 +637,8 @@ impl std::fmt::Display for Split {
                 Marker::Record(Boundary::SessionId) => "tlsrec:session-id",
                 Marker::Record(Boundary::Compression) => "tlsrec:compression",
                 Marker::Record(Boundary::HelloBody) => "tlsrec:hello-body",
+                Marker::Record(Boundary::BodySni) => "tlsrec:body-sni",
+                Marker::Record(Boundary::BodyMidSni) => "tlsrec:body-mid-sni",
                 Marker::Record(Boundary::Random) => "tlsrec:random",
                 Marker::Record(Boundary::FirstDot) => "tlsrec:first-dot",
                 Marker::Record(Boundary::LastDot) => "tlsrec:last-dot",

@@ -26,7 +26,7 @@ def pair(port):
                 yield client, peer
 
 
-def check_wire(port, delta):
+def check_wire(port, delta, three):
     host, offset = delta if isinstance(delta, tuple) else ("a.example.org", delta)
     data = hello(host)
     fixed = {"hello-body": 9, "random": 11, "session-id": 43}
@@ -43,13 +43,13 @@ def check_wire(port, delta):
     with pair(port) as (client, peer):
         client.sendall(data)
         client.shutdown(socket.SHUT_WR)
-        first = receive(peer, 5)
-        assert first[:3] == data[:3] and int.from_bytes(first[3:], "big") == boundary - 5
-        assert receive(peer, boundary - 5) == data[5:boundary]
-        second = receive(peer, 5)
-        assert second[:3] == data[:3]
-        assert int.from_bytes(second[3:], "big") == len(data) - boundary
-        assert receive(peer, len(data) - boundary) == data[boundary:]
+        start = 5
+        for end in ([9, boundary, len(data)] if three else [boundary, len(data)]):
+            header = receive(peer, 5)
+            assert header[:3] == data[:3]
+            assert int.from_bytes(header[3:], "big") == end - start > 0
+            assert receive(peer, end - start) == data[start:end]
+            start = end
         assert peer.recv(1) == b""
 
 
@@ -69,6 +69,7 @@ def main(exe):
         server.load_cert_chain(cert, key)
         modes = [("tlsrec:1+s", 1), ("tlsrec:2+s", 2), ("tlsrec:8+s", 8), ("tlsrec:3+s", 3), ("tlsrec:mid-sni", 6),
                  ("tlsrec:sni-start", 0), ("tlsrec:sni-length", -2), ("tlsrec:sni-type", -3), ("tlsrec:sni-list", -5),
+                 ("tlsrec:body-sni", 0), ("tlsrec:body-mid-sni", 6),
                  ("tlsrec:hello-body", "hello-body"), ("tlsrec:random", "random"),
                  ("tlsrec:session-id", "session-id"), ("tlsrec:compression", "compression"),
                  ("tlsrec:suites", "suites"), ("tlsrec:extensions", "extensions"),
@@ -81,7 +82,7 @@ def main(exe):
         for mode, delta in modes:
             with proxy(exe, mode) as port:
                 if delta is not None:
-                    check_wire(port, delta)
+                    check_wire(port, delta, mode.startswith("tlsrec:body-"))
                 for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
                     ctx = ssl.create_default_context(cafile=str(cert))
                     ctx.minimum_version = ctx.maximum_version = version

@@ -36,6 +36,8 @@ const MODES: &[(&str, &str)] = &[
     ("tlsrec:session-id", "tlsrec:session-id"),
     ("tlsrec:compression", "tlsrec:compression"),
     ("tlsrec:hello-body", "tlsrec:hello-body"),
+    ("tlsrec:body-sni", "tlsrec:body-sni"),
+    ("tlsrec:body-mid-sni", "tlsrec:body-mid-sni"),
     ("tlsrec:random", "tlsrec:random"),
     ("tlsrec:first-dot", "tlsrec:first-dot"),
     ("tlsrec:last-dot", "tlsrec:last-dot"),

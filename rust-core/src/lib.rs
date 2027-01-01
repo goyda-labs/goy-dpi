@@ -410,6 +410,8 @@ async fn relay(
             Mode::SessionId => "tlsrec:session-id".parse().unwrap(),
             Mode::Compression => "tlsrec:compression".parse().unwrap(),
             Mode::HelloBody => "tlsrec:hello-body".parse().unwrap(),
+            Mode::BodySni => "tlsrec:body-sni".parse().unwrap(),
+            Mode::BodyMidSni => "tlsrec:body-mid-sni".parse().unwrap(),
             Mode::Random => "tlsrec:random".parse().unwrap(),
             Mode::FirstDot => "tlsrec:first-dot".parse().unwrap(),
             Mode::MidFirstLabel => "tlsrec:mid-first-label".parse().unwrap(),
@@ -480,6 +482,8 @@ async fn relay(
                 Mode::SessionId => "tlsrec:session-id",
                 Mode::Compression => "tlsrec:compression",
                 Mode::HelloBody => "tlsrec:hello-body",
+                Mode::BodySni => "tlsrec:body-sni",
+                Mode::BodyMidSni => "tlsrec:body-mid-sni",
                 Mode::Random => "tlsrec:random",
                 Mode::FirstDot => "tlsrec:first-dot",
                 Mode::MidFirstLabel => "tlsrec:mid-first-label",
@@ -620,7 +624,9 @@ async fn relay(
             if received.cold_timeout && mode == Mode::Direct {
                 selector.recheck_direct(&key);
             } else if matches!(mode, Mode::Packet | Mode::PacketSni) && confirmed == Some(false) {
-                selector.reset_packet(&key);
+                let passthrough = policy.race && mode == Mode::PacketSni
+                    && sent.sni && auto::hello(received.bytes(), 2);
+                selector.missing_receipt(&key, passthrough);
             } else {
                 let sni = sent.sni && (mode != Mode::Packet || policy.sni_hook.is_some());
                 selector.update(

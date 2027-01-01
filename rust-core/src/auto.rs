@@ -24,6 +24,8 @@ pub(crate) enum Mode {
     SessionId,
     Compression,
     HelloBody,
+    BodySni,
+    BodyMidSni,
     Random,
     FirstDot,
     FirstLabel,
@@ -49,7 +51,7 @@ pub(crate) enum Name {
 
 impl Mode {
     pub(crate) fn needs_name(self) -> bool {
-        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::SniStart | Self::SniLength | Self::SniType | Self::SniList | Self::ExtensionLength | Self::ExtensionStart | Self::Suites | Self::Extensions | Self::SessionId | Self::Compression | Self::HelloBody | Self::Random | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
+        matches!(self, Self::Sni | Self::MidSld | Self::FirstMidSld | Self::RecordOne | Self::RecordThree | Self::SniStart | Self::SniLength | Self::SniType | Self::SniList | Self::ExtensionLength | Self::ExtensionStart | Self::Suites | Self::Extensions | Self::SessionId | Self::Compression | Self::HelloBody | Self::BodySni | Self::BodyMidSni | Self::Random | Self::FirstDot | Self::FirstLabel | Self::MidFirstLabel | Self::MidLastLabel | Self::SldHead | Self::SldTail | Self::FirstTail | Self::LastHead)
     }
 }
 
@@ -153,10 +155,19 @@ impl Selector {
     }
 
     pub fn reset_packet(&self, host: &str) {
+        self.missing_receipt(host, false);
+    }
+
+    pub fn missing_receipt(&self, host: &str, successful_passthrough: bool) {
         let mut table = self.entries.lock().unwrap();
         if self.early_sni {
             if let Some(entry) = table.get_mut(host) {
                 if entry.mode == Mode::PacketSni {
+                    // A successful unmodified stream proves nothing about the
+                    // cached packet strategy. Keep its original expiry.
+                    if successful_passthrough && entry.confirmed {
+                        return;
+                    }
                     entry.mode = Mode::Sni;
                     entry.confirmed = false;
                     entry.when = Instant::now();
@@ -248,7 +259,9 @@ impl Selector {
                 Mode::Extensions => Mode::SessionId,
                 Mode::SessionId => Mode::Compression,
                 Mode::Compression => Mode::HelloBody,
-                Mode::HelloBody => Mode::Random,
+                Mode::HelloBody => Mode::BodySni,
+                Mode::BodySni => Mode::BodyMidSni,
+                Mode::BodyMidSni => Mode::Random,
                 Mode::Random if matches!(name, Name::Dotted(1 | 3, _, _)) => Mode::FirstLabel,
                 Mode::Random => Mode::FirstDot,
                 Mode::FirstDot => Mode::FirstLabel,
@@ -589,12 +602,27 @@ mod tests {
         s.reset_packet("other");
         assert_eq!(s.choose("other"), Mode::Sni);
         for mode in [Mode::Direct, Mode::PacketSni, Mode::Sni, Mode::MidSld,
-                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::Random, Mode::FirstDot, Mode::FirstLabel,
+                     Mode::FirstMidSld, Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::BodySni, Mode::BodyMidSni, Mode::Random, Mode::FirstDot, Mode::FirstLabel,
                      Mode::MidFirstLabel, Mode::MidLastLabel, Mode::SldHead, Mode::SldTail, Mode::FirstTail, Mode::LastHead, Mode::Split1, Mode::Split2, Mode::Packet] {
             assert_eq!(s.choose("h"), mode);
             s.update("h", mode, true, &data, &[], if matches!(mode, Mode::RecordThree | Mode::FirstLabel | Mode::MidFirstLabel | Mode::MidLastLabel | Mode::SldTail | Mode::FirstTail) { Name::Dotted(5, 4, true) } else { Name::DistinctSld });
         }
         assert_eq!(s.choose("h"), Mode::Direct);
+    }
+
+    #[test]
+    fn passthrough_neither_confirms_nor_renews_packet_sni() {
+        let s = Selector::early_packet_sni();
+        s.remember_race("cached", true, Instant::now());
+        let expiry = s.select_until("cached").2;
+        s.missing_receipt("cached", true);
+        assert_eq!(s.select_until("cached"), (Mode::PacketSni, false, expiry));
+        s.missing_receipt("cached", false);
+        assert_eq!(s.choose("cached"), Mode::Sni);
+        s.update("probe", Mode::Direct, true, &crate::tls::fixture(), &[], Name::Present);
+        assert_eq!(s.choose("probe"), Mode::PacketSni);
+        s.missing_receipt("probe", true);
+        assert_eq!(s.choose("probe"), Mode::Sni);
     }
 
     #[test]
@@ -776,6 +804,8 @@ mod loopback {
         exercise_sld(false, Some(super::Mode::SessionId));
         exercise_sld(false, Some(super::Mode::Compression));
         exercise_sld(false, Some(super::Mode::HelloBody));
+        exercise_sld(false, Some(super::Mode::BodySni));
+        exercise_sld(false, Some(super::Mode::BodyMidSni));
         exercise_sld(false, Some(super::Mode::Random));
     }
 
@@ -788,7 +818,7 @@ mod loopback {
         let selector = policy.selector.as_ref().unwrap();
         let mut modes = vec![
             Mode::Direct, Mode::Sni, Mode::MidSld, Mode::FirstMidSld,
-            Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::Random, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
+            Mode::RecordOne, Mode::RecordThree, Mode::SniStart, Mode::SniLength, Mode::SniType, Mode::SniList, Mode::ExtensionLength, Mode::ExtensionStart, Mode::Suites, Mode::Extensions, Mode::SessionId, Mode::Compression, Mode::HelloBody, Mode::BodySni, Mode::BodyMidSni, Mode::Random, Mode::FirstDot, Mode::FirstLabel, Mode::MidLastLabel,
         ];
         if edges {
             modes.retain(|&mode| mode != Mode::FirstLabel);
@@ -839,6 +869,8 @@ mod loopback {
                     Mode::SessionId => Some(43),
                     Mode::Compression => Some(48),
                     Mode::HelloBody => Some(9),
+                    Mode::BodySni => Some(67),
+                    Mode::BodyMidSni => Some(72),
                     Mode::Random => Some(11),
                     Mode::FirstDot => Some(if edges { 69 } else { 74 }),
                     Mode::FirstLabel => Some(if edges { 70 } else { 75 }),
@@ -849,9 +881,17 @@ mod loopback {
                     Mode::MidLastLabel => Some(76),
                     _ => None,
                 } {
-                    assert_eq!(actual.len(), data.len() + 5);
-                    assert_eq!(&actual[5..at], &data[5..at]);
-                    assert_eq!(&actual[at + 5..], &data[at..]);
+                    let extra = if matches!(expected, Mode::BodySni | Mode::BodyMidSni) {
+                        assert_eq!(&actual[3..5], &[0, 4]);
+                        assert_eq!(&actual[5..9], &data[5..9]);
+                        assert_eq!(&actual[14..at + 5], &data[9..at]);
+                        10
+                    } else {
+                        assert_eq!(&actual[5..at], &data[5..at]);
+                        5
+                    };
+                    assert_eq!(actual.len(), data.len() + extra);
+                    assert_eq!(&actual[at + extra..], &data[at..]);
                 } else {
                     assert_eq!(actual, data);
                 }

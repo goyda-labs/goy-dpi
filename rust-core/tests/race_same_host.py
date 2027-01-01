@@ -8,6 +8,8 @@ import ssl
 import subprocess
 import tempfile
 import time
+from queue import Queue
+from threading import Event
 
 from race_after_reply import first_flight
 from race_shared import abort, connect, echo, exchange, main
@@ -31,7 +33,7 @@ def fragment(hello, count):
                     for a, b in zip([0] + cuts, cuts + [len(payload)]))
 
 
-def fragmented_exchange(client, ctx, index):
+def fragmented_exchange(client, ctx, index, barrier=None):
     incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
     tls = ctx.wrap_bio(incoming, outgoing, server_hostname="localhost")
     first = True
@@ -43,7 +45,15 @@ def fragmented_exchange(client, ctx, index):
                 value = operation()
             except ssl.SSLWantReadError:
                 data = outgoing.read()
-                client.sendall(fragment(data, args.records) if first else data)
+                if first and barrier:
+                    prefix, resume = barrier
+                    cut = sni_middle(data)
+                    client.sendall(data[:cut])
+                    prefix.put(data[:cut])
+                    assert resume.wait(6)
+                    client.sendall(data[cut:])
+                else:
+                    client.sendall(fragment(data, args.records) if first else data)
                 first = False
                 reply = client.recv(16384)
                 assert reply
@@ -148,17 +158,36 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
             time.sleep(max(0, learned + ttl / 2 - time.monotonic()))
             wc, wp = pair()
             if args.renew:
-                warm_request = pool.submit(fragmented_exchange if args.records > 1 else exchange, wc, ctx, 42)
-                assert wp.recv(1, socket.MSG_PEEK) == bytes([22])
+                if args.sni_break == "tcp":
+                    prefix, resume = Queue(), Event()
+                    warm_request = pool.submit(fragmented_exchange, wc, ctx, 42, (prefix, resume))
+                    try:
+                        expected_prefix = prefix.get(timeout=5)
+                        deadline = time.monotonic() + 4
+                        while True:
+                            seen = wp.recv(len(expected_prefix) + 1, socket.MSG_PEEK)
+                            if len(seen) >= len(expected_prefix):
+                                break
+                            assert seen and time.monotonic() < deadline
+                            time.sleep(0.001)
+                        assert seen == expected_prefix
+                    finally:
+                        resume.set()
+                else:
+                    warm_request = pool.submit(fragmented_exchange if args.records > 1 else exchange, wc, ctx, 42)
+                    assert wp.recv(1, socket.MSG_PEEK) == bytes([22])
                 finish(wp, warm_request)
             else:
                 pending(wc, wp, records=args.records, split_tcp=args.sni_break == "tcp")()
             # A partial SNI in the first TCP segment must be passed through.
             assert sends() == 1 + int(packet and args.sni_break != "tcp")
-            time.sleep(max(0, learned + ttl + 0.5 - time.monotonic()))
+            print("warm", "packet" if packet else "direct", "verified, sends", sends(), flush=True)
+            if not args.before_expiry:
+                time.sleep(max(0, learned + ttl + 0.5 - time.monotonic()))
         client, peer = pair()
         request = pool.submit(exchange, client, ctx, 42)
-        if ttl and not args.renew:
+        no_receipt = packet and args.sni_break == "tcp"
+        if ttl and not args.before_expiry and (not args.renew or no_receipt):
             assert peer.recv(1, socket.MSG_PEEK) == bytes([22])
             try:
                 backup = stack.enter_context(listener.accept()[0])
@@ -174,7 +203,7 @@ def run(exe, listener, server, ctx, packet, cancel_first, ttl):
               "expiry", ttl, "sni_break", args.sni_break, "renew", args.renew, "sends", count, flush=True)
         expected = 1 + int(packet and args.sni_break != "tcp")
         if ttl:
-            expected += int(packet) if args.renew else 1
+            expected += int(packet) if args.renew or args.before_expiry else 1
         return count == expected
 
 
@@ -192,14 +221,16 @@ if __name__ == "__main__":
     parser.add_argument("--renew", action="store_true", help="complete warm TLS as positive control")
     parser.add_argument("--records", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--sni-break", choices=("tls", "tcp"))
+    parser.add_argument("--before-expiry", action="store_true")
     args = parser.parse_args()
+    if args.before_expiry and not args.ttl:
+        parser.error("--before-expiry requires --ttl")
     if args.sni_break:
         if not args.ttl or args.records != 1:
             parser.error("--sni-break requires --ttl and replaces --records")
         if args.sni_break == "tls":
             args.records = 2
-        elif args.renew:
-            parser.error("TCP delivery barrier is only implemented for cancellation")
+
     if args.records > 1 and not args.ttl:
         parser.error("--records requires --ttl")
     if args.renew and not args.ttl:

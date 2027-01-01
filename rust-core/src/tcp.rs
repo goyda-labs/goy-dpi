@@ -463,6 +463,8 @@ mod tests {
             "tlsrec:session-id",
             "tlsrec:compression",
             "tlsrec:hello-body",
+            "tlsrec:body-sni",
+            "tlsrec:body-mid-sni",
             "tlsrec:random",
             "tlsrec:first-dot",
             "tlsrec:last-dot",

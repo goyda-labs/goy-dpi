@@ -149,6 +149,8 @@ pub(crate) enum Boundary {
     SessionId,
     Compression,
     HelloBody,
+    BodySni,
+    BodyMidSni,
     Random,
     FirstDot,
     FirstLabel,
@@ -186,7 +188,7 @@ pub(crate) fn record_boundary(data: &[u8], position: Boundary) -> Result<Option<
         let name = fields.name;
         let delta = match position {
             // parse_fields validated the extension header and the single HostName entry.
-            Boundary::SniStart => return Some(name.start),
+            Boundary::SniStart | Boundary::BodySni => return Some(name.start),
             Boundary::SniLength => return name.start.checked_sub(2).filter(|&at| at > 5),
             Boundary::SniType => return name.start.checked_sub(3).filter(|&at| at > 5),
             Boundary::SniList => return name.start.checked_sub(5).filter(|&at| at > 5),
@@ -224,7 +226,7 @@ pub(crate) fn record_boundary(data: &[u8], position: Boundary) -> Result<Option<
                 let dot = data[name.clone()].iter().rposition(|b| *b == b'.')?;
                 dot + usize::from(position == Boundary::LastLabel)
             }
-            Boundary::MidSni => name.len() / 2,
+            Boundary::MidSni | Boundary::BodyMidSni => name.len() / 2,
             Boundary::MidSld => mid_sld(&data[name.clone()])?,
         };
         (delta > 0 && delta < name.len()).then(|| name.start + delta)
