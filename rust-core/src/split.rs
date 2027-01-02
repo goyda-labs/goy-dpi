@@ -121,6 +121,7 @@ impl FromStr for Split {
             "http:lower-host" => return Ok(Self::http(crate::http::Plan::LowerHost)),
             "http:split-host" => return Ok(Self::http(crate::http::Plan::SplitHost)),
             "http:host-order" => return Ok(Self::http(crate::http::Plan::HostOrder)),
+            "http:target-escape-case" => return Ok(Self::http(crate::http::Plan::TargetEscapeCase)),
             "http:host-space" => return Ok(Self::http(crate::http::Plan::HostSpace)),
             "http:split-method" => return Ok(Self::http(crate::http::Plan::SplitMethod)),
             "split:tls" => Some(Marker::Tls),
@@ -182,12 +183,14 @@ impl Split {
         Self(Vec::new(), Some(Marker::Http(plan)))
     }
 
-    pub(crate) fn prepare_http(&self, data: &mut [u8], at: usize) -> bool {
+    pub(crate) fn prepare_http(&self, data: &mut [u8], at: usize) -> Option<bool> {
         use crate::http::Plan;
         match self.1 {
             Some(Marker::Http(Plan::LowerHost)) => {
-                data[at..at + 4].make_ascii_lowercase();
-                true
+                let field = &mut data[at..at + 4];
+                let changed = field.iter().any(u8::is_ascii_uppercase);
+                field.make_ascii_lowercase();
+                Some(changed)
             }
             // position() already validated a complete head and one Host.
             Some(Marker::Http(Plan::HostOrder)) => {
@@ -196,10 +199,11 @@ impl Split {
                 if at == first {
                     let last = data.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 2;
                     data[first..last].rotate_left(end - at);
+                    Some(end != last)
                 } else {
                     data[first..end].rotate_right(end - at);
+                    Some(true)
                 }
-                true
             }
             Some(Marker::Http(Plan::HostSpace)) => {
                 let value = &mut data[at + 5..];
@@ -207,10 +211,23 @@ impl Split {
                 let raw = &mut value[..end];
                 let leading = raw.iter().take_while(|&&b| matches!(b, b' ' | b'\t')).count();
                 raw.rotate_left(leading);
-                true
+                Some(leading != 0)
             }
-            Some(Marker::Http(Plan::Direct)) => true,
-            _ => false,
+            Some(Marker::Http(Plan::TargetEscapeCase)) => {
+                let start = data.iter().position(|&b| b == b' ').unwrap() + 1;
+                let end = start + data[start..].iter().position(|&b| b == b' ').unwrap();
+                let mut changed = false;
+                for i in start..end.saturating_sub(2) {
+                    if data[i] == b'%' && data[i + 1..i + 3].iter().all(u8::is_ascii_hexdigit) {
+                        let hex = &mut data[i + 1..i + 3];
+                        changed |= hex.iter().any(u8::is_ascii_lowercase);
+                        hex.make_ascii_uppercase();
+                    }
+                }
+                Some(changed)
+            }
+            Some(Marker::Http(Plan::Direct)) => Some(true),
+            _ => None,
         }
     }
 
@@ -355,7 +372,7 @@ impl Split {
             }
             let data = &mut first[..n];
             if let Some(at) = at {
-                if self.prepare_http(data, at) {
+                if self.prepare_http(data, at).is_some() {
                     dst.write_all(data)?;
                 } else if let Some(records) = self.records(data, at) {
                     dst.write_all(&records)?;

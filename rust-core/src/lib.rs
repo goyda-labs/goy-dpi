@@ -766,7 +766,9 @@ async fn relay(
         if let Some((cache, key, choice)) = http {
             if sent.http_request {
                 let success = received.http_success();
-                if success || (!sent.input_ended && received.reset && received.bytes().is_empty()) {
+                if (success && sent.http_effective)
+                    || (!sent.input_ended && received.reset && received.bytes().is_empty())
+                {
                     cache.finish(&key, choice, success);
                 }
             }

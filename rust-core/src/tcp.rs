@@ -129,7 +129,8 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             n += size;
             if let Ok((point, distinct_sld)) = split.offset(&buf[..n]) {
                 if let Some(at) = point {
-                    if split.prepare_http(&mut buf[..n], at) {
+                    let http_edit = split.prepare_http(&mut buf[..n], at);
+                    if http_edit.is_some() {
                         timeout(idle, dst.write_all(&buf[..n])).await??;
                     } else if let Some(records) = split.records(&buf[..n], at) {
                         timeout(idle, dst.write_all(&records)).await??;
@@ -155,6 +156,7 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                     }
                     if let Some(prefix) = observe.as_deref_mut() {
                         prefix.http_request = split.is_http();
+                        prefix.http_effective = prefix.http_request && http_edit.unwrap_or(true);
                         prefix.sni = !prefix.http_request;
                         prefix.distinct_sld = distinct_sld;
                     }

@@ -515,6 +515,7 @@ pub(crate) struct Prefix {
     pub cold_timeout: bool,
     pub input_ended: bool,
     pub http_request: bool,
+    pub http_effective: bool,
     pub reset: bool,
     pub first_at: Option<Instant>,
     pending: Vec<u8>,
