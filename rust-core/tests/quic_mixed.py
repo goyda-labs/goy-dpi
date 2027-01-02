@@ -89,7 +89,7 @@ def trial(port, burst, rounds, drop, window):
 
 
 def main(exe, window):
-    for mode in ("direct","auto-quic"):
+    for mode in ("direct","auto-quic","auto-udp"):
         with proxy(exe,mode) as port, ThreadPoolExecutor(8) as pool:
             for burst, rounds, drop in [(4,48,0),(12,32,11),(64,12,11),(256,6,11)]:
                 jobs = [pool.submit(trial,port,burst,rounds,drop,window) for _ in range(8)]

@@ -167,8 +167,8 @@ async def run(exe, folder):
             "-keyout", key, "-out", csr)
     openssl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-CAcreateserial",
             "-days", "1", "-extfile", ext, "-out", cert)
-    for pair in (False,True,"auto"):
-        args=[exe,"serve","rules.txt","0","auto-quic" if pair=="auto" else "auto"]+(["--quic-pair"] if pair is True else [])
+    for pair in (False, True, "auto-quic", "auto-udp"):
+        args=[exe,"serve","rules.txt","0",pair if isinstance(pair, str) else "auto"]+(["--quic-pair"] if pair is True else [])
         proxy=subprocess.Popen(args,stdout=subprocess.PIPE,text=True)
         try:
             port=int(proxy.stdout.readline().strip().split(":")[-1])
@@ -187,7 +187,7 @@ async def run(exe, folder):
                         if large and pair is True:
                             assert reverse
                         print(f"PASS {version.name} pair={pair} large={large} reordered={reverse}, 1 MiB echo, handshake={ms:.2f}ms")
-            if pair == "auto" and "--loss" in sys.argv:
+            if isinstance(pair, str) and "--loss" in sys.argv:
                 async def recover(version, large):
                     losses = [0, 0]
                     async with tunnel(port, cert, version, large, losses) as (r, w, _, _, ms):

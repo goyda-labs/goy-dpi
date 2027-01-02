@@ -140,6 +140,30 @@ pub(crate) async fn associate(
         .inspect_err(|e| diagnostic("association", e))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source { Client, V4, V6 }
+
+#[derive(Default)]
+struct Burst {
+    last: Option<Source>,
+    consecutive: u8,
+}
+
+impl Burst {
+    fn next(&self) -> Option<Source> {
+        self.last.filter(|_| (2..8).contains(&self.consecutive))
+    }
+
+    fn received(&mut self, source: Source) {
+        self.consecutive = if self.last == Some(source) && self.consecutive < 8 {
+            self.consecutive + 1
+        } else {
+            1
+        };
+        self.last = Some(source);
+    }
+}
+
 async fn run(
     tcp: TcpStream,
     policy: Arc<Policy>,
@@ -153,9 +177,14 @@ async fn run(
     let mut state = State::default();
     let mut buf = vec![0; 65536 + 22];
     let mut pair = crate::quic::Pair::default();
+    let mut burst = Burst::default();
+    #[cfg(feature = "udp-profile")]
+    let mut samples = crate::udp_profile::Samples::default();
     loop {
         let source = if pair.has_queued() {
-            None
+            Source::Client
+        } else if let Some(source) = burst.next() {
+            source
         } else {
             tokio::select! {
                 ready = tcp.readable() => {
@@ -165,23 +194,32 @@ async fn run(
                         _ => return Ok(()),
                     }
                 }
-                ready = local.readable() => { ready?; None }
-                ready = v4.readable() => {ready?; Some(&v4)}
+                ready = local.readable() => { ready?; Source::Client }
+                ready = v4.readable() => {ready?; Source::V4}
                 ready = async {v6.as_ref().unwrap().readable().await}, if v6.is_some() => {
-                    ready?; v6.as_ref()
+                    ready?; Source::V6
                 }
             }
         };
         let packet = match source {
-            Some(up) => up.try_recv_from(&mut buf[22..]),
-            None => pair.receive(&local, &mut buf[..65536]),
+            Source::V4 => v4.try_recv_from(&mut buf[22..]),
+            Source::V6 => v6.as_ref().unwrap().try_recv_from(&mut buf[22..]),
+            Source::Client => pair.receive(&local, &mut buf[..65536]),
         };
         let (n, from) = match packet {
             Ok(p) => p,
-            Err(e) if transient(&e) => continue,
+            Err(e) if transient(&e) => {
+                burst = Burst::default();
+                continue;
+            }
             Err(e) => return Err(e),
         };
-        if source.is_some() {
+        #[cfg(feature = "udp-profile")]
+        let read_at = pair.read_at.take().unwrap_or_else(Instant::now);
+        if policy.udp_burst {
+            burst.received(source);
+        }
+        if source != Source::Client {
             let Some(client) = state.recipient(from) else {
                 continue;
             };
@@ -199,8 +237,12 @@ async fn run(
             buf[20..22].copy_from_slice(&from.port().to_be_bytes());
             if let Err(e) = local.send_to(&buf[start..22 + n], client).await {
                 diagnostic("response", &e);
-            } else if let Some(c) = &policy.counters {
-                c.udp_down.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                #[cfg(feature = "udp-profile")]
+                samples.record(read_at, true, false);
+                if let Some(c) = &policy.counters {
+                    c.udp_down.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             continue;
         }
@@ -241,7 +283,14 @@ async fn run(
         let mut sent = false;
         if (policy.quic_pair || policy.quic_auto) && selected {
             if let Some(second) = pair.schedule(&local, from, dest, &buf[..n], start, policy.quic_pair).await? {
-                if let Ok(bytes) = up.send_to(second, dest).await {
+                let result = up.send_to(second, dest).await;
+                #[cfg(feature = "udp-profile")]
+                if let Some(started) = pair.read_at.take() {
+                    if result.is_ok() {
+                        samples.record(started, false, true);
+                    }
+                }
+                if let Ok(bytes) = result {
                     sent = true;
                     if let Some(c) = &policy.counters {
                         c.udp_up.fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
@@ -251,6 +300,8 @@ async fn run(
         }
         match up.send_to(&buf[start..n], dest).await {
             Ok(bytes) => {
+                #[cfg(feature = "udp-profile")]
+                samples.record(read_at, false, false);
                 sent = true;
                 if let Some(c) = &policy.counters {
                     c.udp_up.fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
@@ -268,6 +319,20 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn burst_yields_after_eight_and_resets_on_direction_change() {
+        let mut b = Burst::default();
+        for n in 1..=8 {
+            b.received(Source::Client);
+            assert_eq!(b.next().is_some(), (2..8).contains(&n));
+        }
+        b.received(Source::V4);
+        b.received(Source::V4);
+        assert!(b.next() == Some(Source::V4));
+        b.received(Source::V6);
+        assert!(b.next().is_none());
+    }
+
     #[test]
     fn headers_and_blocks() {
         let policy = Policy::parse("192.0.2.1\ndeny.test").unwrap();

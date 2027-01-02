@@ -51,6 +51,10 @@ impl Settings {
                 policy = policy.adaptive_connect();
                 Split::default()
             }
+            Plan::AutoUdp => {
+                policy = policy.adaptive_udp();
+                Split::default()
+            }
             Plan::AutoQuic => {
                 policy = policy.adaptive_quic();
                 Split::default()

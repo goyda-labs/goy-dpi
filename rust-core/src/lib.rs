@@ -19,6 +19,8 @@ mod tcp;
 mod torst;
 mod race;
 mod udp;
+#[cfg(feature = "udp-profile")]
+mod udp_profile;
 mod quic;
 use auto::{Mode, Selector};
 mod lists;
@@ -74,6 +76,7 @@ pub struct Policy {
     denied_ips: Arc<HashSet<IpAddr>>,
     quic_pair: bool,
     quic_auto: bool,
+    udp_burst: bool,
     routes: Option<Arc<connect::Routes>>,
     race: bool,
     lists: Option<Arc<lists::Lists>>,
@@ -110,6 +113,12 @@ impl Policy {
     pub fn adaptive_connect(mut self) -> Self {
         self.routes = Some(Arc::new(connect::Routes::default()));
         self.adaptive()
+    }
+
+    /// Drain short bursts without waiting to assemble a batch.
+    pub fn adaptive_udp(mut self) -> Self {
+        self.udp_burst = true;
+        self.adaptive_quic()
     }
 
     pub fn adaptive(mut self) -> Self {

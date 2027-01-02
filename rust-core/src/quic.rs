@@ -51,6 +51,8 @@ fn varint(fields: &mut &[u8]) -> Option<usize> {
 
 #[derive(Default)]
 pub(super) struct Pair {
+    #[cfg(feature = "udp-profile")]
+    pub read_at: Option<Instant>,
     seen: Vec<(SocketAddr, Vec<u8>)>,
     buffer: Vec<u8>,
     queued: Option<(usize, SocketAddr)>,
@@ -112,6 +114,8 @@ impl Pair {
 
         match second {
             Ok((n, src)) => {
+                #[cfg(feature = "udp-profile")]
+                { self.read_at = Some(Instant::now()); }
                 let d = &self.buffer[..n];
                 if on_time
                     && src == from
@@ -195,6 +199,32 @@ mod tests {
             assert_eq!(second, matching.then_some(next.as_slice()));
             assert_eq!(pair.has_queued(), !matching);
         }
+    }
+
+    #[tokio::test]
+    async fn full_table_does_not_consume_the_next_datagram() {
+        let local = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = other.local_addr().unwrap();
+        let mut d = vec![0u8; 1200];
+        d[0] = 0xc0;
+        d[4] = 1;
+        d[5] = 8;
+        d[16] = 0x44;
+        d[17] = 0x9e;
+        let mut pair = Pair::default();
+        for cid in 1..=65 {
+            d[6] = cid;
+            other.send_to(&d, local.local_addr().unwrap()).await.unwrap();
+            let mut probe = [0; 1200];
+            local.peek_from(&mut probe).await.unwrap();
+            let next = pair.schedule(&local, addr, addr, &d, 0, false).await.unwrap();
+            assert_eq!(next.is_some(), cid <= 64);
+        }
+        let mut buffer = [0; 1200];
+        assert_eq!(pair.receive(&local, &mut buffer).unwrap(), (1200, addr));
+        assert_eq!(buffer.as_slice(), d);
+        assert_eq!(pair.seen.len(), 64);
     }
 
     #[test]
