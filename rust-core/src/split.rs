@@ -123,6 +123,7 @@ impl FromStr for Split {
             "http:host-order" => return Ok(Self::http(crate::http::Plan::HostOrder)),
             "http:pace-head" => return Ok(Self::http(crate::http::Plan::PaceHead)),
             "http:explicit-accept" => return Ok(Self::http(crate::http::Plan::ExplicitAccept)),
+            "http:escape-path" => return Ok(Self::http(crate::http::Plan::EscapePath)),
             "http:absolute-target" => return Ok(Self::http(crate::http::Plan::AbsoluteTarget)),
             "http:target-escape-case" => return Ok(Self::http(crate::http::Plan::TargetEscapeCase)),
             "http:host-space" => return Ok(Self::http(crate::http::Plan::HostSpace)),
@@ -190,6 +191,21 @@ impl Split {
         use crate::http::Plan;
         match self.1 {
             Some(Marker::Http(Plan::AbsoluteTarget)) => Self::absolute_http(data, at),
+            Some(Marker::Http(Plan::EscapePath)) => {
+                let first = data.iter().position(|&b| b == b' ')? + 2;
+                let octet = data[first];
+                let end = data.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+                if !octet.is_ascii_alphanumeric() || end + 2 > 8192 {
+                    return None;
+                }
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                let escape = [b'%', HEX[(octet >> 4) as usize], HEX[(octet & 15) as usize]];
+                let mut wire = Vec::with_capacity(data.len() + 2);
+                wire.extend_from_slice(&data[..first]);
+                wire.extend_from_slice(&escape);
+                wire.extend_from_slice(&data[first + 1..]);
+                Some(wire)
+            }
             Some(Marker::Http(Plan::ExplicitAccept)) => {
                 const HEADER: &[u8] = b"Accept: */*\r\n";
                 let end = data.windows(4).position(|w| w == b"\r\n\r\n")? + 2;
@@ -288,7 +304,7 @@ impl Split {
                 }
                 Some(changed)
             }
-            Some(Marker::Http(Plan::AbsoluteTarget | Plan::ExplicitAccept)) => Some(false),
+            Some(Marker::Http(Plan::AbsoluteTarget | Plan::EscapePath | Plan::ExplicitAccept)) => Some(false),
             Some(Marker::Http(Plan::Direct)) => Some(true),
             _ => None,
         }

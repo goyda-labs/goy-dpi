@@ -16,6 +16,7 @@ PATH = REQUEST.replace(b"GET / ", b"GET /p%2f%aB?q=%3a%gg ")
 ESCAPED = PATH.replace(b"%2f%aB?q=%3a", b"%2F%AB?q=%3A")
 ABSOLUTE = REQUEST.replace(b"GET / ", b"GET http://local.example/ ")
 ACCEPT = REQUEST.replace(b"\r\n\r\n", b"\r\nAccept: */*\r\n\r\n")
+ENCODED_PATH = PATH.replace(b"GET /p", b"GET /%70")
 LOWER = REQUEST.replace(b"Host:", b"host:", 1)
 
 
@@ -132,6 +133,31 @@ def exercise(exe):
                         exchange(REQUEST, ACCEPT)
                         exchange(REQUEST, ACCEPT)
                 print("PASS target-escape-case concurrent resets, effective success", applied)
+            for success in (False, True):
+                with proxy(exe, "auto-hybrid") as port:
+                    for expected in (REQUEST, LOWER, REQUEST, REQUEST, ORDER, SPACE, REQUEST):
+                        exchange(REQUEST, expected, True)
+                    exchange(REQUEST, REQUEST, paced=True)
+                    with ExitStack() as stack:
+                        resets = [stack.enter_context(pending(REQUEST, REQUEST, paced=True))
+                                  for _ in range(4)]
+                        late_client, late_peer = resets.pop()
+                        for _, peer in resets:
+                            reset_peer(peer)
+                        for client, _ in resets:
+                            wait_close(client, True)
+                        if success:
+                            reply_ok(late_client, late_peer)
+                            late_peer.close()
+                            wait_close(late_client)
+                        else:
+                            exchange(REQUEST, ACCEPT)
+                            reset_peer(late_peer)
+                            wait_close(late_client, True)
+                            exchange(REQUEST, ACCEPT)
+                    if success:
+                        exchange(REQUEST, REQUEST, paced=True)
+                print("PASS pace-head concurrent resets, late success", success)
             existing = ACCEPT.replace(b"Accept: */*", b"aCCePt: text/plain")
             for applied in (False, True):
                 with proxy(exe, "auto-hybrid") as port:
@@ -151,12 +177,17 @@ def exercise(exe):
                         reply_ok(*success)
                         success[1].close()
                         wait_close(success[0])
-                    expected = ACCEPT if applied else ABSOLUTE
-                    exchange(REQUEST, expected)
-                    exchange(REQUEST, expected)
+                    if applied:
+                        exchange(REQUEST, ACCEPT)
+                        exchange(REQUEST, ACCEPT)
+                    else:
+                        exchange(PATH, ENCODED_PATH)
+                        exchange(PATH, ENCODED_PATH)
+                        exchange(PATH, ENCODED_PATH, True)
+                        exchange(REQUEST, ABSOLUTE)
                 print("PASS explicit-accept concurrent resets, effective success", applied)
             with proxy(exe, "auto-hybrid") as port:
-                for expected in (REQUEST, LOWER, REQUEST, REQUEST, ORDER, SPACE, REQUEST, REQUEST, ACCEPT):
+                for expected in (REQUEST, LOWER, REQUEST, REQUEST, ORDER, SPACE, REQUEST, REQUEST, ACCEPT, REQUEST):
                     exchange(REQUEST, expected, True)
                 exchange(REQUEST, ABSOLUTE)
                 with ExitStack() as stack:
@@ -178,7 +209,7 @@ def exercise(exe):
             print("SKIP HTTP auto requires permission to bind port 80")
         for plan in ("http:lower-host", "http:split-host", "http:split-method",
                      "http:host-order", "http:host-space", "http:target-escape-case", "http:pace-head", "http:explicit-accept",
-                     "http:absolute-target"):
+                     "http:escape-path", "http:absolute-target"):
             with proxy(exe, plan) as port:
                 expected = {"http:lower-host": LOWER, "http:host-order": ORDER,
                             "http:host-space": SPACE, "http:absolute-target": ABSOLUTE,
@@ -191,6 +222,11 @@ def exercise(exe):
                 if plan == "http:target-escape-case":
                     exchange(PATH + REQUEST, ESCAPED + REQUEST)
                     exchange(ESCAPED, ESCAPED)
+                if plan == "http:escape-path":
+                    exchange(PATH + REQUEST, ENCODED_PATH + REQUEST)
+                    for path in (b"/?q=a", b"/%61", b"//a", b"/-a"):
+                        request = REQUEST.replace(b"GET / ", b"GET " + path + b" ")
+                        exchange(request, request)
                 if plan == "http:absolute-target":
                     exchange(REQUEST + REQUEST, ABSOLUTE + REQUEST)
                     for authority in (b"[::1]:8080", b"example.org:8080", b"[bad]", b"a.test:0"):
@@ -209,7 +245,7 @@ def exercise(exe):
                     exchange(under_limit, under_limit)
                 duplicate = REQUEST.replace(b"X-Test:", b"Host:")
                 exchange(duplicate, duplicate)
-        print("PASS nine fixed HTTP modes and ambiguous Host")
+        print("PASS ten fixed HTTP modes and ambiguous Host")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ const MODES: &[(&str, &str)] = &[
     ("http:host-order", "http:host-order"),
     ("http:pace-head", "http:pace-head"),
     ("http:explicit-accept", "http:explicit-accept"),
+    ("http:escape-path", "http:escape-path"),
     ("http:absolute-target", "http:absolute-target"),
     ("http:target-escape-case", "http:target-escape-case"),
     ("http:host-space", "http:host-space"),

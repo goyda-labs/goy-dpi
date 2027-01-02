@@ -16,6 +16,7 @@ pub(crate) enum Plan {
     TargetEscapeCase,
     PaceHead,
     ExplicitAccept,
+    EscapePath,
     AbsoluteTarget,
 }
 
@@ -31,6 +32,7 @@ impl Plan {
             Self::TargetEscapeCase => "http:target-escape-case",
             Self::PaceHead => "http:pace-head",
             Self::ExplicitAccept => "http:explicit-accept",
+            Self::EscapePath => "http:escape-path",
             Self::AbsoluteTarget => "http:absolute-target",
         }
     }
@@ -82,7 +84,7 @@ impl Plan {
                 }
                 let leading = raw.len() - raw.trim_start_matches([' ', '\t']).len();
                 host = Some(match self {
-                    Self::Direct | Self::LowerHost | Self::HostOrder | Self::HostSpace | Self::TargetEscapeCase | Self::ExplicitAccept | Self::AbsoluteTarget => offset,
+                    Self::Direct | Self::LowerHost | Self::HostOrder | Self::HostSpace | Self::TargetEscapeCase | Self::ExplicitAccept | Self::EscapePath | Self::AbsoluteTarget => offset,
                     Self::SplitMethod => 1,
                     Self::PaceHead => request.len() + 2,
                     Self::SplitHost => offset + 5 + leading + value.len() / 2,
@@ -194,7 +196,8 @@ impl Cache {
                 Plan::HostSpace => Plan::TargetEscapeCase,
                 Plan::TargetEscapeCase => Plan::PaceHead,
                 Plan::PaceHead => Plan::ExplicitAccept,
-                Plan::ExplicitAccept => Plan::AbsoluteTarget,
+                Plan::ExplicitAccept => Plan::EscapePath,
+                Plan::EscapePath => Plan::AbsoluteTarget,
                 Plan::AbsoluteTarget => Plan::Direct,
             };
             table.choice(plan, now + TTL)
@@ -275,6 +278,7 @@ mod tests {
             Plan::TargetEscapeCase,
             Plan::PaceHead,
             Plan::ExplicitAccept,
+            Plan::EscapePath,
             Plan::AbsoluteTarget,
             Plan::Direct,
         ] {
