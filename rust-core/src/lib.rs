@@ -80,6 +80,9 @@ pub struct Policy {
     routes: Option<Arc<connect::Routes>>,
     dual: bool,
     udp_dns: bool,
+    udp_fair: bool,
+    #[cfg(test)]
+    test_udp_ip: Option<Arc<std::sync::Mutex<IpAddr>>>,
     race: bool,
     lists: Option<Arc<lists::Lists>>,
     selector: Option<Arc<Selector>>,
@@ -131,6 +134,7 @@ impl Policy {
 
     /// Select TCP routes and UDP scheduling independently by protocol.
     pub fn adaptive_hybrid(mut self) -> Self {
+        self.udp_fair = true;
         self.udp_dns = true;
         self.udp_burst = true;
         self.quic_auto = true;

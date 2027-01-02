@@ -39,6 +39,11 @@ fn address(buf: &[u8], policy: &Policy) -> Option<(SocketAddr, usize, bool)> {
             if policy.blocked(&host).ok()? {
                 return None;
             }
+            #[cfg(test)]
+            let host = match (&policy.test_udp_ip, host.as_str()) {
+                (Some(ip), "rotate.test") => ip.lock().unwrap().to_string(),
+                _ => host,
+            };
             let addr = (host.as_str(), get_port(end)?)
                 .to_socket_addrs()
                 .ok()?
@@ -181,14 +186,21 @@ enum Source { Client, V4, V6 }
 struct Burst {
     last: Option<Source>,
     consecutive: u8,
+    mixed: u8,
 }
 
 impl Burst {
     fn next(&self) -> Option<Source> {
-        self.last.filter(|_| (2..8).contains(&self.consecutive))
+        // Return to the readiness selector sooner while directions alternate.
+        self.last.filter(|_| self.mixed == 0 && (2..8).contains(&self.consecutive))
     }
 
-    fn received(&mut self, source: Source) {
+    fn received(&mut self, source: Source, fair: bool) {
+        self.mixed = if fair && self.last.is_some_and(|last| last != source) {
+            8
+        } else {
+            self.mixed.saturating_sub(1)
+        };
         self.consecutive = if self.last == Some(source) && self.consecutive < 8 {
             self.consecutive + 1
         } else {
@@ -252,7 +264,7 @@ async fn run(
         #[cfg(feature = "udp-profile")]
         let read_at = pair.read_at.take().unwrap_or_else(Instant::now);
         if policy.udp_burst {
-            burst.received(source);
+            burst.received(source, policy.udp_fair);
         }
         if source != Source::Client {
             let Some(client) = state.recipient(from) else {
@@ -368,16 +380,85 @@ async fn run(
 mod tests {
     use super::*;
     #[test]
+    fn hybrid_returns_to_bulk_after_mixed_traffic() {
+        let mut b = Burst::default();
+        b.received(Source::Client, true);
+        for src in [Source::V4, Source::V6, Source::Client] {
+            b.received(src, true);
+            b.received(src, true);
+            assert!(b.next().is_none());
+        }
+        for _ in 0..8 {
+            b.received(Source::Client, true);
+        }
+        assert!(b.next() == Some(Source::Client));
+    }
+
+    #[tokio::test]
+    async fn hybrid_rotates_one_name_and_relays_late_reply() {
+        use tokio::{net::TcpListener, time::{sleep, timeout}};
+        timeout(Duration::from_secs(8), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let control = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+            let tcp = listener.accept().await.unwrap().0;
+            let bind = || UdpSocket::bind("127.0.0.1:0");
+            let local = bind().await.unwrap();
+            let relay = local.local_addr().unwrap();
+            let client = bind().await.unwrap();
+            let a = bind().await.unwrap();
+            let addr = a.local_addr().unwrap();
+            let b = UdpSocket::bind(("::1", addr.port())).await.unwrap();
+            let ip = Arc::new(std::sync::Mutex::new(addr.ip()));
+            let mut policy = Policy::default().adaptive_hybrid();
+            policy.test_udp_ip = Some(ip.clone());
+            let task = tokio::spawn(run(tcp, Arc::new(policy), 0, local, bind().await.unwrap()));
+            let mut packet = b"\0\0\0\x03\x0brotate.test".to_vec();
+            packet.extend(addr.port().to_be_bytes());
+            let mut buf = [0; 64];
+            let mut late = None;
+            for (i, peer) in [&a, &a, &a, &b, &b, &b, &a].into_iter().enumerate() {
+                if i == 2 || i == 5 {
+                    *ip.lock().unwrap() = if i == 2 { b.local_addr().unwrap().ip() } else { addr.ip() };
+                }
+                if i == 3 || i == 6 {
+                    sleep(Duration::from_millis(1100)).await;
+                }
+                packet.push(i as u8);
+                client.send_to(&packet, relay).await.unwrap();
+                packet.pop();
+                let (n, src) = peer.recv_from(&mut buf).await.unwrap();
+                assert_eq!(&buf[..n], &[i as u8]);
+                if i == 2 {
+                    late = Some(src);
+                    continue;
+                }
+                if i == 3 {
+                    a.send_to(&[2], late.unwrap()).await.unwrap();
+                    let n = client.recv(&mut buf).await.unwrap();
+                    assert_eq!(&buf[3..8], &[1,127,0,0,1]);
+                    assert_eq!(buf[n-1], 2);
+                }
+                peer.send_to(&[i as u8], src).await.unwrap();
+                let n = client.recv(&mut buf).await.unwrap();
+                assert_eq!(buf[3], if peer.local_addr().unwrap().is_ipv4() { 1 } else { 4 });
+                assert_eq!(buf[n-1], i as u8);
+            }
+            drop(control);
+            task.await.unwrap().unwrap();
+        }).await.unwrap();
+    }
+
+    #[test]
     fn burst_yields_after_eight_and_resets_on_direction_change() {
         let mut b = Burst::default();
         for n in 1..=8 {
-            b.received(Source::Client);
+            b.received(Source::Client, false);
             assert_eq!(b.next().is_some(), (2..8).contains(&n));
         }
-        b.received(Source::V4);
-        b.received(Source::V4);
+        b.received(Source::V4, false);
+        b.received(Source::V4, false);
         assert!(b.next() == Some(Source::V4));
-        b.received(Source::V6);
+        b.received(Source::V6, false);
         assert!(b.next().is_none());
     }
 
