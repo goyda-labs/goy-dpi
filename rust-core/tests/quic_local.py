@@ -23,11 +23,16 @@ async def echo(reader, writer):
 
 
 @contextlib.asynccontextmanager
-async def tunnel(port, cert, version, large):
+async def tunnel(port, cert, version, large, losses=None):
     sent, received = [], []
 
     class Server(QuicServer):
         def datagram_received(self, data, addr):
+            if losses is not None:
+                losses[0] += 1
+                if losses[0] % 41 == 1:
+                    losses[1] += 1
+                    return
             if len(received)<2:
                 received.append(bytes(data))
             super().datagram_received(data, addr)
@@ -182,6 +187,18 @@ async def run(exe, folder):
                         if large and pair is True:
                             assert reverse
                         print(f"PASS {version.name} pair={pair} large={large} reordered={reverse}, 1 MiB echo, handshake={ms:.2f}ms")
+            if pair == "auto" and "--loss" in sys.argv:
+                async def recover(version, large):
+                    losses = [0, 0]
+                    async with tunnel(port, cert, version, large, losses) as (r, w, _, _, ms):
+                        w.write(DATA)
+                        w.write_eof()
+                        assert await r.read() == DATA
+                        assert losses[1] > 1
+                        print(f"PASS loss {version.name} large={large} dropped={losses[1]}/{losses[0]} "
+                              f"handshake={ms:.2f}ms, 1 MiB echo", flush=True)
+                await asyncio.gather(*(recover(v, large) for v in (Version.VERSION_1, Version.VERSION_2)
+                                       for large in (False, True)))
             await singleton(port,pair)
             if "--load" in sys.argv:
                 await load(proxy.pid,port,cert,pair)

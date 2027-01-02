@@ -47,6 +47,10 @@ impl Settings {
                 policy = policy.adaptive_chain(stages)?;
                 Split::default()
             }
+            Plan::AutoConnect => {
+                policy = policy.adaptive_connect();
+                Split::default()
+            }
             Plan::AutoQuic => {
                 policy = policy.adaptive_quic();
                 Split::default()

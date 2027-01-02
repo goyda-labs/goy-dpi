@@ -72,6 +72,7 @@ const MODES: &[(&str, &str)] = &[
     ("auto-chain:torst=3+s,reset=8+s", "auto-chain:torst=3+s,reset=8+s"),
     ("auto", "auto"),
     ("auto-quic", "auto-quic"),
+    ("auto-connect", "auto-connect"),
     ("packet", "packet"),
     ("packet-sni", "packet-sni"),
     ("auto-packet-race", "auto-packet-race"),

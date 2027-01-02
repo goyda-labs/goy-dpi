@@ -23,6 +23,7 @@ pub enum Plan {
     Stream(Split),
     Auto,
     AutoQuic,
+    AutoConnect,
     Packet,
     PacketSni,
     AutoPacket,
@@ -87,6 +88,7 @@ impl FromStr for Plan {
             }
             "auto" => Self::Auto,
             "auto-quic" => Self::AutoQuic,
+            "auto-connect" => Self::AutoConnect,
             "packet" => Self::Packet,
             "packet-sni" => Self::PacketSni,
             "auto-packet-race" => Self::AutoPacketRace,

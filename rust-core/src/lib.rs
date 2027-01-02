@@ -7,6 +7,7 @@ pub mod capabilities;
 pub mod catalog;
 pub mod catalog_store;
 mod config;
+mod connect;
 pub mod profile_store;
 pub use config::{Plan, ServeConfig, Trigger};
 #[cfg(feature = "tcp-profile")]
@@ -73,6 +74,7 @@ pub struct Policy {
     denied_ips: Arc<HashSet<IpAddr>>,
     quic_pair: bool,
     quic_auto: bool,
+    routes: Option<Arc<connect::Routes>>,
     race: bool,
     lists: Option<Arc<lists::Lists>>,
     selector: Option<Arc<Selector>>,
@@ -101,6 +103,12 @@ impl Policy {
     /// Use a matching pair already queued at the relay, without waiting for one.
     pub fn adaptive_quic(mut self) -> Self {
         self.quic_auto = true;
+        self.adaptive()
+    }
+
+    /// Learn TCP fallback addresses independently of TLS and HTTP results.
+    pub fn adaptive_connect(mut self) -> Self {
+        self.routes = Some(Arc::new(connect::Routes::default()));
         self.adaptive()
     }
 
@@ -373,7 +381,7 @@ async fn relay(
                 return udp::associate(client, &host, port, Arc::clone(session)).await;
             }
         };
-    let addrs = if let Some(test) = &probe {
+    let mut addrs = if let Some(test) = &probe {
         if host != test.host || port != 443 {
             return reply(&mut client, 2, None).await;
         }
@@ -387,6 +395,14 @@ async fn relay(
             }
         }
     };
+    let route = policy.routes.as_ref().filter(|_| probe.is_none() && addrs.len() > 1)
+        .map(|routes| {
+            let key = format!("{host}:{port}");
+            let started = std::time::Instant::now();
+            routes.order(&key, addrs.as_mut_slice());
+            (routes, key, started)
+        });
+    let mut failed_connect = false;
     let mut status = 4;
     for addr in addrs {
         let ip = addr.ip().to_canonical();
@@ -407,14 +423,21 @@ async fn relay(
         let mut upstream = match timeout(Duration::from_secs(4), AsyncTcp::connect(addr)).await {
             Ok(Ok(s)) => s,
             Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                failed_connect = true;
                 status = 5;
                 continue;
             }
             _ => {
+                failed_connect = true;
                 status = 4;
                 continue;
             }
         };
+        if failed_connect {
+            if let Some((routes, key, started)) = &route {
+                routes.remember(key.clone(), addr, *started);
+            }
+        }
         let connect_time = connect_started.map(|t| t.elapsed()).unwrap_or_default();
         let selected = policy
             .lists
