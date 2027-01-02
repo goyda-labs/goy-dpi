@@ -47,6 +47,10 @@ impl Settings {
                 policy = policy.adaptive_chain(stages)?;
                 Split::default()
             }
+            Plan::AutoDual => {
+                policy = policy.adaptive_dual();
+                Split::default()
+            }
             Plan::AutoConnect => {
                 policy = policy.adaptive_connect();
                 Split::default()

@@ -78,6 +78,7 @@ pub struct Policy {
     quic_auto: bool,
     udp_burst: bool,
     routes: Option<Arc<connect::Routes>>,
+    dual: bool,
     race: bool,
     lists: Option<Arc<lists::Lists>>,
     selector: Option<Arc<Selector>>,
@@ -119,6 +120,12 @@ impl Policy {
     pub fn adaptive_udp(mut self) -> Self {
         self.udp_burst = true;
         self.adaptive_quic()
+    }
+
+    /// Stagger one IPv4/IPv6 pair before sending any application data.
+    pub fn adaptive_dual(mut self) -> Self {
+        self.dual = true;
+        self.adaptive_connect()
     }
 
     pub fn adaptive(mut self) -> Self {
@@ -413,12 +420,15 @@ async fn relay(
         });
     let mut failed_connect = false;
     let mut status = 4;
-    for addr in addrs {
+    let allowed = |addr: SocketAddr| -> io::Result<bool> {
         let ip = addr.ip().to_canonical();
-        if policy.blocked(&ip.to_string())?
-            || ip.is_unspecified()
-            || (ip.is_loopback() && port == client.local_addr()?.port())
-        {
+        Ok(!policy.blocked(&ip.to_string())? && !ip.is_unspecified()
+            && !(ip.is_loopback() && port == client.local_addr()?.port()))
+    };
+    let mut dual = policy.dual && route.is_some() && policy.disorder.is_none();
+    while let Some(addr) = addrs.next() {
+        let ip = addr.ip().to_canonical();
+        if !allowed(addr)? {
             status = 2;
             continue;
         }
@@ -428,9 +438,29 @@ async fn relay(
             status = 8;
             continue;
         }
+        let mut alternate = None;
+        if dual {
+            dual = false;
+            let remaining = addrs.as_mut_slice();
+            for i in 0..remaining.len() {
+                let other = remaining[i];
+                if other.ip().to_canonical().is_ipv4() != ip.is_ipv4() && allowed(other)? {
+                    remaining[..=i].rotate_right(1);
+                    alternate = addrs.next();
+                    break;
+                }
+            }
+        }
         let connect_started = policy.selector.as_ref().map(|_| std::time::Instant::now());
-        let mut upstream = match timeout(Duration::from_secs(4), AsyncTcp::connect(addr)).await {
-            Ok(Ok(s)) => s,
+        let attempt = async {
+            match alternate {
+                Some(other) => connect::stagger(AsyncTcp::connect(addr), AsyncTcp::connect(other),
+                    Duration::from_millis(250)).await.map(|(s, second)| (s, if second { other } else { addr })),
+                None => AsyncTcp::connect(addr).await.map(|s| (s, addr)),
+            }
+        };
+        let (mut upstream, winner) = match timeout(Duration::from_secs(4), attempt).await {
+            Ok(Ok(result)) => result,
             Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => {
                 failed_connect = true;
                 status = 5;
@@ -442,6 +472,9 @@ async fn relay(
                 continue;
             }
         };
+        failed_connect |= winner != addr;
+        let addr = winner;
+        let ip = addr.ip().to_canonical();
         if failed_connect {
             if let Some((routes, key, started)) = &route {
                 routes.remember(key.clone(), addr, *started);

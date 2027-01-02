@@ -6,7 +6,7 @@ from contextlib import ExitStack
 from throughput import proxy, receive
 
 
-def exercise(exe):
+def exercise(exe, mode):
     with ExitStack() as stack:
         def bind(family, port):
             s = stack.enter_context(socket.socket(family))
@@ -39,7 +39,7 @@ def exercise(exe):
                     assert not peer.recv(1)
                 return ready[0]
 
-        with proxy(exe, "auto-connect") as port:
+        with proxy(exe, mode) as port:
             primary = exchange(port)
             listeners.remove(primary)
             secondary = listeners[0]
@@ -54,8 +54,9 @@ def exercise(exe):
             listeners.remove(secondary)
             secondary.close()
             assert exchange(port) == restored
-            print("PASS dual-stack fallback, cached preference and recovery", family.name)
+            print(mode, "PASS dual-stack fallback, cached preference and recovery", family.name)
 
 
 if __name__ == "__main__":
-    exercise(sys.argv[1])
+    for mode in ("auto-connect", "auto-dual"):
+        exercise(sys.argv[1], mode)
