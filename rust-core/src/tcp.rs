@@ -139,6 +139,13 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                         timeout(idle, dst.write_all(&wire)).await??;
                     } else if http_edit.is_some() {
                         timeout(idle, dst.write_all(&buf[..n])).await??;
+                    } else if let Some(pause) = split.http_head_pause() {
+                        timeout(idle, async {
+                            dst.write_all(&buf[..at]).await?;
+                            dst.flush().await?;
+                            tokio::time::sleep(pause).await;
+                            dst.write_all(&buf[at..n]).await
+                        }).await??;
                     } else if let Some(records) = split.records(&buf[..n], at) {
                         timeout(idle, dst.write_all(&records)).await??;
                         if let Some(prefix) = observe.as_deref_mut() {
@@ -449,16 +456,25 @@ mod tests {
     #[tokio::test]
     async fn http_plans_preserve_body_and_split_at_exact_offsets() {
         let request = b"HEAD / HTTP/1.1\r\nHost: example.org\r\n\r\nHost: keep";
-        for (name, cut) in [("http:split-method", Some(1)), ("http:split-host", Some(28)), ("http:lower-host", None)] {
+        for (name, cut) in [
+            ("http:split-method", Some(1)),
+            ("http:split-host", Some(28)),
+            ("http:pace-head", Some(b"HEAD / HTTP/1.1\r\n".len())),
+            ("http:lower-host", None),
+        ] {
             let split: Split = name.parse().unwrap();
             assert_eq!(split.to_string(), name);
             let mut sync = Capture::default();
             split.forward(&mut request.as_slice(), &mut sync).unwrap();
             let mut out = Capture::default();
             let mut prefix = Prefix::default();
+            let start = Instant::now();
             pump(request.as_slice(), &mut out, &split, Some(&mut prefix), None,
                 Duration::from_secs(2), |_, _| 65536).await.unwrap();
-            assert!(prefix.http_request && !prefix.sni);
+            assert!(prefix.http_request && prefix.http_effective && !prefix.sni);
+            if let Some(pause) = split.http_head_pause() {
+                assert!(start.elapsed() >= pause);
+            }
             assert_eq!(out.0, sync.0);
             if let Some(at) = cut {
                 assert_eq!(out.0, [&request[..at], &request[at..]]);

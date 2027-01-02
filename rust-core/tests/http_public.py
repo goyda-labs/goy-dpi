@@ -33,7 +33,7 @@ def check(target):
         return f"{host}: {type(exc).__name__}"
 
 if __name__ == "__main__":
-    for plan in ("direct", "http:absolute-target", "http:explicit-accept"):
+    for plan in ("direct", "http:absolute-target", "http:explicit-accept", "http:pace-head"):
         with proxy(sys.argv[1], plan) as port, ThreadPoolExecutor(6) as pool:
             for report in pool.map(check, TARGETS):
                 print(plan, report, flush=True)

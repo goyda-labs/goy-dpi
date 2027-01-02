@@ -14,6 +14,7 @@ pub(crate) enum Plan {
     HostOrder,
     HostSpace,
     TargetEscapeCase,
+    PaceHead,
     ExplicitAccept,
     AbsoluteTarget,
 }
@@ -28,6 +29,7 @@ impl Plan {
             Self::HostOrder => "http:host-order",
             Self::HostSpace => "http:host-space",
             Self::TargetEscapeCase => "http:target-escape-case",
+            Self::PaceHead => "http:pace-head",
             Self::ExplicitAccept => "http:explicit-accept",
             Self::AbsoluteTarget => "http:absolute-target",
         }
@@ -82,6 +84,7 @@ impl Plan {
                 host = Some(match self {
                     Self::Direct | Self::LowerHost | Self::HostOrder | Self::HostSpace | Self::TargetEscapeCase | Self::ExplicitAccept | Self::AbsoluteTarget => offset,
                     Self::SplitMethod => 1,
+                    Self::PaceHead => request.len() + 2,
                     Self::SplitHost => offset + 5 + leading + value.len() / 2,
                 });
             }
@@ -90,6 +93,8 @@ impl Plan {
         Ok(host)
     }
 }
+
+pub(crate) const HEAD_PAUSE: Duration = Duration::from_millis(5);
 
 const TTL: Duration = Duration::from_secs(900);
 
@@ -187,7 +192,8 @@ impl Cache {
                 Plan::SplitMethod => Plan::HostOrder,
                 Plan::HostOrder => Plan::HostSpace,
                 Plan::HostSpace => Plan::TargetEscapeCase,
-                Plan::TargetEscapeCase => Plan::ExplicitAccept,
+                Plan::TargetEscapeCase => Plan::PaceHead,
+                Plan::PaceHead => Plan::ExplicitAccept,
                 Plan::ExplicitAccept => Plan::AbsoluteTarget,
                 Plan::AbsoluteTarget => Plan::Direct,
             };
@@ -267,6 +273,7 @@ mod tests {
             Plan::HostOrder,
             Plan::HostSpace,
             Plan::TargetEscapeCase,
+            Plan::PaceHead,
             Plan::ExplicitAccept,
             Plan::AbsoluteTarget,
             Plan::Direct,

@@ -30,7 +30,7 @@ def exercise(exe):
         listener.settimeout(4)
 
         @contextmanager
-        def pending(request, expected):
+        def pending(request, expected, paced=False):
             with socket.create_connection(("127.0.0.1", port), timeout=4) as client:
                 client.sendall(bytes([5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1]) + dest.to_bytes(2, "big"))
                 assert receive(client, 12)[:4] == bytes([5, 0, 5, 0])
@@ -38,8 +38,11 @@ def exercise(exe):
                     peer.settimeout(4)
                     client.sendall(request[:18])
                     time.sleep(0.005)
+                    start = time.monotonic()
                     client.sendall(request[18:])
                     data = receive(peer, len(expected))
+                    if paced:
+                        assert time.monotonic() - start >= 0.004
                     assert data == expected, data
                     yield client, peer
 
@@ -59,8 +62,8 @@ def exercise(exe):
             except ConnectionResetError:
                 assert reset
 
-        def exchange(request, expected, reset=False, before_reply=None):
-            with pending(request, expected) as (client, peer):
+        def exchange(request, expected, reset=False, before_reply=None, paced=False):
+            with pending(request, expected, paced) as (client, peer):
                 if before_reply:
                     before_reply()
                 if reset:
@@ -124,11 +127,36 @@ def exercise(exe):
                     if applied:
                         exchange(PATH, ESCAPED)
                     else:
+                        exchange(REQUEST, REQUEST, paced=True)
+                        exchange(REQUEST, REQUEST, True, paced=True)
                         exchange(REQUEST, ACCEPT)
                         exchange(REQUEST, ACCEPT)
                 print("PASS target-escape-case concurrent resets, effective success", applied)
+            existing = ACCEPT.replace(b"Accept: */*", b"aCCePt: text/plain")
+            for applied in (False, True):
+                with proxy(exe, "auto-hybrid") as port:
+                    for expected in (REQUEST, LOWER, REQUEST, REQUEST, ORDER, SPACE, REQUEST, REQUEST):
+                        exchange(REQUEST, expected, True)
+                    for request, expected in ((REQUEST, ACCEPT), (existing, existing), (REQUEST, ACCEPT)):
+                        exchange(request, expected)
+                    with ExitStack() as stack:
+                        success = stack.enter_context(pending(REQUEST, ACCEPT) if applied
+                                                      else pending(existing, existing))
+                        resets = [stack.enter_context(pending(req, expected))
+                                  for req, expected in ((REQUEST, ACCEPT), (existing, existing)) * 2]
+                        for _, peer in resets:
+                            reset_peer(peer)
+                        for client, _ in resets:
+                            wait_close(client, True)
+                        reply_ok(*success)
+                        success[1].close()
+                        wait_close(success[0])
+                    expected = ACCEPT if applied else ABSOLUTE
+                    exchange(REQUEST, expected)
+                    exchange(REQUEST, expected)
+                print("PASS explicit-accept concurrent resets, effective success", applied)
             with proxy(exe, "auto-hybrid") as port:
-                for expected in (REQUEST, LOWER, REQUEST, REQUEST, ORDER, SPACE, REQUEST, ACCEPT):
+                for expected in (REQUEST, LOWER, REQUEST, REQUEST, ORDER, SPACE, REQUEST, REQUEST, ACCEPT):
                     exchange(REQUEST, expected, True)
                 exchange(REQUEST, ABSOLUTE)
                 with ExitStack() as stack:
@@ -149,13 +177,13 @@ def exercise(exe):
         else:
             print("SKIP HTTP auto requires permission to bind port 80")
         for plan in ("http:lower-host", "http:split-host", "http:split-method",
-                     "http:host-order", "http:host-space", "http:target-escape-case", "http:explicit-accept",
+                     "http:host-order", "http:host-space", "http:target-escape-case", "http:pace-head", "http:explicit-accept",
                      "http:absolute-target"):
             with proxy(exe, plan) as port:
                 expected = {"http:lower-host": LOWER, "http:host-order": ORDER,
                             "http:host-space": SPACE, "http:absolute-target": ABSOLUTE,
                             "http:explicit-accept": ACCEPT}.get(plan, REQUEST)
-                exchange(REQUEST, expected)
+                exchange(REQUEST, expected, paced=plan == "http:pace-head")
                 if plan == "http:host-order":
                     exchange(ORDER + REQUEST, REQUEST + REQUEST)
                 if plan == "http:host-space":
@@ -181,7 +209,7 @@ def exercise(exe):
                     exchange(under_limit, under_limit)
                 duplicate = REQUEST.replace(b"X-Test:", b"Host:")
                 exchange(duplicate, duplicate)
-        print("PASS eight fixed HTTP modes and ambiguous Host")
+        print("PASS nine fixed HTTP modes and ambiguous Host")
 
 
 if __name__ == "__main__":

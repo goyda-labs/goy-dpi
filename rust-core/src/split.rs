@@ -121,6 +121,7 @@ impl FromStr for Split {
             "http:lower-host" => return Ok(Self::http(crate::http::Plan::LowerHost)),
             "http:split-host" => return Ok(Self::http(crate::http::Plan::SplitHost)),
             "http:host-order" => return Ok(Self::http(crate::http::Plan::HostOrder)),
+            "http:pace-head" => return Ok(Self::http(crate::http::Plan::PaceHead)),
             "http:explicit-accept" => return Ok(Self::http(crate::http::Plan::ExplicitAccept)),
             "http:absolute-target" => return Ok(Self::http(crate::http::Plan::AbsoluteTarget)),
             "http:target-escape-case" => return Ok(Self::http(crate::http::Plan::TargetEscapeCase)),
@@ -293,6 +294,11 @@ impl Split {
         }
     }
 
+    pub(crate) fn http_head_pause(&self) -> Option<std::time::Duration> {
+        matches!(self.1, Some(Marker::Http(crate::http::Plan::PaceHead)))
+            .then_some(crate::http::HEAD_PAUSE)
+    }
+
     pub(crate) fn is_http(&self) -> bool {
         matches!(self.1, Some(Marker::Http(_)))
     }
@@ -438,6 +444,11 @@ impl Split {
                     dst.write_all(&wire)?;
                 } else if self.prepare_http(data, at).is_some() {
                     dst.write_all(data)?;
+                } else if let Some(pause) = self.http_head_pause() {
+                    dst.write_all(&data[..at])?;
+                    dst.flush()?;
+                    std::thread::sleep(pause);
+                    dst.write_all(&data[at..])?;
                 } else if let Some(records) = self.records(data, at) {
                     dst.write_all(&records)?;
                 } else {
