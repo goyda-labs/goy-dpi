@@ -6,6 +6,8 @@ pub(crate) struct Samples {
     up: Vec<u64>,
     down: Vec<u64>,
     paired: usize,
+    pub dns_queries: usize,
+    pub dns_hits: usize,
 }
 
 impl Samples {
@@ -29,11 +31,11 @@ impl Drop for Samples {
             let n = values.len();
             let percentile = |p: usize| values[(n * p).div_ceil(100) - 1];
             eprintln!(
-                "udp-profile dir={dir} n={n} p50_ns={} p95_ns={} p99_ns={} pairs={}",
+                "udp-profile dir={dir} n={n} p50_ns={} p95_ns={} p99_ns={} pairs={} dns_queries={} dns_hits={}",
                 percentile(50),
                 percentile(95),
                 percentile(99),
-                self.paired
+                self.paired, self.dns_queries, self.dns_hits
             );
         }
     }

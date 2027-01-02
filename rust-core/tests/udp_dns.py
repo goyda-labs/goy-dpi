@@ -54,5 +54,5 @@ def exercise(exe, mode):
 
 
 if __name__ == "__main__":
-    for plan in ("auto-quic", "auto-dns", "auto-dns", "auto-quic"):
+    for plan in ("auto-quic", "auto-dns", "auto-hybrid", "auto-dns", "auto-quic"):
         exercise(sys.argv[1], plan)

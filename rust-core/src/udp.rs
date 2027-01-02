@@ -89,19 +89,36 @@ impl State {
     }
 }
 
-// Only one destination per association. The policy snapshot is immutable.
-// A reply enables reuse but never extends the original one-second window.
+// Opaque UDP replies cannot identify a SOCKS name or resolution generation.
+// Require matching resolver results within the original fixed window.
 struct Resolution {
     header: Vec<u8>,
     dest: SocketAddr,
     selected: bool,
     until: Instant,
-    replied: bool,
+    verified: bool,
 }
 
 impl Resolution {
+    fn observe(entries: &mut Vec<Self>, header: &[u8], dest: SocketAddr, selected: bool, now: Instant) {
+        entries.retain(|entry| now < entry.until);
+        if let Some(entry) = entries.iter_mut().find(|e| e.header == header) {
+            entry.verified = entry.dest == dest && entry.selected == selected;
+            entry.dest = dest;
+            entry.selected = selected;
+            return;
+        }
+        if entries.len() == 8 {
+            entries.remove(0);
+        }
+        entries.push(Self {
+            header: header.to_vec(), dest, selected,
+            until: now + Duration::from_secs(1), verified: false,
+        });
+    }
+
     fn lookup(&self, packet: &[u8]) -> Option<(SocketAddr, usize, bool)> {
-        (self.replied && Instant::now() < self.until && packet.starts_with(&self.header))
+        (self.verified && Instant::now() < self.until && packet.starts_with(&self.header))
             .then_some((self.dest, self.header.len(), self.selected))
     }
 }
@@ -192,7 +209,7 @@ async fn run(
     let bind = local.local_addr()?;
     let mut v6: Option<UdpSocket> = None;
     let mut state = State::default();
-    let mut resolution: Option<Resolution> = None;
+    let mut resolutions = Vec::<Resolution>::new();
     let mut buf = vec![0; 65536 + 22];
     let mut pair = crate::quic::Pair::default();
     let mut burst = Burst::default();
@@ -241,11 +258,6 @@ async fn run(
             let Some(client) = state.recipient(from) else {
                 continue;
             };
-            if let Some(entry) = resolution.as_mut() {
-                if entry.dest == from {
-                    entry.replied = true;
-                }
-            }
             let start = match from.ip() {
                 IpAddr::V4(ip) => {
                     buf[16..20].copy_from_slice(&ip.octets());
@@ -277,10 +289,14 @@ async fn run(
         }
         let mut fresh = false;
         let parsed = if n >= 4 && buf[3] == 3 {
-            if let Some(hit) = resolution.as_ref().and_then(|entry| entry.lookup(&buf[..n])) {
+            if let Some(hit) = resolutions.iter().find_map(|entry| entry.lookup(&buf[..n])) {
+                #[cfg(feature="udp-profile")]
+                { samples.dns_hits += 1; }
                 Some(hit)
             } else {
                 // Isolate synchronous system DNS from the two I/O workers.
+                #[cfg(feature="udp-profile")]
+                { samples.dns_queries += 1; }
                 let prefix = buf[..n.min(262)].to_vec();
                 let rules = Arc::clone(&policy);
                 fresh = policy.udp_dns;
@@ -340,10 +356,7 @@ async fn run(
         }
         if sent {
             if fresh {
-                resolution = Some(Resolution {
-                    header: buf[..start].to_vec(), dest, selected,
-                    until: Instant::now() + Duration::from_secs(1), replied: false,
-                });
+                Resolution::observe(&mut resolutions, &buf[..start], dest, selected, Instant::now());
             }
             state.client = Some(from);
             state.remember(dest);
@@ -369,15 +382,32 @@ mod tests {
     }
 
     #[test]
-    fn dns_hit_requires_response_identical_header_and_live_window() {
+    fn dns_change_and_expiry_require_new_verification() {
+        let now = Instant::now();
+        let mut entries = Vec::new();
+        let a = "127.0.0.1:80".parse().unwrap();
+        let b = "127.0.0.2:80".parse().unwrap();
+        for (ms, dest, ready) in [(0,a,false), (400,b,false), (999,b,true), (1000,b,false)] {
+            Resolution::observe(&mut entries, b"name", dest, true, now + Duration::from_millis(ms));
+            assert_eq!(entries[0].verified, ready);
+        }
+        for i in 0..9 {
+            Resolution::observe(&mut entries, &[i], a, true, now + Duration::from_secs(1));
+        }
+        assert_eq!(entries.len(), 8);
+        assert_eq!(entries[0].header, [1]);
+    }
+
+    #[test]
+    fn dns_hit_requires_verification_identical_header_and_live_window() {
         let header = [0,0,0,3,1,b'x',0,80];
         let dest = "127.0.0.1:80".parse().unwrap();
         let mut entry = Resolution {
             header: header.to_vec(), dest, selected: false,
-            until: Instant::now()+Duration::from_secs(1), replied: false,
+            until: Instant::now()+Duration::from_secs(1), verified: false,
         };
         assert!(entry.lookup(&header).is_none());
-        entry.replied = true;
+        entry.verified = true;
         assert_eq!(entry.lookup(&header), Some((dest, 8, false)));
         for i in 0..header.len() {
             let mut other = header;

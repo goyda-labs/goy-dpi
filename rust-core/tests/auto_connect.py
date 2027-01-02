@@ -58,5 +58,5 @@ def exercise(exe, mode):
 
 
 if __name__ == "__main__":
-    for mode in ("auto-connect", "auto-dual"):
+    for mode in ("auto-connect", "auto-dual", "auto-hybrid"):
         exercise(sys.argv[1], mode)

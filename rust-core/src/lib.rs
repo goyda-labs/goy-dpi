@@ -129,7 +129,15 @@ impl Policy {
         self.adaptive_connect()
     }
 
-    /// Briefly reuse a responsive UDP destination for an identical SOCKS header.
+    /// Select TCP routes and UDP scheduling independently by protocol.
+    pub fn adaptive_hybrid(mut self) -> Self {
+        self.udp_dns = true;
+        self.udp_burst = true;
+        self.quic_auto = true;
+        self.adaptive_dual()
+    }
+
+    /// Briefly reuse consistent UDP resolutions for identical SOCKS headers.
     pub fn adaptive_dns(mut self) -> Self {
         self.udp_dns = true;
         self.adaptive_quic()

@@ -167,7 +167,7 @@ async def run(exe, folder):
             "-keyout", key, "-out", csr)
     openssl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-CAcreateserial",
             "-days", "1", "-extfile", ext, "-out", cert)
-    for pair in (False, True, "auto-quic", "auto-udp"):
+    for pair in (False, True, "auto-quic", "auto-udp", "auto-hybrid"):
         args=[exe,"serve","rules.txt","0",pair if isinstance(pair, str) else "auto"]+(["--quic-pair"] if pair is True else [])
         proxy=subprocess.Popen(args,stdout=subprocess.PIPE,text=True)
         try:
