@@ -11,6 +11,8 @@ pub(crate) enum Plan {
     LowerHost,
     SplitHost,
     SplitMethod,
+    HostOrder,
+    HostSpace,
 }
 
 impl Plan {
@@ -20,6 +22,8 @@ impl Plan {
             Self::LowerHost => "http:lower-host",
             Self::SplitHost => "http:split-host",
             Self::SplitMethod => "http:split-method",
+            Self::HostOrder => "http:host-order",
+            Self::HostSpace => "http:host-space",
         }
     }
 
@@ -70,7 +74,7 @@ impl Plan {
                 }
                 let leading = raw.len() - raw.trim_start_matches([' ', '\t']).len();
                 host = Some(match self {
-                    Self::Direct | Self::LowerHost => offset,
+                    Self::Direct | Self::LowerHost | Self::HostOrder | Self::HostSpace => offset,
                     Self::SplitMethod => 1,
                     Self::SplitHost => offset + 5 + leading + value.len() / 2,
                 });
@@ -174,7 +178,9 @@ impl Cache {
                 Plan::Direct => Plan::LowerHost,
                 Plan::LowerHost => Plan::SplitHost,
                 Plan::SplitHost => Plan::SplitMethod,
-                Plan::SplitMethod => Plan::Direct,
+                Plan::SplitMethod => Plan::HostOrder,
+                Plan::HostOrder => Plan::HostSpace,
+                Plan::HostSpace => Plan::Direct,
             };
             table.choice(plan, now + TTL)
         };
@@ -249,6 +255,8 @@ mod tests {
             Plan::LowerHost,
             Plan::SplitHost,
             Plan::SplitMethod,
+            Plan::HostOrder,
+            Plan::HostSpace,
             Plan::Direct,
         ] {
             let old = cache.select("h");

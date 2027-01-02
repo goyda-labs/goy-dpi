@@ -82,7 +82,7 @@ pub struct Policy {
     udp_dns: bool,
     udp_fair: bool,
     #[cfg(test)]
-    test_udp_ip: Option<Arc<std::sync::Mutex<IpAddr>>>,
+    test_udp_ip: Option<Arc<dyn Fn() -> IpAddr + Send + Sync>>,
     race: bool,
     lists: Option<Arc<lists::Lists>>,
     selector: Option<Arc<Selector>>,

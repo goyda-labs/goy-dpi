@@ -120,6 +120,8 @@ impl FromStr for Split {
             "tlsrec:mid-sld" => Some(Marker::Record(Boundary::MidSld)),
             "http:lower-host" => return Ok(Self::http(crate::http::Plan::LowerHost)),
             "http:split-host" => return Ok(Self::http(crate::http::Plan::SplitHost)),
+            "http:host-order" => return Ok(Self::http(crate::http::Plan::HostOrder)),
+            "http:host-space" => return Ok(Self::http(crate::http::Plan::HostSpace)),
             "http:split-method" => return Ok(Self::http(crate::http::Plan::SplitMethod)),
             "split:tls" => Some(Marker::Tls),
             "split:sni,mid-sni" => Some(Marker::StartMidSni),
@@ -185,6 +187,26 @@ impl Split {
         match self.1 {
             Some(Marker::Http(Plan::LowerHost)) => {
                 data[at..at + 4].make_ascii_lowercase();
+                true
+            }
+            // position() already validated a complete head and one Host.
+            Some(Marker::Http(Plan::HostOrder)) => {
+                let first = data.iter().position(|&b| b == b'\n').unwrap() + 1;
+                let end = at + data[at..].iter().position(|&b| b == b'\n').unwrap() + 1;
+                if at == first {
+                    let last = data.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 2;
+                    data[first..last].rotate_left(end - at);
+                } else {
+                    data[first..end].rotate_right(end - at);
+                }
+                true
+            }
+            Some(Marker::Http(Plan::HostSpace)) => {
+                let value = &mut data[at + 5..];
+                let end = value.iter().position(|&b| b == b'\r').unwrap();
+                let raw = &mut value[..end];
+                let leading = raw.iter().take_while(|&&b| matches!(b, b' ' | b'\t')).count();
+                raw.rotate_left(leading);
                 true
             }
             Some(Marker::Http(Plan::Direct)) => true,

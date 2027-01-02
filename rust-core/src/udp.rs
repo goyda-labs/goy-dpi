@@ -41,7 +41,7 @@ fn address(buf: &[u8], policy: &Policy) -> Option<(SocketAddr, usize, bool)> {
             }
             #[cfg(test)]
             let host = match (&policy.test_udp_ip, host.as_str()) {
-                (Some(ip), "rotate.test") => ip.lock().unwrap().to_string(),
+                (Some(ip), "rotate.test") => ip().to_string(),
                 _ => host,
             };
             let addr = (host.as_str(), get_port(end)?)
@@ -312,7 +312,15 @@ async fn run(
                 let prefix = buf[..n.min(262)].to_vec();
                 let rules = Arc::clone(&policy);
                 fresh = policy.udp_dns;
-                tokio::task::spawn_blocking(move || address(&prefix, &rules)).await?
+                // A system lookup may outlive the association. Never send its
+                // result after the control channel closes during resolution.
+                let mut control_byte = [0];
+                let lookup = tokio::task::spawn_blocking(move || address(&prefix, &rules));
+                tokio::select! {
+                    biased;
+                    _ = tcp.peek(&mut control_byte) => return Ok(()),
+                    result = lookup => result?,
+                }
             }
         } else {
             address(&buf[..n], &policy)
@@ -395,6 +403,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn control_close_during_resolution_releases_relay() {
+        use tokio::{net::TcpListener, time::timeout};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let control = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let tcp = listener.accept().await.unwrap().0;
+        let bind = || UdpSocket::bind("127.0.0.1:0");
+        let local = bind().await.unwrap();
+        let relay = local.local_addr().unwrap();
+        let client = bind().await.unwrap();
+        let server = bind().await.unwrap();
+        let ip = server.local_addr().unwrap().ip();
+        let mut policy = Policy::default().adaptive_hybrid();
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let signal = entered.clone();
+        policy.test_udp_ip = Some(Arc::new(move || {
+            signal.notify_one();
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            ip
+        }));
+        let task = tokio::spawn(run(tcp, Arc::new(policy), 0, local, bind().await.unwrap()));
+        let mut packet = b"\0\0\0\x03\x0brotate.test".to_vec();
+        packet.extend(server.local_addr().unwrap().port().to_be_bytes());
+        packet.push(1);
+        client.send_to(&packet, relay).await.unwrap();
+        timeout(Duration::from_secs(2), entered.notified()).await.unwrap();
+        drop(control);
+        let done = timeout(Duration::from_secs(1), task).await;
+        release.send(()).unwrap();
+        done.unwrap().unwrap().unwrap();
+        let _rebound = UdpSocket::bind(relay).await.unwrap();
+        assert!(timeout(Duration::from_millis(50), server.recv(&mut [0])).await.is_err());
+    }
+
+    #[tokio::test]
     async fn hybrid_rotates_one_name_and_relays_late_reply() {
         use tokio::{net::TcpListener, time::{sleep, timeout}};
         timeout(Duration::from_secs(8), async {
@@ -410,7 +454,8 @@ mod tests {
             let b = UdpSocket::bind(("::1", addr.port())).await.unwrap();
             let ip = Arc::new(std::sync::Mutex::new(addr.ip()));
             let mut policy = Policy::default().adaptive_hybrid();
-            policy.test_udp_ip = Some(ip.clone());
+            let current = ip.clone();
+            policy.test_udp_ip = Some(Arc::new(move || *current.lock().unwrap()));
             let task = tokio::spawn(run(tcp, Arc::new(policy), 0, local, bind().await.unwrap()));
             let mut packet = b"\0\0\0\x03\x0brotate.test".to_vec();
             packet.extend(addr.port().to_be_bytes());

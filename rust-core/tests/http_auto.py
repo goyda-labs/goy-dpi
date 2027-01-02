@@ -8,6 +8,8 @@ import time
 from throughput import proxy, receive
 
 REQUEST = b"GET / HTTP/1.1\r\nHost: local.example\r\nX-Test: Host: keep\r\n\r\n"
+ORDER = b"GET / HTTP/1.1\r\nX-Test: Host: keep\r\nHost: local.example\r\n\r\n"
+SPACE = REQUEST.replace(b"Host: local.example", b"Host:local.example ")
 LOWER = REQUEST.replace(b"Host:", b"host:", 1)
 
 
@@ -53,15 +55,32 @@ def exercise(exe):
                 exchange(REQUEST, LOWER)
                 exchange(REQUEST, LOWER, True)
                 exchange(REQUEST, REQUEST)
-            print("PASS HTTP auto, reset and no replay")
+            with proxy(exe, "auto-hybrid") as port:
+                for expected in (REQUEST, LOWER, REQUEST, REQUEST, ORDER):
+                    exchange(REQUEST, expected, True)
+                exchange(REQUEST, SPACE)
+                exchange(REQUEST, SPACE)
+            with proxy(exe, "auto") as port:
+                for expected in (REQUEST, LOWER, REQUEST, REQUEST):
+                    exchange(REQUEST, expected, True)
+                exchange(REQUEST, ORDER)
+                exchange(REQUEST, ORDER)
+            print("PASS HTTP auto, reset, cached order/space and no replay")
         else:
             print("SKIP HTTP auto requires permission to bind port 80")
-        for plan in ("http:lower-host", "http:split-host", "http:split-method"):
+        for plan in ("http:lower-host", "http:split-host", "http:split-method",
+                     "http:host-order", "http:host-space"):
             with proxy(exe, plan) as port:
-                exchange(REQUEST, LOWER if plan == "http:lower-host" else REQUEST)
+                expected = {"http:lower-host": LOWER, "http:host-order": ORDER,
+                            "http:host-space": SPACE}.get(plan, REQUEST)
+                exchange(REQUEST, expected)
+                if plan == "http:host-order":
+                    exchange(ORDER + REQUEST, REQUEST + REQUEST)
+                if plan == "http:host-space":
+                    exchange(SPACE, SPACE)
                 duplicate = REQUEST.replace(b"X-Test:", b"Host:")
                 exchange(duplicate, duplicate)
-        print("PASS three fixed HTTP modes and ambiguous Host")
+        print("PASS five fixed HTTP modes and ambiguous Host")
 
 
 if __name__ == "__main__":
