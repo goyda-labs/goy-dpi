@@ -129,7 +129,7 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             n += size;
             if let Ok((point, distinct_sld)) = split.offset(&buf[..n]) {
                 if let Some(at) = point {
-                    let http_wire = split.absolute_http(&buf[..n], at);
+                    let http_wire = split.expanded_http(&buf[..n], at);
                     let http_edit = if http_wire.is_some() {
                         Some(true)
                     } else {

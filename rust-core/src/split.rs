@@ -121,6 +121,7 @@ impl FromStr for Split {
             "http:lower-host" => return Ok(Self::http(crate::http::Plan::LowerHost)),
             "http:split-host" => return Ok(Self::http(crate::http::Plan::SplitHost)),
             "http:host-order" => return Ok(Self::http(crate::http::Plan::HostOrder)),
+            "http:explicit-accept" => return Ok(Self::http(crate::http::Plan::ExplicitAccept)),
             "http:absolute-target" => return Ok(Self::http(crate::http::Plan::AbsoluteTarget)),
             "http:target-escape-case" => return Ok(Self::http(crate::http::Plan::TargetEscapeCase)),
             "http:host-space" => return Ok(Self::http(crate::http::Plan::HostSpace)),
@@ -184,10 +185,30 @@ impl Split {
         Self(Vec::new(), Some(Marker::Http(plan)))
     }
 
-    pub(crate) fn absolute_http(&self, data: &[u8], at: usize) -> Option<Vec<u8>> {
-        if !matches!(self.1, Some(Marker::Http(crate::http::Plan::AbsoluteTarget))) {
-            return None;
+    pub(crate) fn expanded_http(&self, data: &[u8], at: usize) -> Option<Vec<u8>> {
+        use crate::http::Plan;
+        match self.1 {
+            Some(Marker::Http(Plan::AbsoluteTarget)) => Self::absolute_http(data, at),
+            Some(Marker::Http(Plan::ExplicitAccept)) => {
+                const HEADER: &[u8] = b"Accept: */*\r\n";
+                let end = data.windows(4).position(|w| w == b"\r\n\r\n")? + 2;
+                if end + 2 + HEADER.len() > 8192
+                    || data[..end].split(|&b| b == b'\n').skip(1)
+                        .any(|line| line.get(..7).is_some_and(|key| key.eq_ignore_ascii_case(b"accept:")))
+                {
+                    return None;
+                }
+                let mut wire = Vec::with_capacity(data.len() + HEADER.len());
+                wire.extend_from_slice(&data[..end]);
+                wire.extend_from_slice(HEADER);
+                wire.extend_from_slice(&data[end..]);
+                Some(wire)
+            }
+            _ => None,
         }
+    }
+
+    fn absolute_http(data: &[u8], at: usize) -> Option<Vec<u8>> {
         // offset() validated the request line and the single Host header.
         let raw = &data[at + 5..];
         let end = raw.iter().position(|&b| b == b'\r')?;
@@ -266,7 +287,7 @@ impl Split {
                 }
                 Some(changed)
             }
-            Some(Marker::Http(Plan::AbsoluteTarget)) => Some(false),
+            Some(Marker::Http(Plan::AbsoluteTarget | Plan::ExplicitAccept)) => Some(false),
             Some(Marker::Http(Plan::Direct)) => Some(true),
             _ => None,
         }
@@ -413,7 +434,7 @@ impl Split {
             }
             let data = &mut first[..n];
             if let Some(at) = at {
-                if let Some(wire) = self.absolute_http(data, at) {
+                if let Some(wire) = self.expanded_http(data, at) {
                     dst.write_all(&wire)?;
                 } else if self.prepare_http(data, at).is_some() {
                     dst.write_all(data)?;
