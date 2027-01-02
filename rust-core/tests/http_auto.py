@@ -1,4 +1,5 @@
 """Loopback HTTP/1.1. Verify header bytes, reset handling and absence of replay."""
+from contextlib import contextmanager, ExitStack
 import select
 import socket
 import struct
@@ -13,6 +14,7 @@ SPACE = REQUEST.replace(b"Host: local.example", b"Host:local.example ")
 ONLY_HOST = b"GET / HTTP/1.1\r\nHost: local.example\r\n\r\n"
 PATH = REQUEST.replace(b"GET / ", b"GET /p%2f%aB?q=%3a%gg ")
 ESCAPED = PATH.replace(b"%2f%aB?q=%3a", b"%2F%AB?q=%3A")
+ABSOLUTE = REQUEST.replace(b"GET / ", b"GET http://local.example/ ")
 LOWER = REQUEST.replace(b"Host:", b"host:", 1)
 
 
@@ -26,7 +28,8 @@ def exercise(exe):
         listener.listen()
         listener.settimeout(4)
 
-        def exchange(request, expected, reset=False, before_reply=None):
+        @contextmanager
+        def pending(request, expected):
             with socket.create_connection(("127.0.0.1", port), timeout=4) as client:
                 client.sendall(bytes([5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1]) + dest.to_bytes(2, "big"))
                 assert receive(client, 12)[:4] == bytes([5, 0, 5, 0])
@@ -35,21 +38,36 @@ def exercise(exe):
                     client.sendall(request[:18])
                     time.sleep(0.005)
                     client.sendall(request[18:])
-                    data = receive(peer, len(request))
+                    data = receive(peer, len(expected))
                     assert data == expected, data
-                    if before_reply:
-                        before_reply()
-                    if reset:
-                        fmt = "HH" if sys.platform == "win32" else "ii"
-                        peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(fmt, 1, 0))
-                    else:
-                        reply = b"HTTP/1.1 204 No Content\r\n\r\n"
-                        peer.sendall(reply)
-                        assert receive(client, len(reply)) == reply
-                try:
-                    assert not client.recv(1)
-                except ConnectionResetError:
-                    assert reset
+                    yield client, peer
+
+        def reset_peer(peer):
+            fmt = "HH" if sys.platform == "win32" else "ii"
+            peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(fmt, 1, 0))
+            peer.close()
+
+        def reply_ok(client, peer):
+            reply = b"HTTP/1.1 204 No Content\r\n\r\n"
+            peer.sendall(reply)
+            assert receive(client, len(reply)) == reply
+
+        def wait_close(client, reset=False):
+            try:
+                assert not client.recv(1)
+            except ConnectionResetError:
+                assert reset
+
+        def exchange(request, expected, reset=False, before_reply=None):
+            with pending(request, expected) as (client, peer):
+                if before_reply:
+                    before_reply()
+                if reset:
+                    reset_peer(peer)
+                else:
+                    reply_ok(client, peer)
+                    peer.close()
+                wait_close(client, reset)
             assert not select.select([listener], [], [], 0.1)[0], "unexpected replay"
 
         if dest == 80:
@@ -84,14 +102,38 @@ def exercise(exe):
                     exchange(next_request, next_expected)
                     exchange(next_request, next_expected)
                 print("PASS cached", plan, "with concurrent no-op success")
-            print("PASS HTTP auto, reset, cached order/space and no replay")
+            for applied in (False, True):
+                with proxy(exe, "auto-hybrid") as port:
+                    for expected in (REQUEST, LOWER, REQUEST, REQUEST, ORDER, SPACE):
+                        exchange(REQUEST, expected, True)
+                    for request, expected in ((PATH, ESCAPED), (REQUEST, REQUEST), (PATH, ESCAPED)):
+                        exchange(request, expected)
+                    with ExitStack() as stack:
+                        success = stack.enter_context(pending(PATH, ESCAPED) if applied
+                                                      else pending(REQUEST, REQUEST))
+                        resets = [stack.enter_context(pending(req, expected))
+                                  for req, expected in ((PATH, ESCAPED), (REQUEST, REQUEST)) * 2]
+                        for _, peer in resets:
+                            reset_peer(peer)
+                        for client, _ in resets:
+                            wait_close(client, True)
+                        reply_ok(*success)
+                        success[1].close()
+                        wait_close(success[0])
+                    if applied:
+                        exchange(PATH, ESCAPED)
+                    else:
+                        exchange(REQUEST, ABSOLUTE)
+                        exchange(REQUEST, ABSOLUTE)
+                print("PASS target-escape-case concurrent resets, effective success", applied)
+            print("PASS HTTP auto, reset, cache and no replay")
         else:
             print("SKIP HTTP auto requires permission to bind port 80")
         for plan in ("http:lower-host", "http:split-host", "http:split-method",
-                     "http:host-order", "http:host-space", "http:target-escape-case"):
+                     "http:host-order", "http:host-space", "http:target-escape-case", "http:absolute-target"):
             with proxy(exe, plan) as port:
                 expected = {"http:lower-host": LOWER, "http:host-order": ORDER,
-                            "http:host-space": SPACE}.get(plan, REQUEST)
+                            "http:host-space": SPACE, "http:absolute-target": ABSOLUTE}.get(plan, REQUEST)
                 exchange(REQUEST, expected)
                 if plan == "http:host-order":
                     exchange(ORDER + REQUEST, REQUEST + REQUEST)
@@ -100,9 +142,18 @@ def exercise(exe):
                 if plan == "http:target-escape-case":
                     exchange(PATH + REQUEST, ESCAPED + REQUEST)
                     exchange(ESCAPED, ESCAPED)
+                if plan == "http:absolute-target":
+                    exchange(REQUEST + REQUEST, ABSOLUTE + REQUEST)
+                    for authority in (b"[::1]:8080", b"example.org:8080", b"[bad]", b"a.test:0"):
+                        request = REQUEST.replace(b"local.example", authority)
+                        expected = request.replace(b"GET / ", b"GET http://" + authority + b"/ ")
+                        exchange(request, request if authority in (b"[bad]", b"a.test:0") else expected)
+                    for path in (b"//other.example/", b"/path#frag", b"http://local.example/"):
+                        request = REQUEST.replace(b"GET / ", b"GET " + path + b" ")
+                        exchange(request, request)
                 duplicate = REQUEST.replace(b"X-Test:", b"Host:")
                 exchange(duplicate, duplicate)
-        print("PASS six fixed HTTP modes and ambiguous Host")
+        print("PASS seven fixed HTTP modes and ambiguous Host")
 
 
 if __name__ == "__main__":

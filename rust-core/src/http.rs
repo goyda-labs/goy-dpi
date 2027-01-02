@@ -14,6 +14,7 @@ pub(crate) enum Plan {
     HostOrder,
     HostSpace,
     TargetEscapeCase,
+    AbsoluteTarget,
 }
 
 impl Plan {
@@ -26,6 +27,7 @@ impl Plan {
             Self::HostOrder => "http:host-order",
             Self::HostSpace => "http:host-space",
             Self::TargetEscapeCase => "http:target-escape-case",
+            Self::AbsoluteTarget => "http:absolute-target",
         }
     }
 
@@ -76,7 +78,7 @@ impl Plan {
                 }
                 let leading = raw.len() - raw.trim_start_matches([' ', '\t']).len();
                 host = Some(match self {
-                    Self::Direct | Self::LowerHost | Self::HostOrder | Self::HostSpace | Self::TargetEscapeCase => offset,
+                    Self::Direct | Self::LowerHost | Self::HostOrder | Self::HostSpace | Self::TargetEscapeCase | Self::AbsoluteTarget => offset,
                     Self::SplitMethod => 1,
                     Self::SplitHost => offset + 5 + leading + value.len() / 2,
                 });
@@ -183,7 +185,8 @@ impl Cache {
                 Plan::SplitMethod => Plan::HostOrder,
                 Plan::HostOrder => Plan::HostSpace,
                 Plan::HostSpace => Plan::TargetEscapeCase,
-                Plan::TargetEscapeCase => Plan::Direct,
+                Plan::TargetEscapeCase => Plan::AbsoluteTarget,
+                Plan::AbsoluteTarget => Plan::Direct,
             };
             table.choice(plan, now + TTL)
         };
@@ -261,6 +264,7 @@ mod tests {
             Plan::HostOrder,
             Plan::HostSpace,
             Plan::TargetEscapeCase,
+            Plan::AbsoluteTarget,
             Plan::Direct,
         ] {
             let old = cache.select("h");

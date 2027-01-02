@@ -121,6 +121,7 @@ impl FromStr for Split {
             "http:lower-host" => return Ok(Self::http(crate::http::Plan::LowerHost)),
             "http:split-host" => return Ok(Self::http(crate::http::Plan::SplitHost)),
             "http:host-order" => return Ok(Self::http(crate::http::Plan::HostOrder)),
+            "http:absolute-target" => return Ok(Self::http(crate::http::Plan::AbsoluteTarget)),
             "http:target-escape-case" => return Ok(Self::http(crate::http::Plan::TargetEscapeCase)),
             "http:host-space" => return Ok(Self::http(crate::http::Plan::HostSpace)),
             "http:split-method" => return Ok(Self::http(crate::http::Plan::SplitMethod)),
@@ -183,6 +184,45 @@ impl Split {
         Self(Vec::new(), Some(Marker::Http(plan)))
     }
 
+    pub(crate) fn absolute_http(&self, data: &[u8], at: usize) -> Option<Vec<u8>> {
+        if !matches!(self.1, Some(Marker::Http(crate::http::Plan::AbsoluteTarget))) {
+            return None;
+        }
+        // offset() validated the request line and the single Host header.
+        let raw = &data[at + 5..];
+        let end = raw.iter().position(|&b| b == b'\r')?;
+        let authority = std::str::from_utf8(&raw[..end]).ok()?.trim_matches([' ', '\t']);
+        let (host, port) = if let Some(ip) = authority.strip_prefix('[') {
+            let (ip, suffix) = ip.split_once(']')?;
+            ip.parse::<std::net::Ipv6Addr>().ok()?;
+            (None, if suffix.is_empty() { None } else { Some(suffix.strip_prefix(':')?) })
+        } else {
+            let (host, port) = match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            };
+            (Some(host), port)
+        };
+        if host.is_some_and(|host| crate::normalize(host).is_err())
+            || port.is_some_and(|port| !port.bytes().all(|b| b.is_ascii_digit())
+                || !port.parse::<u16>().is_ok_and(|port| port != 0))
+        {
+            return None;
+        }
+        let start = data.iter().position(|&b| b == b' ')? + 1;
+        let end = start + data[start..].iter().position(|&b| b == b' ')?;
+        let target = &data[start..end];
+        if target.starts_with(b"//") || target.iter().any(|b| matches!(b, b'#' | b'\\')) {
+            return None;
+        }
+        let mut wire = Vec::with_capacity(data.len() + 7 + authority.len());
+        wire.extend_from_slice(&data[..start]);
+        wire.extend_from_slice(b"http://");
+        wire.extend_from_slice(authority.as_bytes());
+        wire.extend_from_slice(&data[start..]);
+        Some(wire)
+    }
+
     pub(crate) fn prepare_http(&self, data: &mut [u8], at: usize) -> Option<bool> {
         use crate::http::Plan;
         match self.1 {
@@ -226,6 +266,7 @@ impl Split {
                 }
                 Some(changed)
             }
+            Some(Marker::Http(Plan::AbsoluteTarget)) => Some(false),
             Some(Marker::Http(Plan::Direct)) => Some(true),
             _ => None,
         }
@@ -372,7 +413,9 @@ impl Split {
             }
             let data = &mut first[..n];
             if let Some(at) = at {
-                if self.prepare_http(data, at).is_some() {
+                if let Some(wire) = self.absolute_http(data, at) {
+                    dst.write_all(&wire)?;
+                } else if self.prepare_http(data, at).is_some() {
                     dst.write_all(data)?;
                 } else if let Some(records) = self.records(data, at) {
                     dst.write_all(&records)?;

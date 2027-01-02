@@ -6,6 +6,7 @@ const MODES: &[(&str, &str)] = &[
     ("http:lower-host", "http:lower-host"),
     ("http:split-host", "http:split-host"),
     ("http:host-order", "http:host-order"),
+    ("http:absolute-target", "http:absolute-target"),
     ("http:target-escape-case", "http:target-escape-case"),
     ("http:host-space", "http:host-space"),
     ("http:split-method", "http:split-method"),
