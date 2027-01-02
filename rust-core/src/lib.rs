@@ -79,6 +79,7 @@ pub struct Policy {
     udp_burst: bool,
     routes: Option<Arc<connect::Routes>>,
     dual: bool,
+    udp_dns: bool,
     race: bool,
     lists: Option<Arc<lists::Lists>>,
     selector: Option<Arc<Selector>>,
@@ -126,6 +127,12 @@ impl Policy {
     pub fn adaptive_dual(mut self) -> Self {
         self.dual = true;
         self.adaptive_connect()
+    }
+
+    /// Briefly reuse a responsive UDP destination for an identical SOCKS header.
+    pub fn adaptive_dns(mut self) -> Self {
+        self.udp_dns = true;
+        self.adaptive_quic()
     }
 
     pub fn adaptive(mut self) -> Self {
@@ -414,9 +421,8 @@ async fn relay(
     let route = policy.routes.as_ref().filter(|_| probe.is_none() && addrs.len() > 1)
         .map(|routes| {
             let key = format!("{host}:{port}");
-            let started = std::time::Instant::now();
-            routes.order(&key, addrs.as_mut_slice());
-            (routes, key, started)
+            let ticket = routes.order(&key, addrs.as_mut_slice());
+            (routes, key, ticket)
         });
     let mut failed_connect = false;
     let mut status = 4;
@@ -459,7 +465,14 @@ async fn relay(
                 None => AsyncTcp::connect(addr).await.map(|s| (s, addr)),
             }
         };
-        let (mut upstream, winner) = match timeout(Duration::from_secs(4), attempt).await {
+        let bounded = timeout(Duration::from_secs(4), attempt);
+        let outcome = if policy.dual {
+            let Some(result) = connect::while_open(&client, bounded).await else { return Ok(()) };
+            result
+        } else {
+            bounded.await
+        };
+        let (mut upstream, winner) = match outcome {
             Ok(Ok(result)) => result,
             Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => {
                 failed_connect = true;
@@ -475,11 +488,6 @@ async fn relay(
         failed_connect |= winner != addr;
         let addr = winner;
         let ip = addr.ip().to_canonical();
-        if failed_connect {
-            if let Some((routes, key, started)) = &route {
-                routes.remember(key.clone(), addr, *started);
-            }
-        }
         let connect_time = connect_started.map(|t| t.elapsed()).unwrap_or_default();
         let selected = policy
             .lists
@@ -661,6 +669,9 @@ async fn relay(
         let mut unconfirmed_reply = false;
         let result = async {
             reply(&mut client, 0, Some(upstream.local_addr()?)).await?;
+            if let Some((routes, key, ticket)) = &route {
+                routes.remember(key, addr, *ticket, failed_connect);
+            }
             let explicit = [(policy.trigger, Split::retry_record(policy.retry_offset))];
             if (fallback.is_some() && cached.is_none()) || (chain && mode == Mode::Packet && guard.is_some()) {
                 let attempt = torst::first_exchange(

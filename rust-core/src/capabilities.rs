@@ -75,6 +75,7 @@ const MODES: &[(&str, &str)] = &[
     ("auto-udp", "auto-udp"),
     ("auto-connect", "auto-connect"),
     ("auto-dual", "auto-dual"),
+    ("auto-dns", "auto-dns"),
     ("packet", "packet"),
     ("packet-sni", "packet-sni"),
     ("auto-packet-race", "auto-packet-race"),

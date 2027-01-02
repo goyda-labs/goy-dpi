@@ -89,6 +89,23 @@ impl State {
     }
 }
 
+// Only one destination per association. The policy snapshot is immutable.
+// A reply enables reuse but never extends the original one-second window.
+struct Resolution {
+    header: Vec<u8>,
+    dest: SocketAddr,
+    selected: bool,
+    until: Instant,
+    replied: bool,
+}
+
+impl Resolution {
+    fn lookup(&self, packet: &[u8]) -> Option<(SocketAddr, usize, bool)> {
+        (self.replied && Instant::now() < self.until && packet.starts_with(&self.header))
+            .then_some((self.dest, self.header.len(), self.selected))
+    }
+}
+
 pub(super) fn transient(e: &io::Error) -> bool {
     matches!(
         e.kind(),
@@ -175,6 +192,7 @@ async fn run(
     let bind = local.local_addr()?;
     let mut v6: Option<UdpSocket> = None;
     let mut state = State::default();
+    let mut resolution: Option<Resolution> = None;
     let mut buf = vec![0; 65536 + 22];
     let mut pair = crate::quic::Pair::default();
     let mut burst = Burst::default();
@@ -223,6 +241,11 @@ async fn run(
             let Some(client) = state.recipient(from) else {
                 continue;
             };
+            if let Some(entry) = resolution.as_mut() {
+                if entry.dest == from {
+                    entry.replied = true;
+                }
+            }
             let start = match from.ip() {
                 IpAddr::V4(ip) => {
                     buf[16..20].copy_from_slice(&ip.octets());
@@ -252,11 +275,17 @@ async fn run(
         {
             continue;
         }
+        let mut fresh = false;
         let parsed = if n >= 4 && buf[3] == 3 {
-            // Isolate synchronous system DNS from the two I/O workers.
-            let prefix = buf[..n.min(262)].to_vec();
-            let rules = Arc::clone(&policy);
-            tokio::task::spawn_blocking(move || address(&prefix, &rules)).await?
+            if let Some(hit) = resolution.as_ref().and_then(|entry| entry.lookup(&buf[..n])) {
+                Some(hit)
+            } else {
+                // Isolate synchronous system DNS from the two I/O workers.
+                let prefix = buf[..n.min(262)].to_vec();
+                let rules = Arc::clone(&policy);
+                fresh = policy.udp_dns;
+                tokio::task::spawn_blocking(move || address(&prefix, &rules)).await?
+            }
         } else {
             address(&buf[..n], &policy)
         };
@@ -310,6 +339,12 @@ async fn run(
             Err(e) => diagnostic("send", &e),
         }
         if sent {
+            if fresh {
+                resolution = Some(Resolution {
+                    header: buf[..start].to_vec(), dest, selected,
+                    until: Instant::now() + Duration::from_secs(1), replied: false,
+                });
+            }
             state.client = Some(from);
             state.remember(dest);
         }
@@ -331,6 +366,26 @@ mod tests {
         assert!(b.next() == Some(Source::V4));
         b.received(Source::V6);
         assert!(b.next().is_none());
+    }
+
+    #[test]
+    fn dns_hit_requires_response_identical_header_and_live_window() {
+        let header = [0,0,0,3,1,b'x',0,80];
+        let dest = "127.0.0.1:80".parse().unwrap();
+        let mut entry = Resolution {
+            header: header.to_vec(), dest, selected: false,
+            until: Instant::now()+Duration::from_secs(1), replied: false,
+        };
+        assert!(entry.lookup(&header).is_none());
+        entry.replied = true;
+        assert_eq!(entry.lookup(&header), Some((dest, 8, false)));
+        for i in 0..header.len() {
+            let mut other = header;
+            other[i] ^= 1;
+            assert!(entry.lookup(&other).is_none());
+        }
+        entry.until = Instant::now();
+        assert!(entry.lookup(&header).is_none());
     }
 
     #[test]

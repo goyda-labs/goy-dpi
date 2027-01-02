@@ -47,6 +47,10 @@ impl Settings {
                 policy = policy.adaptive_chain(stages)?;
                 Split::default()
             }
+            Plan::AutoDns => {
+                policy = policy.adaptive_dns();
+                Split::default()
+            }
             Plan::AutoDual => {
                 policy = policy.adaptive_dual();
                 Split::default()
